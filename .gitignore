@@ -43,7 +43,7 @@ il2cpp-dumps/
 Thumbs.db
 
 # Reference repos (cloned upstream sources for reading, not committed)
-references/
+/references/
 .claude/worktrees/
 
 # Windows NTFS download-mark metadata (WSL mount artifacts)
