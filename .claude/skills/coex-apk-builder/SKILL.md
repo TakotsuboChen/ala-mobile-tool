@@ -163,15 +163,15 @@ sed -i '0,/<application/{s|<application|<uses-permission android:name="android.p
 共存版  versionName = "8.0.6 Fix 1"    ← Fix N = 本次打包修订号
 ```
 
-模块的 `VersionGate` 据此判定：共存版要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 = 2，逐项严格相等，
-不是 `>=`）**，旧共存包（无后缀 = Fix 0，或 Fix 1）被拦截（零 hook + Toast 提示下载最新共存版）。
-⚠️ **Fix 2 的动因（2026-10-16）**：旧共存包配 NPatch 1.0.8 及更早存在
+模块的 `VersionGate` 据此判定：同引擎内有 Fix 后缀时要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `0`、逐项严格相等，
+不是 `>=`）**，旧共存包会被拦截（零 hook + Toast 提示下载最新共存版）。
+⚠️ **历史 Fix 2 动因（2026-10-16）**：旧共存包配 NPatch 1.0.8 及更早存在
 "模块经常不生效"（NPatch 缓存未设只读 → Android 14+ 拒绝加载可写 dex，见
-`docs/notes/NPATCH_CACHE_CRASH_NOTES.md` §11）。**发新 Fix 时记得同步这个「当前 = N」**。
+`docs/notes/NPATCH_CACHE_CRASH_NOTES.md` §11）。**发新 Fix 时记得同步这个 `SUPPORTED_COEX_FIX`**。
 
 ⚠️ **2026-10-24 起模块已能直接读到 NPatch 框架版本**（`frameworkVersionCode`，
 见 `NPatchVersionGate.kt`），NPatch 版本门控不再依赖 Fix 号间接表达：
-- `SUPPORTED_NPATCH_VERSION_CODE`（**当前 850**）是**独立维度**，与 `SUPPORTED_COEX_FIX` 正交。
+- `SUPPORTED_NPATCH_VERSION_CODE`（**当前 857**）是**独立维度**，与 `SUPPORTED_COEX_FIX` 正交。
 - **升级 NPatch 打包时必须同步改这个常量并随模块发版**，否则用户装新包会被拦。
 - 门控要求框架版本**与管理器版本都精确等于该值**；游戏内命中 = 零 hook + 循环 Toast。
 - ⚠️ 判据用 `frameworkVersionCode`，**不要**用 `frameworkVersion`（NPatch 846/850 上它硬编码返回
@@ -179,10 +179,11 @@ sed -i '0,/<application/{s|<application|<uses-permission android:name="android.p
 
 **版本对照（模块门控 ↔ 共存包）**：
 
-| 模块 `SUPPORTED_NPATCH_VERSION_CODE` | 配套共存包 Fix | 时期 |
+| 模块 `SUPPORTED_NPATCH_VERSION_CODE` | 配套共存包版本 / Fix | 时期 |
 |---|---|---|
-| 846 | Fix 2 | 2026-10-18 ~ 2026-10-25 |
-| **850** | **Fix 3** | **2026-10-25 起** |
+| 846 | 8.0.6 Fix 2 | 2026-10-18 ~ 2026-10-25 |
+| 850 | 8.0.6 Fix 3 | 2026-10-25 ~ 2026-11-28 |
+| **857** | **8.1.0（Fix 0，无 Fix 后缀）** | **2026-11-29 起** |
 
 ⚠️ **Fix 3 与 Fix 2 的包内容完全相同**，只改了 `versionName` 后缀（587 条目全等、
 5 个关键文件 sha256 逐字节相同）。动因是 NPatch 升 850 后需要与之配套的包形态标记，

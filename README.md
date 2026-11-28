@@ -43,7 +43,7 @@
 | **操控** | 线性踏板（关闭 / 单踏板 / 双踏板）· 自定义响应曲线（多点控制点）· 双踏板优先级仲裁（6 策略）· 方向反转 · 透明度 / 边框 / 圆角可调 |
 | **驾驶辅助** | 原生 TC 档位（削减强度 + 介入时机）· 原生 ABS 档位（五档干预强度）· 最大制动压力 50–100% · 自动 DRS 与主动空力 · 自锁式超车按键 · 解除最大转向角度限制 |
 | **实时反馈** | TC/ABS 介入指示灯（上缘弓形，25Hz 同频闪烁）· 抓地力反馈（六通道振感 + 下缘光斑，1/4 强度 = 最佳抓地力）· 路肩振感（颗粒率随车速） |
-| **计时赛** | 禁止删除下一圈成绩（冲出限制只废本圈）· 有效圈自动识别（16 条 GP 赛道）· 圈速与车辆调教自动采集 |
+| **计时赛** | 禁止删除下一圈成绩（冲出限制只废本圈）· 有效圈自动识别（20 条 GP 赛道）· 圈速与车辆调教自动采集 |
 | **围场** | 在线排行榜（积分总榜 + 分赛道圈速榜）· 通行证账号 · 圈速自动上传（断网本地暂存补传）· 车手主页 · 账号设置（头像 / 改名 / 屏蔽缺失记录）· 围场指南 |
 | **其他** | 内购与 DLC 解锁 · 修复 DLC 更新卡加载 · 隐藏游戏原生油门 / 刹车 · 主菜单音乐替换 · V10 引擎声浪 · 日志一键导出 |
 
@@ -57,8 +57,8 @@
 ### 前提
 
 - Android 8.0 及以上，**arm64-v8a**
-- 游戏：**Ala Mobile Pro 8.0.6 Fix 3**（`com.Takotsubo.AlamobileFormula`，versionCode 200150）
-- 框架：**LSPosed**（Root）或 **NPatch 850**（非 Root）
+- 游戏：**Ala Mobile Pro 8.1.0**（`com.Takotsubo.AlamobileFormula`，versionCode 200151）
+- 框架：**LSPosed**（Root）或 **NPatch 857**（非 Root）
 
 > 官方原版包已停止支持，仅支持共存版（应用名 "Ala Mobile Pro"）。版本不匹配时模块
 > **零 Hook 并循环提示更新**，游戏本身可正常运行、不会闪退。
@@ -74,7 +74,7 @@
 
 ### 非 Root（NPatch）
 
-1. 安装 [NPatch](https://github.com/nkbe/npatch) 850、共存版游戏与模块
+1. 安装 [NPatch](https://github.com/nkbe/npatch) 857、共存版游戏与模块
 2. 在 NPatch 中为 Ala Mobile 勾选 **Ala Mobile Tool** 作用域
 3. 同样需授予模块「所有文件访问」权限
 4. 启动游戏并登录围场
@@ -136,7 +136,7 @@ tools/run-il2cpp-dumper.sh
 | 文档 | 内容 |
 |---|---|
 | [TECHNICAL_ANALYSIS](docs/TECHNICAL_ANALYSIS.md) | 游戏引擎逆向分析（ABS / TC / 圈速 / 赛道） |
-| [TRACK_IDENTIFICATION](docs/TRACK_IDENTIFICATION.md) | 16 条 GP 赛道对照表 |
+| [TRACK_IDENTIFICATION](docs/TRACK_IDENTIFICATION.md) | 20 条官方赛道对照表 |
 | [docs/notes](docs/notes/) | 各子系统工程笔记与踩坑记录 |
 | [docs/design](docs/design/) | 设计决策与跨仓契约 |
 
