@@ -1,9 +1,10 @@
 # 车辆调教（setup）读取
 
-> 状态：**活跃** · 最后编纂：2026-10-26（当日二次编纂：修正读取源）
+> 状态：**活跃** · 最后编纂：2026-11-29（8.1.0 静态偏移同步注释；8.0.6 原实证过程完整保留）
 > 一句话结论：赛道内读调教**不需要任何 hook**，但有**两个存储位置**——
 > `raceMode == 3` 时游戏写 `ChampionshipData+0x68`，**不写**
-> `GlobalVariables+0x10`。读错源会静默拿到 `AlaCarSetup..ctor` 的默认常量。
+> `GlobalVariables.currentCarSetup`（8.0.6 静态偏移 `+0x10`，**8.1.0 静态偏移 `+0x20`**；`lap_hook.c` 走 FieldInfo 动态取值）。
+> 诊断对拍字段 `carModifier.currentBrakeBiasFront` 为 8.0.6=`0x3D4` / **8.1.0=`0x3EC`**（`HandleCarSetup` RVA `0x17A62A4`）。
 > `AlaCarSetup` 存的是**原始连续浮点**（13 项全部如此），游戏 UI 只是截断显示；
 > 量纲与 UI 一致无需换算，但**精度必须保留**。
 

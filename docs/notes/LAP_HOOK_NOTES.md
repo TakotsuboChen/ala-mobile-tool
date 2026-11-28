@@ -1,37 +1,36 @@
 # LAP_HOOK_NOTES — 计时赛有效圈速监听工程笔记
 
-> 状态：**活跃** · 最后编纂：2026-10-30
-> 一句话结论：计时赛有效圈速监听：hook `odometerHandler.HandleSectorsTimes` 取游戏自己的 `validLap` 位，圈完成在 `order==2` 事件上判定（不是 2→0 回绕），赛道身份走 `LAPscene` 探测链；辅助配置按**逐维 epoch** 判「无效」，只有本圈中途变过的维度标无效（§7）。
+> 状态：**活跃** · 最后编纂：2026-11-29（8.1.0 适配至 20 条赛道 + 新版偏移）
+> 一句话结论：计时赛有效圈速监听：hook `odometerHandler.HandleSectorsTimes` 取游戏自己的 `validLap` 位，圈完成在 `order==2` 事件上判定（不是 2→0 回绕），赛道身份统一走 `SceneManagerHelper.get_ActiveSceneName()` 精确查表（0..19）；辅助配置按**逐维 epoch** 判「无效」，只有本圈中途变过的维度标无效（§7）。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 
 
-> 功能：`native/src/lap_hook.c`（log-only，无 UI）——计时赛会话内把每圈判定
-> 与会话最快有效圈写入日志；16 条赛道自动识别。
-> 生成：2026-08-31 · 证据标注同 HANDOFF 惯例：[V] 实机/dump 实证 · [?] 未裁决。
+> 功能：`native/src/lap_hook.c`（只读收集 + 围场上传）——计时赛会话内把每圈判定
+> 与会话最快有效圈写入日志；20 条赛道自动识别。
+> 最初生成：2026-08-31 · 证据标注同 HANDOFF 惯例：[V] 实机/dump 实证 · [?] 未裁决。
 
 ## 1. Hook 层次与信号链
 
 ```
-hook ①  IRDSLevelLoadVariables::Awake (RVA 0x199DE28)
+hook ①  IRDSLevelLoadVariables::Awake (8.1.0 RVA 0x1A01080)
           └─ 捕获 LLV 单例（DontDestroyOnLoad 但每场景加载都重建，
              实机一次快速模式加载流程触发 4 次 Awake）→ 新会话重置
-hook ②  odometerHandler::HandleSectorsTimes (RVA 0x1A0A1C4)
+hook ②  odometerHandler::HandleSectorsTimes (8.1.0 RVA 0x1A695B0)
           ├─ 圈段事件簇（每圈 ~3 簇，簇内连发数帧）
           ├─ 圈完成判定（order==2 事件）
           ├─ 对照读链：this+0xF8 stGUI → +0x68 stadistics
           │             → absoluteFastestLap(0xC0)/fastestTimeAuthor(0xC4)
           ├─ this+0xE8 targetSpeed → +0xF0 navigateTWp → +0x240 bestLapTimeInfo
           └─ 模式门禁：this+0x4D8 champManager → +0x20 isTimeAttack
-probe（无 hook）LAPscene：SceneManagerHelper.get_ActiveSceneName /
-          get_ActiveSceneBuildIndex + CommonUtilities.GetGPIndex，
+probe（无 hook）LAPscene：SceneManagerHelper.get_ActiveSceneName()（全 20 条主判据）
+          + get_ActiveSceneBuildIndex() / CommonUtilities.GetGPIndex()（0..15 诊断校验），
           经 il2cpp 官方导出（class_from_name + runtime_invoke）调用
 ```
 
 - 安装：15s 延迟路径 `NativeBridge.initLap(...)`（独立 JNI，不动 init() 44 参数签名）
 - 偏移来源：`OffsetTable.kt`（`IRDS_LEVEL_LOAD_VARIABLES_AWAKE` /
-  `ODOMETER_HANDLER_HANDLE_SECTORS_TIMES`），RVA 对照见
-  `il2cpp-dumps/v8.0.4/offsets_sheet.csv` "Lap timing" 节
+  `ODOMETER_HANDLER_HANDLE_SECTORS_TIMES`；`odometerHandler` 在 8.1.0 相比 8.0.6 回退 -8，巧合回到 8.0.4 同值 `0xF8/0xE8/0x4D8` [V]）
 - 红线：纯透传只读、不写游戏字段；事件簇路径允许日志（非每帧路径）
 
 ## 2. HandleSectorsTimes 语义裁决（实机三轮，全部 [V]）

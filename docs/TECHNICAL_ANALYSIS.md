@@ -1201,16 +1201,17 @@ MelbourneRifatta 1:22.967）[V]。注意游戏侧字段更新滞后于过圈
 
 - 移动端全部 GP 在单一外壳场景 `MobileScene` 下运行；`IRDSLevelLoadVariables.
   trackToRace` 取值恒为 `MobileScene`，**不含赛道身份** [V]（桌面端语义未验证）。
-- 真实赛道身份 = **场景 buildIndex**：`CommonUtilities.GetGPIndex(int activeScene)`
-  反汇编为单条算术 `return activeScene − *(static_obj+0x20)`，减数为 GP 场景
-  buildIndex 基址（=2，即 splashINtro+Garage 两个前置场景）[V]。
-- 16 条 GP 场景在 BuildSettings 中连续排列（buildIndex 2–17），场景名即赛道名
-  （`Monza`/`Shangai`/`Barcellona`/`a1Ring`/`MelbourneRifatta`/`Dubai`…）。
-  权威表与实机验证（4/16 条，公式全吻合）见 `TRACK_IDENTIFICATION.md` [V]。
-- 运行时探测链：`Photon.Pun.SceneManagerHelper.get_ActiveSceneName` /
-  `get_ActiveSceneBuildIndex`（PUN 兼容层，内部走 wrapper，宜经
-  `il2cpp_runtime_invoke` 调用而非直调）+ 游戏自身 `CommonUtilities.GetGPIndex`
-  [V]。
+- 真实赛道身份 = **场景身份**：Built-in 0–15 在 `BuildSettings` 中连续排列
+  （`buildIndex 2–17`），`CommonUtilities.GetGPIndex(int activeScene)` 为
+  `return activeScene − *(static_obj+0x20)`（8.0.x 减数为 2）[V]。
+- **8.1.0 Addressables DLC 赛道破坏了 buildIndex 单一链路** [V]：8.1.0 在 `tracksdlc0`
+  bundle 新增 `Singapore` / `NewMelbourne` / `BarcellonaNew` / `Miami`（`gp_index 16–19`），
+  通过 `Addressables.LoadSceneAsync(GlobalVariables.sceneToLoad)` 加载，不编入
+  `BuildSettings` ⇒ `ActiveSceneBuildIndex = -1`、`GetGPIndex(-1) = -3` [V]。
+- 全 20 条权威场景名与映射表见 `TRACK_IDENTIFICATION.md` [V]。
+- 运行时探测链：`Photon.Pun.SceneManagerHelper.get_ActiveSceneName()`（全 20 条主判据，
+  经 `il2cpp_runtime_invoke` 调用）+ `get_ActiveSceneBuildIndex()` / `CommonUtilities.GetGPIndex`
+  （0–15 诊断交叉校验）[V]。
 
 ## 4.4 会话类型信号
 

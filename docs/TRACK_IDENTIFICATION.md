@@ -1,95 +1,60 @@
-# 赛道识别表（16 条 GP 赛道）
+# 赛道识别表（8.1.0 · 20 条官方赛道）
 
-> 状态：**活跃** · 最后编纂：2026-10-26
-> 一句话结论：16 条 GP 赛道在 BuildSettings 中连续排列（buildIndex 2–17），
-> `gpIndex = buildIndex − 2`；赛道身份必须走 `LAPscene` 探测链，
-> **不能**从 `trackToRace` 取（移动端恒为 `MobileScene`）。
+> 状态：**活跃** · 最后编纂：2026-11-29（8.1.0 / 200151 扩表至 20 条赛道）
+> 一句话结论：0–15 在 `BuildSettings` 中连续排列（`buildIndex 2–17`）；8.1.0 新增 16–19 在远端 `tracksdlc0` Addressables bundle 中，其 `buildIndex = -1`、`CommonUtilities.GetGPIndex(-1) = -3` [V]。全 20 条现统一走 `SceneManagerHelper.get_ActiveSceneName()` 精确映射 [V]。
 
-> 文档规范见 [`docs/README.md`](README.md)。
+## 1. 结论（发现）
 
-> 生成时间: 2026-08-31 · 适用游戏版本: Ala Mobile 8.0.4 (versionCode 200146)
-> 用途: `lap_hook` 的 `LAPscene` 日志行把 buildIndex/gpIndex/场景名打进日志后，
-> 由此表反查赛道身份；后续 UI（计时赛圈速面板）按此表显示赛道名。
+1. **0–15 Built-in GP 赛道**：`base.apk` `BuildSettings` 下标 `2–17`（16 条）[V]。8.1.0 同步将 `gp_index = 0` 与 `gp_index = 4` 的中文展示名分别更名为 `🇦🇺 阿尔伯特公园赛道（旧）` 与 `🇪🇸 加泰罗尼亚赛道（旧）`，以区分同名新版布局。
+2. **16–19 DLC 赛道（8.1.0 `tracksdlc0`）**：不再编入 `BuildSettings`（共 31 场景：`0` splashINtro、`1` Garage_Baked、`2–17` Built-in 16 条、`18–30` preRunExperimental..PodiumScene）[V]。`TracksDLCManager` 通过 Addressables 异步加载 `tracksdlc0_scenes_all.bundle`，导致 `ActiveSceneBuildIndex = -1`、`GetGPIndex(-1) = -3` [V]。
+3. **统一权威方案**：`lap_hook.c` 的 `probe_track_identity()` 已改为全 20 条统一由 `Photon.Pun.SceneManagerHelper.get_ActiveSceneName()` 查表映射 `gp_index ∈ [0, 19]`；`buildIndex` + `GetGPIndex` 仅保留作 0–15 诊断交叉校验 [V]。
 
-## 证据链与可信度
+## 2. 依据（8.1.0 APK & DLC 资源实证）
 
-| 层级 | 来源 | 可信度 |
-|---|---|---|
-| L1 权威 | APK `assets/bin/Data/data.unity3d` → BuildSettings.scenes（29 个场景，buildIndex 顺序） | [V] Unity 打包器生成，buildIndex 权威 |
-| L2 佐证 | global-metadata.dat stringliteral（`Monza`/`Barcellona`/`Shangai`/`a1Ring`/`MelbourneRifatta`/`Dubai` 等场景名字面量在代码中被引用） | [V] |
-| L3 交叉 | 实机 LAPscene 探测（Monza 物证） | [V] (2026-08-31, pid=28640) |
+- `build/v8.1.0-official/base.apk` (`BuildSettings.scenes`, UnityPy)：索引 2–17 为 16 条 Built-in 场景，拼写保持游戏原始值（`Shangai` 单 `a`、`Barcellona` 双 `l`、`a1Ring` 首字母小写）[V]。
+- `build/v8.1.0-official/dlc/tracksdlc0_assets_all.bundle` (`TrackData`, UnityPy) [V]：
+  - `id=16 m_Name='Singapore' gpName='Lion City Gp' loc='singapore' sceneName='Singapore' len=4927.0 laps=62 night=1`
+  - `id=17 m_Name='Melbourne_newLayout' gpName='Victorian GP' loc='victorian' sceneName='NewMelbourne' len=5278.0 laps=58 night=0`
+  - `id=18 m_Name='BarcellonaNew' gpName='Catalunian GP' loc='catalunia_gp' sceneName='BarcellonaNew' len=4657.0 laps=66 night=0`
+  - `id=19 m_Name='Miami' gpName='Palm Coast GP' loc='miami' sceneName='Miami' len=5412.0 laps=57 night=0`
+- `build/v8.1.0-official/dlc/tracksdlc0_scenes_all.bundle` (`AssetBundle.m_Container`, UnityPy) [V]：
+  - `Assets/AddressableTracks/DLC_Tracks_0/Singapore/Singapore.unity`
+  - `Assets/AddressableTracks/DLC_Tracks_0/MelbourneLayout2/NewMelbourne.unity`
+  - `Assets/AddressableTracks/DLC_Tracks_0/BarcellonaNew/BarcellonaNew.unity`
+  - `Assets/AddressableTracks/DLC_Tracks_0/Miami/Miami.unity`
+- 历史实机交叉验证（8.0.x 期 Built-in 4/16 条实机 `LAPscene` 跑通，`gpIndex = buildIndex - 2` 全吻合）[V]；8.1.0 新赛道圈速记录与围场上传/播报已获实机联调通过 [V]（2026-11-29 用户实测反馈），四条新增赛道的逐条 `LAPscene` 原始日志行待留档 [?]。
 
-**实机交叉验证**（4/16 条已跑通，公式 `gpIndex = buildIndex − 2` 全部吻合）：
+## 3. 全 20 条公式与场景映射表
 
-| 实测日期 | 场景名 | buildIndex | gpIndex | 会话类型 |
-|---|---|---|---|---|
-| 2026-08-31 | `Monza` | 14 | 12 | 计时赛 |
-| 2026-08-31 | `Shangai` | 3 | 1 | 快速模式正赛（被门禁挂起，LAPscene 仍打出） |
-| 2026-08-31 | `Monaco` | 7 | 5 | 计时赛 |
-| 2026-08-31 | `MelbourneRifatta` | 2 | 0 | 计时赛 |
+| gpIndex | 来源 | buildIndex | Scene.name (`ActiveSceneName`) | 展示名（模块 + 围场全称） | 历史状态 |
+|---|---|---|---|---|---|
+| `0` | Built-in | `2` | `MelbourneRifatta` | `🇦🇺 阿尔伯特公园赛道（旧）` | 已改名（旧） |
+| `1` | Built-in | `3` | `Shangai` | `🇨🇳 上海国际赛车场` | |
+| `2` | Built-in | `4` | `Sakhir` | `🇧🇭 巴林国际赛车场` | |
+| `3` | Built-in | `5` | `Imola` | `🇮🇹 伊莫拉赛道` | |
+| `4` | Built-in | `6` | `Barcellona` | `🇪🇸 加泰罗尼亚赛道（旧）` | 已改名（旧） |
+| `5` | Built-in | `7` | `Monaco` | `🇲🇨 摩纳哥赛道` | |
+| `6` | Built-in | `8` | `Montreal` | `🇨🇦 吉尔·维伦纽夫赛道` | |
+| `7` | Built-in | `9` | `a1Ring` | `🇦🇹 红牛环赛道` | |
+| `8` | Built-in | `10` | `Silverstone` | `🇬🇧 银石赛道` | |
+| `9` | Built-in | `11` | `Hockenheim` | `🇩🇪 霍根海姆赛道` | |
+| `10` | Built-in | `12` | `Hungaroring` | `🇭🇺 亨格罗宁赛道` | |
+| `11` | Built-in | `13` | `Spa` | `🇧🇪 斯帕-弗朗科尔尚赛道` | |
+| `12` | Built-in | `14` | `Monza` | `🇮🇹 蒙扎国家赛车场` | |
+| `13` | Built-in | `15` | `Suzuka` | `🇯🇵 铃鹿赛道` | |
+| `14` | Built-in | `16` | `Interlagos` | `🇧🇷 英特拉格斯赛道` | |
+| `15` | Built-in | `17` | `Dubai` | `🇦🇪 迪拜赛车场` | |
+| `16` | `tracksdlc0` | `-1` | `Singapore` | `🇸🇬 滨海湾市街赛道` | **8.1.0 新增** |
+| `17` | `tracksdlc0` | `-1` | `NewMelbourne` | `🇦🇺 阿尔伯特公园赛道（新）` | **8.1.0 新增** |
+| `18` | `tracksdlc0` | `-1` | `BarcellonaNew` | `🇪🇸 加泰罗尼亚赛道（新）` | **8.1.0 新增** |
+| `19` | `tracksdlc0` | `-1` | `Miami` | `🇺🇸 迈阿密国际赛道` | **8.1.0 新增** |
 
-示例（Monza）：`LAPscene: scene='Monza' buildIndex=14 gpIndex=12`，
-`14 − 2 = 12`（GP 场景基址=2，见 `CommonUtilities.GetGPIndex` 反汇编
-`return activeScene − *(static_obj+0x20)`）——三层证据完全一致。
+## 4. 实现（固化）
 
-## 16 条 GP 赛道（buildIndex 2–17 连续）
+- Native 探测链：`native/src/lap_hook.c`（`resolve_track_methods` + `kTrackSceneNames[20]` + `probe_track_identity`），调用 `Photon.Pun.SceneManagerHelper.get_ActiveSceneName()`，校验 `gp_index ∈ [0, 19]`。
+- 模块展示名：`app/src/main/kotlin/tools/alamobile/mod/ui/screen/paddock/LeaderboardScreen.kt` `TRACK_NAMES`（20 项）。
+- 围场服务端展示名：`../ala-mobile-paddock/constant/paddock.go` `TrackCount = 20`、`TrackNames`。
 
-| buildIndex | gpIndex | 场景名（LAPscene 输出） | GP 菜单名 |
-|---|---|---|---|
-| 2 | 0 | `MelbourneRifatta` | Australian GP（澳大利亚） |
-| 3 | 1 | `Shangai` | Chinese GP（中国） |
-| 4 | 2 | `Sakhir` | Bahrain GP（巴林） |
-| 5 | 3 | `Imola` | Motorvalley GP（意大利 Motor Valley / 艾米利亚-罗马涅） |
-| 6 | 4 | `Barcellona` | Spanish GP（西班牙） |
-| 7 | 5 | `Monaco` | Monaco GP（摩纳哥） |
-| 8 | 6 | `Montreal` | Canadian GP（加拿大） |
-| 9 | 7 | `a1Ring` | Austrian GP（奥地利，红牛环旧称 A1-Ring） |
-| 10 | 8 | `Silverstone` | British GP（英国） |
-| 11 | 9 | `Hockenheim` | German GP（德国） |
-| 12 | 10 | `Hungaroring` | Hungarian GP（匈牙利） |
-| 13 | 11 | `Spa` | Belgian GP（比利时） |
-| 14 | 12 | `Monza` | Italian GP（意大利） |
-| 15 | 13 | `Suzuka` | Japanese GP（日本） |
-| 16 | 14 | `Interlagos` | Brazilian GP（巴西） |
-| 17 | 15 | `Dubai` | Emirates GP（阿联酋 / 迪拜） |
-| 18 | — | `preRunExperimental` | （非赛道，实验场景，GP 区间到此终止） |
+## 5. 待验证
 
-## 完整场景表（BuildSettings 全录，含非赛道场景）
-
-| buildIndex | 场景文件 | 用途 |
-|---|---|---|
-| 0 | `Assets/Scenes/splashINtro.unity` | 开场 splash |
-| 1 | `Assets/Scenes/Garage_Baked.unity` | 车库/主菜单 |
-| 2–17 | `Assets/Scenes/GpScenes/*.unity` | **16 条 GP 赛道** |
-| 18 | `Assets/preRunExperimental.unity` | 实验场景 |
-| 19 | `Assets/Scenes/QualiResults.unity` | 排位赛结果 |
-| 20 | `Assets/Scenes/RaceResults.unity` | 比赛结果 |
-| 21 | `Assets/Scenes/loadingScene.unity` | 加载页 |
-| 22 | `Assets/Scenes/ChampionshipFinale.unity` | 锦标赛收官 |
-| 23 | `Assets/Scenes/TimeAttackResults.unity` | **计时赛结果页** |
-| 24 | `Assets/Studio Livery Creator/Scenes/Vehicle.unity` | 涂装编辑器 |
-| 25 | `Assets/Scenes/MultiplayerLobby.unity` | 多人大厅 |
-| 26 | `Assets/Scenes/helmetEditor.unity` | 头盔编辑器 |
-| 27 | `Assets/Scenes/SeasonIntro.unity` | 赛季开场 |
-| 28 | `Assets/Scenes/suitEditor.unity` | 车服编辑器 |
-
-## 注意事项
-
-- **场景名拼写是游戏原始拼写，勿"纠正"**：`Shangai`（单 a）、`Barcellona`（意大利语）、
-  `a1Ring`（小写 a 开头）、`MelbourneRifatta`（意大利语 rifatta=重建）。字符串精确匹配
-  （如日志过滤/后续 UI 文案映射）必须逐字使用本表的场景名列。
-- `trackToRace`（`IRDSLevelLoadVariables` 0xB8）在移动端取值恒为 `MobileScene`
-  （场景名，非赛道名）——赛道身份**不可**从 `trackToRace` 取，必须走
-  `LAPscene` 探测链（`SceneManagerHelper.get_ActiveSceneName` /
-  `get_ActiveSceneBuildIndex` / `CommonUtilities.GetGPIndex`，见 `native/src/lap_hook.c`）。
-- **探测重置时机**：LLV 单例虽 DontDestroyOnLoad，但每次场景加载 `Awake` 都重触发
-  （实机观测快速模式一次加载流程触发 4 次），`lap_hook` 在 Awake 时重置探测状态与
-  会话最佳圈——换赛道后不会残留上一赛道的 `gpIndex`/最佳圈。
-- 游戏升级后 buildIndex 可能变化（场景增删），本表受 `VersionGate` 门控，仅对
-  8.0.4 (200146) 有效。升级验证时重跑 UnityPy BuildSettings 解析即可。
-- 单机 GP 与多人房间共用这套场景（`MultiplayerLobbyManager.myTrack` 0x4C 同样
-  走 buildIndex 语义）。
-- **会话门禁**：`lap_hook` 只在计时赛会话记录圈数据（`ChampionshipManager.isTimeAttack`）；
-  非计时赛（快速模式正赛 / 比赛周练习·排位·正赛）中 `LAPscene`/`LAPtrack` 行照常输出
-  （赛道识别与会话无关），圈速行（`LAPlap`/`LAPbest`/`LAPdone`/`LAPinv`）全部静默。
-  会话类型信号矩阵见 `LAP_HOOK_NOTES.md` §模式门禁。
+- `[?]` 8.1.0 实机复核 `Singapore` / `NewMelbourne` / `BarcellonaNew` / `Miami` 逐条 `LAPscene` 原始日志并补录到 §2（已知新赛道记录联调总体通过）。

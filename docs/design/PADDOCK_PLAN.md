@@ -333,34 +333,38 @@ bot：群内匹配码 → 建号事务（车手号=最小未占用正整数）�
 
 ### 版本键（v36+）
 
-- 游戏 versionCode 作为成绩/积分的版本维度键：200146=8.0.4、**200150=8.0.6（当前）**
+- 游戏 versionCode 作为成绩/积分的版本维度键：200146=8.0.4、200150=8.0.6、**200151=8.1.0（当前）**
 - 上传 `POST /v1/laps` 按 `version_code` 分维度写 best_laps/records；积分版本榜按
   `?version=` 过滤，总榜按版本独立计分累加（版本=独立赛季）——新游戏版本上线时数据链路零改动，只需：
-  ① 模块 OffsetTable.PADDOCK_VERSION_CODE 升新码 ② 服务端 version_display 加映射
-  ③ 管理端补录 KNOWN_VERSIONS/弹窗下拉加选项
+  ① 模块 OffsetTable.PADDOCK_VERSION_CODE 升新码 ② 服务端 `constant/paddock.go` (`KnownVersions` / `VersionDisplay`) 加映射
+  ③ 管理端 `web/src/features/laps/index.tsx` 默认补录版本更新（其余列表由服务端动态下发）
 
-## 5. 赛道中文名对照（key=场景名，逐字照抄 [V]）
+## 5. 赛道中文名对照（key=场景名，逐字照抄 [V] · 8.1.0 扩至 20 条）
 
-| 场景名 | 显示 |
-|---|---|
-| MelbourneRifatta | 🇦🇺 阿尔伯特公园赛道 |
-| Shangai | 🇨🇳 上海国际赛车场 |
-| Sakhir | 🇧🇭 巴林国际赛车场 |
-| Imola | 🇮🇹 伊莫拉赛道 |
-| Barcellona | 🇪🇸 加泰罗尼亚赛道 |
-| Monaco | 🇲🇨 摩纳哥赛道 |
-| Montreal | 🇨🇦 吉尔·维伦纽夫赛道 |
-| a1Ring | 🇦🇹 红牛环赛道 |
-| Silverstone | 🇬🇧 银石赛道 |
-| Hockenheim | 🇩🇪 霍根海姆赛道 |
-| Hungaroring | 🇭🇺 亨格罗宁赛道 |
-| Spa | 🇧🇪 斯帕-弗朗科尔尚赛道 |
-| Monza | 🇮🇹 蒙扎国家赛车场 |
-| Suzuka | 🇯🇵 铃鹿赛道 |
-| Interlagos | 🇧🇷 英特拉格斯赛道 |
-| Dubai | 🇦🇪 迪拜赛车场 |
+| gpIndex | 场景名 | 显示 |
+|---|---|---|
+| 0 | MelbourneRifatta | 🇦🇺 阿尔伯特公园赛道（旧） |
+| 1 | Shangai | 🇨🇳 上海国际赛车场 |
+| 2 | Sakhir | 🇧🇭 巴林国际赛车场 |
+| 3 | Imola | 🇮🇹 伊莫拉赛道 |
+| 4 | Barcellona | 🇪🇸 加泰罗尼亚赛道（旧） |
+| 5 | Monaco | 🇲🇨 摩纳哥赛道 |
+| 6 | Montreal | 🇨🇦 吉尔·维伦纽夫赛道 |
+| 7 | a1Ring | 🇦🇹 红牛环赛道 |
+| 8 | Silverstone | 🇬🇧 银石赛道 |
+| 9 | Hockenheim | 🇩🇪 霍根海姆赛道 |
+| 10 | Hungaroring | 🇭🇺 亨格罗宁赛道 |
+| 11 | Spa | 🇧🇪 斯帕-弗朗科尔尚赛道 |
+| 12 | Monza | 🇮🇹 蒙扎国家赛车场 |
+| 13 | Suzuka | 🇯🇵 铃鹿赛道 |
+| 14 | Interlagos | 🇧🇷 英特拉格斯赛道 |
+| 15 | Dubai | 🇦🇪 迪拜赛车场 |
+| 16 | Singapore | 🇸🇬 滨海湾市街赛道 |
+| 17 | NewMelbourne | 🇦🇺 阿尔伯特公园赛道（新） |
+| 18 | BarcellonaNew | 🇪🇸 加泰罗尼亚赛道（新） |
+| 19 | Miami | 🇺🇸 迈阿密国际赛道 |
 
-（用户原表 `Shanghai` 已修正为场景真名 `Shangai`——单 a，实机 LAPscene 实证，勿纠正。）
+（用户原表 `Shanghai` 已修正为场景真名 `Shangai`——单 a，实机 LAPscene 实证，勿纠正；16–19 由 8.1.0 `tracksdlc0` `TrackData` 与 `tracksdlc0_scenes_all.bundle` 解析确认。）
 
 ## 6. 执行切片（拍板顺序：API → 上传 → UI → bot）
 
