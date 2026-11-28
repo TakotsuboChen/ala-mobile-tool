@@ -1,17 +1,19 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // dlc_guard_hook.h — 修复 DLC 更新检查超时卡加载（enableFixDlcStuck）
 //
-// 游戏启动时卡在 "Synchronizing additional content..." 进度条 10%：
-// CarsDLCManager.CheckAndUpdateInstalledDLCs 在 state 0 await
-// Addressables.CheckForCatalogUpdates()，而 AsyncOperationHandle 没有超时，
-// CDN 不响应就永久挂起；IntroLogoManager.LoadSequence 每帧检查
-// CarsDLCManager.IsSynchronizing，只要它还是 true 就永远不加载主场景。
+// 8.1.0 完整因果链：
+//   1) Addressables settings.json 将 m_CatalogRequestsTimeout 设为 0（且
+//      InitializationOperation.Execute 直接内联写入 AddressablesImpl+0x20），
+//      导致 TextDataProvider / BinaryDataProvider / BundledCatalog 发出的目录请求
+//      不调 UnityWebRequest.set_timeout，weak/blocked CDN 下永久挂起。
+//   2) IntroLogoManager.<LoadSequence>d__15.MoveNext() 在 state 4..7 yield return
+//      四个子协程（SynchronizeCatalogs → CheckForNewDLCs → CarsDLCManager →
+//      TracksDLCManager），在 state 8/9 循环检查 CarsDLCManager.IsSynchronizing(+0x48)。
 //
-// 本模块 hook IntroLogoManager.<LoadSequence>d__14.MoveNext()，检测到
-// "进度停在目录检查阶段超过 N 秒"时把 IsSynchronizing 置 0，
-// 让游戏自己的循环退出、走 LoadSceneAsync 加载主场景。
-//
-// 详见 dlc_guard_hook.c 头注释的完整反汇编证据链与副作用说明。
+// 本模块三路协同：
+//   - hook AddressablesImpl.set_CatalogRequestsTimeout()：0 → 10s
+//   - hook WebRequestQueue.QueueRequest()：对非 .bundle 元数据强制 set_timeout(10)
+//   - hook IntroLogoManager.<LoadSequence>d__15.MoveNext()：保留 state 8/9 卡死兜底
 // ═══════════════════════════════════════════════════════════════════════════
 #ifndef DLC_GUARD_HOOK_H
 #define DLC_GUARD_HOOK_H
@@ -22,8 +24,16 @@
 typedef struct {
     /** 修复 DLC 更新检查超时卡加载总开关（配置项 enableFixDlcStuck，默认开）。 */
     bool enable_fix_dlc_stuck;
-    /** IntroLogoManager.<LoadSequence>d__14.MoveNext() 的 RVA。 */
+    /** IntroLogoManager.<LoadSequence>d__15.MoveNext() 的 RVA。 */
     uintptr_t intro_load_sequence_move_next_offset;
+    /** AddressablesImpl.set_CatalogRequestsTimeout(int) 的 RVA。 */
+    uintptr_t addressables_set_catalog_timeout_offset;
+    /** WebRequestQueue.QueueRequest(UnityWebRequest) 的 RVA。 */
+    uintptr_t web_request_queue_request_offset;
+    /** UnityEngine.Networking.UnityWebRequest.get_url() 的 RVA。 */
+    uintptr_t unity_web_request_get_url_offset;
+    /** UnityEngine.Networking.UnityWebRequest.set_timeout(int) 的 RVA。 */
+    uintptr_t unity_web_request_set_timeout_offset;
 } dlc_guard_hook_config_t;
 
 /** 安装 hook。hook 恒装上（开关在回调内判），返回是否成功。 */

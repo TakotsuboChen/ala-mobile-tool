@@ -23,7 +23,7 @@ typedef struct {
 /// 有效圈上传载荷（一次 order==2 事件的完整快照，Java 轮询取走）。
 typedef struct {
     int32_t lap_seq;    ///< 单调递增事件序号（0 = 无待传），Java 去重用
-    int32_t gp_index;   ///< 0..15（buildIndex − 2）
+    int32_t gp_index;   ///< 0..19（0..15 Built-in GP + 16..19 Addressables DLC）
     int32_t lap_ms;     ///< 完整圈时（毫秒）
     /// 整圈辅助配置码（0 = 缺失，-1 = 该维**无效**）。见 lap_set_assist_config。
     ///
@@ -76,7 +76,7 @@ bool lap_install_hooks(const lap_hook_config_t *config);
 
 // ── 围场上传通道（S2）──
 // 轮询取走未消费的有效圈事件（order==2 边界写入的单槽缓冲）。
-// 返回 true 时 *out_gp_index∈[0,15]、*out_lap_ms 为完整圈毫秒；
+// 返回 true 时 *out_gp_index∈[0,19]、*out_lap_ms 为完整圈毫秒；
 // Java 消费成功后调 lap_mark_upload_consumed()。lap_seq 用于去重（单调递增）。
 //
 // out_assist 为 5 个元素的不透明配置码（顺序：pedal / tc_mode / tc_strength /

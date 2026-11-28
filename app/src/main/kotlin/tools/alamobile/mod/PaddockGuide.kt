@@ -29,7 +29,7 @@ object PaddockGuide {
      * ⚠️ 修改 [GUIDE_MARKDOWN] 时递增此值，让已读旧版的用户升级后重新看到新指南。
      * v2（2026-09-18）：积分公式加入"辅助加成"与"零辅助金标"两节。
      */
-    const val GUIDE_VERSION = 2
+    const val GUIDE_VERSION = 3
 
     private const val GUIDE_FLAG_FILE = "paddock_guide_seen.flag"
 
@@ -72,7 +72,7 @@ object PaddockGuide {
 
 如果这条赛道只有你 1 个人，你直接拿 100 分。分差随人数变化，人越多，相邻名次差得越少。
 
-**总积分** = 你在所有赛道、所有版本上积分（含加成）的总和。共 16 条赛道，单版本基础分满分 1600 分，两个版本全拿第一就是 3200 分。
+**总积分** = 你在所有赛道、所有版本上积分（含加成）的总和。共 20 条赛道，单版本基础分满分 2000 分，三个版本全拿第一就是 6000 分。
 
 ### 4. 辅助加成是怎么算的？
 

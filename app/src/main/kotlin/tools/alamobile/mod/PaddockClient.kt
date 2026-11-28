@@ -1393,7 +1393,7 @@ object PaddockClient {
     /**
      * GET /v1/driver/{user_id} —— 车手主页（公开端点，无需 token）。阻塞 IO。
      *
-     * @param gpIndex 0..15；null = 全部赛道
+     * @param gpIndex 0..19；null = 全部赛道
      * @param version 游戏 versionCode；null = 全部版本
      * @param zeroAssistOnly 只显示零辅助圈
      * @param bestOnly 只显示个人最佳圈

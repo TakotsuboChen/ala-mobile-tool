@@ -15,8 +15,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 启动门控（2026-09-09 扩展）：两种失配任一命中时，游戏进程内所有 Java/Native
  * Hook 强制不安装 + 循环 Toast 提醒用户更新：
- * 1. **游戏版本不匹配**（同步本地判定）：目标游戏不是 8.0.6 (200150)。
- *    native hook 的 IL2CPP 偏移按 8.0.6 硬编码，错版本上安装 = 开屏闪退
+ * 1. **游戏版本不匹配**（同步本地判定）：目标游戏不是 8.1.0 (200151)。
+ *    native hook 的 IL2CPP 偏移按 8.1.0 硬编码，错版本上安装 = 开屏闪退
  *   （1.0.3 开 8.0.4 / 1.0.2 开 8.0.6 实测），因此此判定**无 fail-open**——
  *    不匹配即终局，永不放行任何 hook。
  * 2. **模块不是最新版**（缓存秒判 + 后台网络检查）：模块 versionCode 落后
@@ -193,7 +193,7 @@ object ForceUpdateGate {
                 gameVersionVerified.set(true)
                 AlaMobileModule.logX(
                     android.util.Log.INFO, TAG,
-                    "game version verified ok (8.0.6/200150), installed=${installedVersionDescription(context)}"
+                    "game version verified ok (8.1.0/200151), installed=${installedVersionDescription(context)}"
                 )
             } else {
                 gameMismatch.set(true)
@@ -519,7 +519,7 @@ object ForceUpdateGate {
     }
 
     /**
-     * 判定"引擎版本正确、仅打包修订号不是当前适配值"：versionCode == 200150 且
+     * 判定"引擎版本正确、仅打包修订号不是当前适配值"：versionCode == 200151 且
      * versionName 的 base 等于适配版本、fix != SUPPORTED_COEX_FIX。与
      * [tools.alamobile.mod.util.checkGameVersion] 的 OutdatedBuild 判据同源。
      */

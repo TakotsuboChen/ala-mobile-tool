@@ -547,17 +547,28 @@ Java_tools_alamobile_mod_NativeBridge_setForce120Fps(JNIEnv *env, jclass clazz,
 JNIEXPORT void JNICALL
 Java_tools_alamobile_mod_NativeBridge_initDlcGuard(JNIEnv *env, jclass clazz,
                                                    jboolean enable_fix_dlc_stuck,
-                                                   jlong load_sequence_move_next) {
+                                                   jlong load_sequence_move_next,
+                                                   jlong set_catalog_requests_timeout,
+                                                   jlong web_request_queue_request,
+                                                   jlong uwr_get_url,
+                                                   jlong uwr_set_timeout) {
     (void) env;
     (void) clazz;
 
     dlc_guard_hook_config_t dg_cfg = {
         .enable_fix_dlc_stuck = (bool) enable_fix_dlc_stuck,
         .intro_load_sequence_move_next_offset = (uintptr_t) load_sequence_move_next,
+        .addressables_set_catalog_timeout_offset = (uintptr_t) set_catalog_requests_timeout,
+        .web_request_queue_request_offset = (uintptr_t) web_request_queue_request,
+        .unity_web_request_get_url_offset = (uintptr_t) uwr_get_url,
+        .unity_web_request_set_timeout_offset = (uintptr_t) uwr_set_timeout,
     };
 
-    LOGI("initDlcGuard: fix=%d loadSequenceMoveNext=0x%lx",
-         (int) enable_fix_dlc_stuck, (unsigned long) load_sequence_move_next);
+    LOGI("initDlcGuard: fix=%d loadSeq=0x%lx catTimeout=0x%lx queueReq=0x%lx",
+         (int) enable_fix_dlc_stuck,
+         (unsigned long) load_sequence_move_next,
+         (unsigned long) set_catalog_requests_timeout,
+         (unsigned long) web_request_queue_request);
 
     if (!dlc_guard_install_hooks(&dg_cfg)) {
         LOGE("Failed to install DLC guard hooks");

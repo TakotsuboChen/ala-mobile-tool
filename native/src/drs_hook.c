@@ -17,12 +17,12 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // carModifier 实例字段偏移
 // ⚠️ 升版核对清单 = 本文件全部 OFF_* 常量（见 CLAUDE.md 红线）。
-// 8.0.6 (200150) 实测值：
+// 8.1.0 (200151) 实测值：
 // ═══════════════════════════════════════════════════════════════════════════
-#define OFF_CARMODIFIER_CAR_INPUTS     0xD8   // private IRDSCarControllInput icinp
+#define OFF_CARMODIFIER_CAR_INPUTS     0xE8   // private IRDSCarControllInput icinp
 #define OFF_CARMODIFIER_PLAYERCAR      0x9C   // public bool playercar
-#define OFF_CARMODIFIER_DRS_STATE      0xF8   // private DRSState _currentDRSState
-#define OFF_CARMODIFIER_DRS_ALERT_ZONE 0x47C  // private bool drsAlertPlayedThisZone
+#define OFF_CARMODIFIER_DRS_STATE      0x108  // private DRSState _currentDRSState
+#define OFF_CARMODIFIER_DRS_ALERT_ZONE 0x4AC  // private bool drsAlertPlayedThisZone
 #define OFF_CARMODIFIER_CAR_TYPE       0x24   // public CarType carType (0=GroundEffectEra 1=DoubleDRSEra)
 
 // DRSState 枚举常量（非偏移）。Deployable = 游戏已确认"当前可开启"。

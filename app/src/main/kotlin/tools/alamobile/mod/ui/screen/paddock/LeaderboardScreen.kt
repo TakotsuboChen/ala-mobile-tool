@@ -112,13 +112,13 @@ fun LeaderboardScreen() {
 
     // 0=积分榜 1=赛道榜
     var tabIndex by remember { mutableIntStateOf(0) }
-    // 赛道榜参数（gp_index 0..15，与 TRACK_NAMES 索引一致；默认第一个=阿尔伯特公园）
+    // 赛道榜参数（gp_index 0..19，与 TRACK_NAMES 索引一致；默认第一个=阿尔伯特公园（旧））
     var selectedTrack by remember { mutableIntStateOf(0) }
-    // 0=所有版本 1=8.0.6(当前) 2=8.0.4(历史)
+    // 0=所有版本 1=8.1.0(当前) 2=8.0.6 3=8.0.4(历史)
     var selectedVersion by remember { mutableIntStateOf(0) }
     // 纯版本码映射表（下标 = spinner 序号-1）；哨兵"所有版本"由 selectedVersion==0 判断，
-    // 勿把 0 混进数组——曾致选 8.0.6 发 version=0（服务端空榜）选 8.0.4 发 8.0.6 的错位 bug
-    val VERSION_CODES = arrayOf(tools.alamobile.mod.offsets.OffsetTable.PADDOCK_VERSION_CODE, 200146)
+    // 勿把 0 混进数组——曾致选最新版发 version=0（服务端空榜）后方错位的 bug
+    val VERSION_CODES = arrayOf(tools.alamobile.mod.offsets.OffsetTable.PADDOCK_VERSION_CODE, 200150, 200146)
 
     var points by remember { mutableStateOf<List<PaddockClient.PointsEntry>>(emptyList()) }
     var pointsTotal by remember { mutableIntStateOf(0) }
@@ -851,11 +851,13 @@ private fun TabRowLite(tab: Int, onTab: (Int) -> Unit) {
 /** 16 赛道中文名（契约：PADDOCK_PLAN §5 全称，与服务端 track_display_name 一致）。
  *  ⚠️ `internal` 供 DriverScreen 的筛选下拉复用——**不要复制第二份**，
  *  服务端改名时两处会静默漂移。 */
+/** 20 赛道中文名（契约：PADDOCK_PLAN §5 全称，与服务端 track_display_name 一致）。 */
 internal val TRACK_NAMES = listOf(
-    "🇦🇺 阿尔伯特公园赛道", "🇨🇳 上海国际赛车场", "🇧🇭 巴林国际赛车场", "🇮🇹 伊莫拉赛道",
-    "🇪🇸 加泰罗尼亚赛道", "🇲🇨 摩纳哥赛道", "🇨🇦 吉尔·维伦纽夫赛道", "🇦🇹 红牛环赛道",
+    "🇦🇺 阿尔伯特公园赛道（旧）", "🇨🇳 上海国际赛车场", "🇧🇭 巴林国际赛车场", "🇮🇹 伊莫拉赛道",
+    "🇪🇸 加泰罗尼亚赛道（旧）", "🇲🇨 摩纳哥赛道", "🇨🇦 吉尔·维伦纽夫赛道", "🇦🇹 红牛环赛道",
     "🇬🇧 银石赛道", "🇩🇪 霍根海姆赛道", "🇭🇺 亨格罗宁赛道", "🇧🇪 斯帕-弗朗科尔尚赛道",
     "🇮🇹 蒙扎国家赛车场", "🇯🇵 铃鹿赛道", "🇧🇷 英特拉格斯赛道", "🇦🇪 迪拜赛车场",
+    "🇸🇬 滨海湾市街赛道", "🇦🇺 阿尔伯特公园赛道（新）", "🇪🇸 加泰罗尼亚赛道（新）", "🇺🇸 迈阿密国际赛道",
 )
 
 @Composable
@@ -871,7 +873,14 @@ private fun TrackSpinner(selected: Int, onPick: (Int) -> Unit) {
 
 @Composable
 private fun VersionSpinner(selected: Int, onPick: (Int) -> Unit) {
-    val items = remember { listOf(DropdownItem(text = "全部"), DropdownItem(text = "8.0.6"), DropdownItem(text = "8.0.4")) }
+    val items = remember {
+        listOf(
+            DropdownItem(text = "全部"),
+            DropdownItem(text = "8.1.0"),
+            DropdownItem(text = "8.0.6"),
+            DropdownItem(text = "8.0.4"),
+        )
+    }
     OverlaySpinnerPreference(
         items = items,
         selectedIndex = selected,

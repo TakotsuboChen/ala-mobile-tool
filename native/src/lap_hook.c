@@ -68,14 +68,14 @@
 #define IL2CPP_STRING_LENGTH_OFFSET 0x10
 #define IL2CPP_STRING_CHARS_OFFSET  0x14
 
-// ── 实例字段偏移（8.0.4 dump.cs 实证，类布局跨 8.0.x 不变）──
+// ── 实例字段偏移（8.1.0 / 200151 dump.cs 实证）──
 #define OFF_LLV_TRACK_TO_RACE         0xB8    // IRDSLevelLoadVariables.trackToRace (string)
-#define OFF_ODOMETER_ST_GUI           0x100   // odometerHandler.stGUI (IRDSManager) — 8.0.6: centralMessagesContainer(0x30) 插入致后续全 +8
-#define OFF_ODOMETER_TARGET_SPEED     0xF0    // odometerHandler.targetSpeed (IRDSCarControllInput) — 8.0.6 +8
-#define OFF_ODOMETER_CHAMP_MANAGER    0x4E0   // odometerHandler.champManager (ChampionshipManager) — 8.0.6 +8
+#define OFF_ODOMETER_ST_GUI           0xF8    // odometerHandler.stGUI (IRDSManager) — 8.1.0 -8
+#define OFF_ODOMETER_TARGET_SPEED     0xE8    // odometerHandler.targetSpeed (IRDSCarControllInput) — 8.1.0 -8
+#define OFF_ODOMETER_CHAMP_MANAGER    0x4D8   // odometerHandler.champManager (ChampionshipManager) — 8.1.0 -8
 #define OFF_CHAMP_IS_TIME_ATTACK      0x20    // ChampionshipManager.isTimeAttack (bool)
-#define OFF_ODOMETER_IS_QUALI         0x2A8   // odometerHandler.isQuali (bool) — 8.0.6 +8
-#define OFF_ODOMETER_TA_TIMES         0x2E8   // odometerHandler.timeAttackTimes (List<float>) — 8.0.6 +8
+#define OFF_ODOMETER_IS_QUALI         0x2A8   // odometerHandler.isQuali (bool)
+#define OFF_ODOMETER_TA_TIMES         0x2E8   // odometerHandler.timeAttackTimes (List<float>)
 #define OFF_LLV_RACE_MODES            0x158   // IRDSLevelLoadVariables.raceModes (enum int)
 #define OFF_LIST_SIZE                 0x18    // IL2CPP List<T>.size (int32)
 #define OFF_MANAGER_STADISTICS        0x68    // IRDSManager.stadistics (IRDSStatistics)
@@ -113,7 +113,7 @@ static volatile float g_best_valid_lap = 0.0f;
 static int g_last_order = -1;
 static int g_last_valid = -1;
 static char g_track_name[64] = "?";              // 最近一次读到的 trackToRace（ASCII 摘录）
-static volatile int32_t g_current_gp_index = -1; // LAPscene 探测结果（0..15，-1=未知）
+static volatile int32_t g_current_gp_index = -1; // LAPscene 探测结果（0..19，-1=未知）
 
 // ── 围场上传单槽缓冲 ──
 // order==2 有效圈边界写入 (gp_index, lap_ms, 辅助配置)；Java 层 1Hz 轮询
@@ -320,7 +320,7 @@ static void *g_f_gf = NULL;      // GlobalVariables.isGrandFestival
 static void *g_f_israce = NULL;  // GlobalVariables.isRace
 static void *g_f_ismp = NULL;    // GlobalVariables.isMultiplayerMatch
 static void *g_f_champ_data = NULL; // GlobalVariables.championshipData (ChampionshipData*)
-static void *g_f_race_mode = NULL;   // GlobalVariables.raceMode (int, 0xC8)
+static void *g_f_race_mode = NULL;   // GlobalVariables.raceMode (int, 8.1.0=0xE0)
 static int g_mode_resolved = 0;  // FieldInfo 解析完成标记（含失败）
 
 // ── 本圈调教（setup）FieldInfo（2026-10-26，验证用）──
@@ -469,14 +469,14 @@ static void resolve_mode_signals(void) {
 #define OFF_SETUP_FRONT_RIDE_HEIGHT        0x44
 #define OFF_SETUP_REAR_RIDE_HEIGHT         0x48
 
-// ── carModifier 上「实际生效」的派生字段（诊断用，2026-10-26）──
+// ── carModifier 上「实际生效」的派生字段（诊断用，8.1.0 移至 0x3EC）──
 // `HandleCarSetup` 把 setup.brakeBias(+0x20) 写进这里
-// （0x1762d14 `ldr s0,[x20,#0x20]` → `str s0,[x19,#0x3d4]`），
+// （8.1.0 0x17a62a4 `ldr s0,[x20,#0x20]` → `str s0,[x19,#0x3ec]`），
 // 用它和 currentCarSetup.brakeBias 对比即可判定后者是不是真正生效的源。
-#define OFF_CM_CURRENT_BRAKE_BIAS          0x3D4
+#define OFF_CM_CURRENT_BRAKE_BIAS          0x3EC
 
 // ── 解析 GlobalVariables.currentCarSetup 的 FieldInfo（一次性；成功/失败
-//    都置位防每圈重扫）。这是**静态字段**（static_fields +0x10），走
+//    都置位防每圈重扫）。这是**静态字段**（8.1.0 static_fields +0x20），走
 //    il2cpp_field_static_get_value 直接取值，不需要任何实例指针链，也
 //    不需要 hook——与上面 championshipData 同一套机制。
 //    写入时机：ApplyCurrentSetupPreRun（进赛道前），三个调用方全是
@@ -573,7 +573,7 @@ static void lap_snapshot_car_setup(const char *lap_buf) {
     //   `currentBrakeBiasFront=50.000`（carModifier 上实际生效值，来自 HandleCarSetup）
     //   vs `currentCarSetup.brake=60.000`（默认构造值）——两者不同，证明读错了源。
     //
-    // 策略：**先读 `ChampionshipData+0x68`，为空再回落 `GlobalVariables+0x10`**。
+    // 策略：**先读 `ChampionshipData+0x68`，为空再回落 `GlobalVariables+0x20`**。
     // 不按 raceMode 硬分支，是因为 raceMode 的取值语义在不同上下文不一致
     // （见 CLAUDE.md 里 `raceMode==2` 那条），用"哪份非空"作判据更稳。
     resolve_setup_field();
@@ -594,7 +594,7 @@ static void lap_snapshot_car_setup(const char *lap_buf) {
     // ② 回落：非冠军赛路径
     if (setup == NULL && g_f_current_setup != NULL) {
         g_field_static_get_value(g_f_current_setup, &setup);
-        if (setup != NULL) setup_src = "globalVariables+0x10";
+        if (setup != NULL) setup_src = "globalVariables+0x20";
     }
     if (setup == NULL) {
         g_upload_has_setup = 0;
@@ -711,7 +711,7 @@ static void lapmode_diag(void *odometer, void *champ, int is_ta, const char *pha
 //    il2cpp_class_from_name 找不到返回 NULL（不抛异常），遍历安全。
 static void resolve_track_methods(void) {
     if (g_runtime_invoke == NULL) return;
-    if (g_m_scene_name != NULL && g_m_gp_index != NULL) return;
+    if (g_m_scene_name != NULL && g_m_scene_idx != NULL && g_m_gp_index != NULL) return;
 
     size_t n = 0;
     void **asms = g_domain_get_assemblies(g_domain_get(), &n);
@@ -720,7 +720,7 @@ static void resolve_track_methods(void) {
         void *image = g_assembly_get_image(asms[i]);
         if (image == NULL) continue;
 
-        if (g_m_scene_idx == NULL) {
+        if (g_m_scene_name == NULL || g_m_scene_idx == NULL) {
             void *klass = g_class_from_name(image, "Photon.Pun", "SceneManagerHelper");
             if (klass != NULL) {
                 g_m_scene_name = g_class_get_method(klass, "get_ActiveSceneName", 0);
@@ -736,7 +736,7 @@ static void resolve_track_methods(void) {
                 LOGI("lap_hook: CommonUtilities.GetGPIndex resolved in image #%zu (%p)", i, g_m_gp_index);
             }
         }
-        if (g_m_scene_idx != NULL && g_m_gp_index != NULL) break;
+        if (g_m_scene_name != NULL && g_m_scene_idx != NULL && g_m_gp_index != NULL) break;
     }
 }
 
@@ -749,45 +749,85 @@ static int invoke_static_int(void *method, void **exc_out) {
     return *(int32_t *) ((uintptr_t) boxed + 0x10);
 }
 
+// 8.1.0 全 20 条官方赛道 Scene.name → gp_index 权威映射表：
+//   0..15 : base.apk BuildSettings (buildIndex 2..17)
+//   16..19: tracksdlc0 Addressables DLC (buildIndex == -1，GetGPIndex == -3)
+static const char *const kTrackSceneNames[20] = {
+    "MelbourneRifatta", // 0  🇦🇺 阿尔伯特公园赛道（旧）
+    "Shangai",          // 1  🇨🇳 上海国际赛车场
+    "Sakhir",           // 2  🇧🇭 巴林国际赛车场
+    "Imola",            // 3  🇮🇹 伊莫拉赛道
+    "Barcellona",       // 4  🇪🇸 加泰罗尼亚赛道（旧）
+    "Monaco",           // 5  🇲🇨 摩纳哥赛道
+    "Montreal",         // 6  🇨🇦 吉尔·维伦纽夫赛道
+    "a1Ring",           // 7  🇦🇹 红牛环赛道
+    "Silverstone",      // 8  🇬🇧 银石赛道
+    "Hockenheim",       // 9  🇩🇪 霍根海姆赛道
+    "Hungaroring",      // 10 🇭🇺 亨格罗宁赛道
+    "Spa",              // 11 🇧🇪 斯帕-弗朗科尔尚赛道
+    "Monza",            // 12 🇮🇹 蒙扎国家赛车场
+    "Suzuka",           // 13 🇯🇵 铃鹿赛道
+    "Interlagos",       // 14 🇧🇷 英特拉格斯赛道
+    "Dubai",            // 15 🇦🇪 迪拜赛车场
+    "Singapore",        // 16 🇸🇬 滨海湾市街赛道
+    "NewMelbourne",     // 17 🇦🇺 阿尔伯特公园赛道（新）
+    "BarcellonaNew",    // 18 🇪🇸 加泰罗尼亚赛道（新）
+    "Miami",            // 19 🇺🇸 迈阿密国际赛道
+};
+
+static int map_scene_name_to_gp_index(const char *scene) {
+    if (scene == NULL || scene[0] == '\0') return -1;
+    for (int i = 0; i < 20; i++) {
+        if (strcmp(scene, kTrackSceneNames[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 // ── 赛道身份探测（一次性/场景变更后重跑）：
-//    scene 名 + buildIndex → GetGPIndex(buildIndex)(golf: buildIndex - GP 场景基址)
-//    打一行 LAPscene。buildIndex→GP 名的映射表待两三条赛道实测后落定。
+//    全 20 条统一走 SceneManagerHelper.get_ActiveSceneName() 精确映射；
+//    buildIndex + CommonUtilities.GetGPIndex(buildIndex) 仅留作 0..15 诊断交叉校验。
 static void probe_track_identity(void) {
     if (g_probe_state != 0) return;
     if (g_runtime_invoke == NULL) resolve_il2cpp_api();
     if (g_runtime_invoke == NULL) { g_probe_state = 2; return; }
     resolve_track_methods();
-    if (g_m_scene_idx == NULL || g_m_gp_index == NULL) {
-        LOGI("LAPscene: probe unavailable (methods not resolved, scene=%p gp=%p)",
-             g_m_scene_idx, g_m_gp_index);
+    if (g_m_scene_name == NULL) {
+        LOGI("LAPscene: probe unavailable (ActiveSceneName not resolved, gp=%p)", g_m_gp_index);
         g_probe_state = 2;
         return;
     }
 
-    int build_index = invoke_static_int(g_m_scene_idx, NULL);
-    if (build_index < 0) {
-        LOGI("LAPscene: probe failed (ActiveSceneBuildIndex < 0 / exc)");
-        g_probe_state = 2;
-        return;
-    }
     char scene[64] = "?";
-    if (g_m_scene_name != NULL) {
-        void *exc = NULL;
-        void *str = g_runtime_invoke(g_m_scene_name, NULL, NULL, &exc);
-        if (str != NULL && exc == NULL) il2cpp_string_read_ascii(str, scene, sizeof(scene));
+    void *exc = NULL;
+    void *str = g_runtime_invoke(g_m_scene_name, NULL, NULL, &exc);
+    if (str != NULL && exc == NULL) {
+        il2cpp_string_read_ascii(str, scene, sizeof(scene));
     }
-    void *exc2 = NULL;
-    int32_t bi = build_index;
-    void *params[] = { &bi };
-    void *boxed = g_runtime_invoke(g_m_gp_index, NULL, params, &exc2);
-    int gp_idx = (boxed != NULL && exc2 == NULL)
-                     ? *(int32_t *) ((uintptr_t) boxed + 0x10) : -1;
+    int mapped_gp = map_scene_name_to_gp_index(scene);
 
-    LOGI("LAPscene: scene='%s' buildIndex=%d gpIndex=%d", scene, build_index, gp_idx);
-    // 记录当前赛道身份供上传链取用（gpIndex 0..15 有效；-1 = 探测失败不上传）
-    g_current_gp_index = (gp_idx >= 0 && gp_idx <= 15) ? (int32_t) gp_idx : -1;
-    // probe 成功后 g_track_name 升级为 Unity 场景名（权威赛道身份，
-    // 见 docs/TRACK_IDENTIFICATION.md）——LAPini/LAPbest/LAPdone 等行从此带真名。
+    int build_index = (g_m_scene_idx != NULL) ? invoke_static_int(g_m_scene_idx, NULL) : -1;
+    int api_gp_idx = -1;
+    if (build_index >= 0 && g_m_gp_index != NULL) {
+        void *exc2 = NULL;
+        int32_t bi = build_index;
+        void *params[] = { &bi };
+        void *boxed = g_runtime_invoke(g_m_gp_index, NULL, params, &exc2);
+        if (boxed != NULL && exc2 == NULL) {
+            api_gp_idx = *(int32_t *) ((uintptr_t) boxed + 0x10);
+        }
+    }
+
+    LOGI("LAPscene: scene='%s' gpIndex=%d (buildIndex=%d apiGp=%d)",
+         scene, mapped_gp, build_index, api_gp_idx);
+    if (mapped_gp >= 0 && mapped_gp <= 15 && api_gp_idx >= 0 && api_gp_idx != mapped_gp) {
+        LOGW("LAPscene: cross-check mismatch! scene='%s' mapped=%d vs apiGp=%d",
+             scene, mapped_gp, api_gp_idx);
+    }
+
+    // 记录当前赛道身份供上传链取用（gpIndex 0..19 有效；-1 = 探测失败不上传）
+    g_current_gp_index = (mapped_gp >= 0 && mapped_gp <= 19) ? (int32_t) mapped_gp : -1;
     if (scene[0] != '\0' && strcmp(scene, "?") != 0) {
         snprintf(g_track_name, sizeof(g_track_name), "%s", scene);
     }

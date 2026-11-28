@@ -49,17 +49,15 @@ import androidx.core.content.pm.PackageInfoCompat
 /**
  * 适配的 NPatch 框架版本（`frameworkVersionCode`）。用户定案：**精确等于**。
  *
- * 850 = NPatch 1.0.9（Fix 3 包配套版本，2026-10-25）。发新共存包时若换了 NPatch
- * 版本，必须同步改这里并随模块发版，否则用户装了新包会被拦。
+ * 857 = NPatch 1.10.0（8.1.0 共存包配套版本，config.json VERSION_CODE=857，2026-11-29）。
+ * 发新共存包时若换了 NPatch 版本，必须同步改这里并随模块发版，否则用户装了新包会被拦。
  *
  * ## 版本沿革
- * - 846 = NPatch 1.0.9（Fix 2 包配套，2026-10-18 ~ 2026-10-25）
- * - 850 = NPatch 1.0.9（Fix 3 包配套，2026-10-25 起）——本版把签名绕过从 xHook
- *   （PLT/GOT 改写）迁移到 bhook（inline hook），并剥离框架自带的 ShadowHook 依赖。
- *   ⚠️ 模块自身的 inline hook **不受影响**：`libala-core.so` 的 `NEEDED` 指向
- *   `libshadowhook.so`，而该库是模块 APK 自己打包的，与框架无关。
+ * - 846 = NPatch 1.0.9（8.0.6 Fix 2 包配套，2026-10-18 ~ 2026-10-25）
+ * - 850 = NPatch 1.0.9（8.0.6 Fix 3 包配套，2026-10-25 ~ 2026-11-28）
+ * - 857 = NPatch 1.10.0（8.1.0 包配套，2026-11-29 起）
  */
-const val SUPPORTED_NPATCH_VERSION_CODE = 850L
+const val SUPPORTED_NPATCH_VERSION_CODE = 857L
 
 /** NPatch 管理器包名。Android 11+ 包可见性已在 AndroidManifest `<queries>` 声明。 */
 private const val NPATCH_MANAGER_PKG = "top.nkbe.npatch"

@@ -333,24 +333,22 @@ object NativeBridge {
      * 修复 DLC 更新检查超时卡加载 hooks 安装（不动 init() 参数签名，与
      * [initIntro] 同模式）。
      *
-     * hook `IntroLogoManager.<LoadSequence>d__14.MoveNext()` —— 启动流程总调度
-     * 协程。它每帧读 `CarsDLCManager.IsSynchronizing`，只要为 true 就不加载主场景；
-     * 而 `CheckAndUpdateInstalledDLCs` 在目录检查阶段 await 的
-     * `Addressables.CheckForCatalogUpdates()` 没有超时，CDN 悬着则永久挂起。
-     *
-     * 模块在"进度停在目录检查阶段超过 3 秒"时把 `IsSynchronizing` 置 0，让游戏
-     * 自己的循环退出、走 `SceneManager.LoadSceneAsync` 加载主场景。
-     * 已核对该字段清掉后协程不会自己置回 1（反汇编见 native/src/dlc_guard_hook.c）。
-     *
-     * ⚠️ **必须走早期路径**：卡死发生在启动后几秒，等 15s 延迟块才装 hook 时
-     * 游戏早已卡住。
-     *
-     * @param loadSequenceMoveNext `IntroLogoManager.<LoadSequence>d__14.MoveNext` 的 RVA
+     * 8.1.0 机制：Addressables `settings.json` 将 `m_CatalogRequestsTimeout` 设为 0
+     * （由 `InitializationOperation.Execute` 内联写入），`LoadSequence.<>MoveNext`
+     * 改为 `yield return` 串联 4 个子协程，外层协程挂起时仅靠尾段循环检测会失灵。
+     * 因此三路协同：① `AddressablesImpl.set_CatalogRequestsTimeout` 兜底 0→10s；
+     * ② `WebRequestQueue.QueueRequest`（全部 Addressables HTTP 唯一入口）对非
+     * `.bundle` 目录/清单元数据强制 `UnityWebRequest.set_timeout(10)`；
+     * ③ `LoadSequence.<>MoveNext` state 8/9 保留 `IsSynchronizing` 卡死兜底。
      */
     @JvmStatic
     external fun initDlcGuard(
         enableFixDlcStuck: Boolean,
-        loadSequenceMoveNext: Long
+        loadSequenceMoveNext: Long,
+        setCatalogRequestsTimeout: Long,
+        webRequestQueueRequest: Long,
+        uwrGetUrl: Long,
+        uwrSetTimeout: Long,
     )
 
     /** 运行时开关修复 DLC 更新检查超时卡加载（配置广播到达后调用，不重装 hook）。 */
@@ -390,7 +388,7 @@ object NativeBridge {
     /**
      * 计时赛有效圈速监听 hooks 安装（log-only，无 UI）。
      * - IRDSLevelLoadVariables.Awake：捕获 LLV 单例 → 读 trackToRace 赛道名
-     *   （16 条 GP 赛道自动识别）。
+     *   （20 条官方赛道自动识别，含 0..15 Built-in 与 16..19 Addressables DLC）。
      * - odometerHandler.HandleSectorsTimes：游戏自己的圈段事件（显式
      *   validLap + totalLapTime），维护会话最快有效圈。
      * 全部结果写入 native 日志（无条件写文件）。
@@ -405,7 +403,7 @@ object NativeBridge {
      * 围场上传通道（S2）：轮询取走 order==2 有效圈事件（单槽，见 lap_hook.c）。
      * 有未消费事件返回 true，out 至少 11 元素、setupOut 至少 13 元素，填充：
      * ```
-     * [0] lapSeq（去重，单调递增）   [1] gpIndex∈[0,15]   [2] lapMs
+     * [0] lapSeq（去重，单调递增）   [1] gpIndex∈[0,19]   [2] lapMs
      * [3] pedalMode  [4] tcMode  [5] tcStrength  [6] absMode  [7] absStrength
      * [8] carId（-1=缺失）  [9] carEra（0=地效 1=主动空力，-1=缺失）
      * [10] hasSetup（1=setupOut 有效，0=整组无效）
@@ -812,7 +810,11 @@ object NativeBridge {
         try {
             initDlcGuard(
                 enableFixDlcStuck = enableFixDlcStuck,
-                loadSequenceMoveNext = OffsetTable.INTRO_LOGO_MANAGER_LOAD_SEQUENCE_MOVE_NEXT
+                loadSequenceMoveNext = OffsetTable.INTRO_LOGO_MANAGER_LOAD_SEQUENCE_MOVE_NEXT,
+                setCatalogRequestsTimeout = OffsetTable.ADDRESSABLES_SET_CATALOG_REQUESTS_TIMEOUT,
+                webRequestQueueRequest = OffsetTable.WEB_REQUEST_QUEUE_QUEUE_REQUEST,
+                uwrGetUrl = OffsetTable.UNITY_WEB_REQUEST_GET_URL,
+                uwrSetTimeout = OffsetTable.UNITY_WEB_REQUEST_SET_TIMEOUT,
             )
         } catch (e: Throwable) {
             Logger.w(TAG, "initDlcGuard failed", e)

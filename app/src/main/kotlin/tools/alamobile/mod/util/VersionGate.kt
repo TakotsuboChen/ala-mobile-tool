@@ -32,8 +32,8 @@ private val SUPPORTED_PACKAGES = setOf(COEXISTENCE_PKG)
 fun isSupportedPackage(packageName: String?): Boolean =
     packageName != null && packageName in SUPPORTED_PACKAGES
 
-const val SUPPORTED_VERSION_NAME = "8.0.6"
-const val SUPPORTED_VERSION_CODE = 200150
+const val SUPPORTED_VERSION_NAME = "8.1.0"
+const val SUPPORTED_VERSION_CODE = 200151
 
 /**
  * 适配的**打包修订号**（2026-10-18 从「最低值」改为「精确相等」）。
@@ -59,18 +59,16 @@ const val SUPPORTED_VERSION_CODE = 200150
  *   可写 dex，见 `docs/notes/NPATCH_CACHE_CRASH_NOTES.md` §11）。
  * - **精确相等 = 2**（2026-10-18）：用户定案"版本门控要严格等于，而不是大于等于
  *   放行"。
- * - **精确相等 = 3**（2026-10-25）：当前适配包 = `Ala Mobile Pro 8.0.6 Fix 3`
- *   （NPatch 850）。Fix 3 与 Fix 2 的**包内容完全相同**，只改了 versionName 后缀——
- *   动因是 NPatch 升到 850 后需要与之配套的包形态标记，而非包本身有改动。
+ * - **精确相等 = 0**（2026-11-29）：当前适配包 = `Ala Mobile Pro 8.1.0`
+ *   （NPatch 857，engine 200151，无 Fix 后缀）。
  */
-const val SUPPORTED_COEX_FIX = 3
+const val SUPPORTED_COEX_FIX = 0
 
-// 8.0.4 (200146) 的 offsets 已不再匹配 8.0.6 的 libil2cpp.so。
-// 若需同时支持两个版本，需要按版本号分发不同的 OffsetTable；
-// 当前实现只支持一个版本（8.0.6），旧版本用户会收到 unsupported 警告。
-// 围场版本榜保留 8.0.4 历史键（LeaderboardScreen VERSION_CODES）。
+// 8.0.4 (200146) 与 8.0.6 (200150) 的 offsets 已不再匹配 8.1.0 的 libil2cpp.so。
+// 当前实现只支持一个版本（8.1.0），旧版本用户会收到 unsupported 警告。
+// 围场版本榜保留 8.0.6 / 8.0.4 历史键（LeaderboardScreen VERSION_CODES）。
 
-/** versionName 解析结果：`base` = 引擎版本（如 "8.0.6"），`fix` = 打包修订号（无后缀 = 0）。 */
+/** versionName 解析结果：`base` = 引擎版本（如 "8.1.0"），`fix` = 打包修订号（无后缀 = 0）。 */
 data class ParsedGameVersion(val base: String, val fix: Int)
 
 /** 匹配 `"8.0.6"` 或 `"8.0.6 Fix 1"`（Fix 大小写不敏感，数字可多位）。 */
