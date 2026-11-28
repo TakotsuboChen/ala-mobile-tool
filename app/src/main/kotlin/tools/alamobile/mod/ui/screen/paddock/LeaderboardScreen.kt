@@ -92,7 +92,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
  * 计时赛排行榜二级页（围场 → 计时赛排行榜 push 进来）。
- * 顶部 tab 切换：积分总榜 / 赛道榜（赛道选择 16 条 + 版本筛选）。
+ * 顶部 tab 切换：积分总榜 / 赛道榜（赛道选择 20 条 + 版本筛选）。
  * 榜单行：排名 圆形头像 用户名 ……… 右对齐圈速/积分（一人一行连排，无分隔）；
  * 内边距对齐 miuix 标准 16dp（与 preference 行左右端一致）。
  *
@@ -114,8 +114,11 @@ fun LeaderboardScreen() {
     var tabIndex by remember { mutableIntStateOf(0) }
     // 赛道榜参数（gp_index 0..19，与 TRACK_NAMES 索引一致；默认第一个=阿尔伯特公园（旧））
     var selectedTrack by remember { mutableIntStateOf(0) }
-    // 0=所有版本 1=8.1.0(当前) 2=8.0.6 3=8.0.4(历史)
-    var selectedVersion by remember { mutableIntStateOf(0) }
+    // 版本筛选各自独立记忆（0=全部 1=8.1.0(当前) 2=8.0.6 3=8.0.4(历史)）：
+    // 积分榜默认「全部」（总积分榜），赛道榜默认「最新 8.1.0」，切页签保留各自选择。
+    var pointsVersion by remember { mutableIntStateOf(0) }
+    var trackVersion by remember { mutableIntStateOf(1) }
+    val selectedVersion = if (tabIndex == 0) pointsVersion else trackVersion
     // 纯版本码映射表（下标 = spinner 序号-1）；哨兵"所有版本"由 selectedVersion==0 判断，
     // 勿把 0 混进数组——曾致选最新版发 version=0（服务端空榜）后方错位的 bug
     val VERSION_CODES = arrayOf(tools.alamobile.mod.offsets.OffsetTable.PADDOCK_VERSION_CODE, 200150, 200146)
@@ -341,7 +344,7 @@ fun LeaderboardScreen() {
                         }
                         VersionSpinner(selectedVersion) {
                             if (it != selectedVersion) {
-                                selectedVersion = it
+                                if (tabIndex == 0) pointsVersion = it else trackVersion = it
                                 switchSeq++
                             }
                         }
@@ -451,7 +454,7 @@ fun LeaderboardScreen() {
                             value = e.lapDisplay,
                             rowShape = boardRowShape(i, entries.size),
                             alpha = boardAlpha.value,
-                            // 该车手的个人最快圈为零辅助（TC/ABS 全关）→ 整行金字。
+                            // 该车手的个人最快圈为零辅助（线性踏板 + 关 TC + 关 ABS）→ 整行金字。
                             // 逐行判定：不要求是全服第一（用户定案：鼓励提升技术，
                             // 即使不在榜首也有含金量）。
                             gold = e.gold,

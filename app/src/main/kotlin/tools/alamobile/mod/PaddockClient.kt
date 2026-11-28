@@ -1179,7 +1179,7 @@ object PaddockClient {
         val username: String,
         val lapDisplay: String,
         val avatarUrl: String?,
-        /** 该车手的个人最快圈是否零辅助（TC 与 ABS 均关）→ 整行金色流光 */
+        /** 该车手的个人最快圈是否零辅助（线性踏板 + 关 TC + 关 ABS）→ 整行金色流光 */
         val gold: Boolean = false,
     )
 
@@ -1291,7 +1291,7 @@ object PaddockClient {
         val pedal: String,
         val tc: String,
         val abs: String,
-        /** 零辅助（TC 与 ABS 均关） */
+        /** 零辅助（线性踏板 + 关 TC + 关 ABS） */
         val zeroAssist: Boolean,
         /** 上传时间（服务端格式化为北京时间 `YYYY-MM-DD HH:MM`） */
         val created: String,
@@ -1334,7 +1334,7 @@ object PaddockClient {
         val versionRank: Long? = null,
         val versionCode: Int? = null,
         val versionName: String = "",
-        /** 该用户在最新版本下持有的赛道纪录数（版本 × 赛道，不跨版本混算） */
+        /** 该用户在全版本下持有的赛道纪录数（按 版本 × 赛道 组合统计，各版本累加） */
         val recordCount: Long = 0,
         val recordRank: Long? = null,
     )
