@@ -166,7 +166,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速） |
+| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态 |
 | [`TRACK_IDENTIFICATION.md`](TRACK_IDENTIFICATION.md) | 活跃 | **20 条**官方赛道权威表（8.1.0：Built-in 0–15 + Addressables DLC 16–19），`TECHNICAL_ANALYSIS` §4 的数据源 |
 
 ### 工程笔记（`notes/`）
@@ -174,7 +174,7 @@
 | 文档 | 状态 | 内容 |
 |---|---|---|
 | [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别 |
-| [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 活跃 | **启动 DLC 卡加载防护**：8.1.0 Addressables 子协程 + `m_CatalogRequestsTimeout=0` 根因、`WebRequestQueue` 元数据 10s 兜底 |
+| [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 活跃 | **DLC 护栏双职责**：① 启动卡加载防护（8.1.0 子协程 + `m_CatalogRequestsTimeout=0`、`WebRequestQueue` 元数据 10s 兜底）；② 8.1.0 DLC 赛道暂停重开闪退常驻修复（`RegisterTrackDLC` + `CanStreamedLevelBeLoaded`） |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
 | [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch 五个症状各异的启动/导出问题（Bug A/B/C/D/E）判定与处置；**Bug E = 作用域未勾选，一份导出日志即可定案** |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |

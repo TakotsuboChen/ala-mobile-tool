@@ -49,3 +49,50 @@
 ## 5. 待验证
 
 - `[?]` 8.1.0 弱网 / 断网 / 黑洞 DNS 下真机实测 `QueueRequest timeout=10s` 日志与主界面按时进入（需授权装机后实测）。
+
+---
+
+# 二、8.1.0 DLC 赛道暂停重开闪退防护（常驻）
+
+## 1. 结论
+
+模块通过双 hook 联动在不改动游戏场景资源的前提下修复 8.1.0 原版 DLC 赛道暂停重开必现的 `SIGTRAP` 崩溃，且该防闪退护栏**恒开、不随 `enableFixDlcStuck` 开关关闭**：
+
+1. Hook `GameDatabase.RegisterTrackDLC(TrackDLCManifest)`（`0x1AB9864`）：从 `TrackDLCManifest.tracks` 动态采集所有 DLC 赛道 UTF-16 `sceneName` 写入互斥锁保护表（`DLC_SCENE_MAX=32`）。
+2. Hook `UnityEngine.Application.CanStreamedLevelBeLoaded(string)`（`0x32E4688`）：记录任何原生返回 `false` 的场景名兜底，同时对已登记 DLC 场景名把 `true` 强制改写为 `false`，使全游戏唯一调用点 `loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()` 走回带 `m_UnloadingBundles` 串行排队的 `LoadAddressableScene()` 路径。
+
+## 2. 依据
+
+- 引擎竞态根因见 [TECHNICAL_ANALYSIS.md](../TECHNICAL_ANALYSIS.md) §5 [V]。
+- `MEIZU 20` 实机 `ala_tool_native.log`（`pid=29196`）实证 [V]：
+  - `10:29:58.203` 成功挂载 `GameDatabase.RegisterTrackDLC`（`0x72dc2d5864`）与 `Application.CanStreamedLevelBeLoaded`（`0x72ddb00688`）；
+  - `10:30:11.449` 捕获到 4 个 DLC 场景名 `Singapore` / `NewMelbourne` / `BarcellonaNew` / `Miami`（`total=1..4`）；
+  - `10:31:09.279` 命中 `dlc_guard: CanStreamedLevelBeLoaded('Miami')=true -> false (route via Addressables)`，随后 `10:31:09.367` 正常放行 `.bundle` 加载；
+  - `ala_tool_crash_native.log` 维持在旧时间戳零新增。
+
+## 3. 实现
+
+- **偏移表与 JNI**：
+  - [OffsetTable.kt](../../app/src/main/kotlin/tools/alamobile/mod/offsets/OffsetTable.kt)：新增 `GAME_DATABASE_REGISTER_TRACK_DLC = 0x1AB9864L` 与 `APPLICATION_CAN_STREAMED_LEVEL_BE_LOADED = 0x32E4688L`。
+  - [NativeBridge.kt](../../app/src/main/kotlin/tools/alamobile/mod/NativeBridge.kt) 与 [ala_core.c](../../native/src/ala_core.c)：`initDlcGuard` 扩展为 10 参接口传递两处 RVA；[AlaMobileModule.kt](../../app/src/main/kotlin/tools/alamobile/mod/AlaMobileModule.kt) 在 `doPackageReadyDeferred` 无条件调用 `initDlcGuardSafe(enableFixDlcStuck)`。
+- **Native 侧**：[dlc_guard_hook.h](../../native/src/dlc_guard_hook.h) 与 [dlc_guard_hook.c](../../native/src/dlc_guard_hook.c)
+  - `proxy_register_track_dlc` 读取 `manifest + 0x20`（`List<TrackData>*`）→ `_items` (`+0x10`) / `_size` (`+0x18`) → 每项 `+0x30` (`sceneName` UTF-16 字符串)，逐一登记至 `g_dlc_scenes`。
+  - `proxy_can_streamed_level_be_loaded` 先调用原函数：若原生已返 `false` 则补登记该场景并返 `false`；若原生返 `true` 且命中 `g_dlc_scenes`，打日志并改写返回 `false`。
+  - 卸载清理（`dlc_guard_uninstall_hooks`）同步 unhook 并清零场景表。
+
+## 4. 已否决方案
+
+- **静态硬编码 4 条 DLC 赛道名白名单 `[X]`**：游戏后续新增 DLC 赛道时模块必须重发版才能覆盖；走 `RegisterTrackDLC` + 原生 `false` 兜底可自动适配任意新增 Addressables 赛道。
+- **把重开护栏绑定进 `enableFixDlcStuck` 开关 `[X]`**：`enableFixDlcStuck` 管的是开屏目录请求 10s 超时/3s 兜底；若重开护栏跟它联动，用户关掉卡加载修复时原版必现的赛道重开 `SIGTRAP` 会重新暴露。
+- **Hook `LoadYourAsyncScene` 状态机硬改等待帧数 `[X]`**：不同设备异步卸载落盘耗时不确定，纯增加帧等待仍可能在慢存储机型竞态崩溃，且不如直接走 Addressables 自带 `m_UnloadingBundles` 互锁可靠。
+
+## 5. 待验证
+
+- 其余 3 条 8.1.0 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`）的逐一暂停重开虽共用同一 `tracksdlc0_scenes_all` bundle 与代码路径，实机仅 `Miami` 有单条日志全链确认，余下 3 条待日常实跑顺手覆盖确认 `[?]`。
+
+---
+
+# 三、附：模块崩溃诊断与地址解析顺带修复（2026-11-29）
+
+1. **`native/src/crash_hook.c`（`/proc/self/maps` 解析漏小写十六进制）[V]**：手写无信号不安全依赖解析器原漏掉 `'a'..'f'`，而 Android `/proc/self/maps` 地址全为小写十六进制，导致崩溃落盘 `located=0`。现抽出 `parse_hex_uintptr()` 同时支持 `'0'..'9'`、`'a'..'f'`、`'A'..'F'`。
+2. **`native/src/hide_pedals_hook.c`（`hidePedals.invoke@0x0` 假阳性）[V]**：原 `crash_hook_register("hidePedals.invoke", ...)` 位于获取 `g_il2cpp_runtime_invoke` 之前而登记了 `0x0`。现移入 `resolve_il2cpp_runtime_api()` 拿到非空导出后登记，实机日志确认 `invoke=0x72dbe77544`。

@@ -11,8 +11,8 @@
 > 车辆动力学（TC / ESC / 转向辅助）篇与计时赛圈速/赛道识别篇；
 > 空气动力学与 DRS、传动与多线程轮子物理等为规划中的占位篇目（见各篇导语）。
 >
-> **版本适用性**：本文全部 RVA / 字段偏移 / 常数地址均为 8.0.4 (200146) 专属；
-> 升级目标版本时须按各篇验证清单重新验证。
+> **版本适用性**：本文 §1–§4 RVA / 字段偏移 / 常数地址为 8.0.4 (200146) 基线；
+> §5 新增篇章为 8.1.0 (200151) 实证。升级目标版本时须按各篇验证清单重新验证。
 
 ---
 
@@ -26,10 +26,11 @@
   - [2　ABS 防抱死制动系统](#2abs-防抱死制动系统)
   - [3　车辆动力学：TC / ESC / 转向辅助](#3车辆动力学tc--esc--转向辅助)
   - [4　计时赛圈速与赛道识别](#4计时赛圈速与赛道识别)
+  - [5　8.1.0 DLC 赛道加载与重开崩溃竞态](#5810-dlc-赛道加载与重开崩溃竞态)
 - **规划中**（顺序与编号待成篇时确定）：
   - 空气动力学与 DRS
   - 传动与多线程轮子物理
-- **附录**：[A　ABS 篇证据置信度矩阵](#附录-aabs-篇证据置信度矩阵) · [B　ABS 篇关键常数与地址表](#附录-babs-篇关键常数与地址表) · [C　TC/ESC 篇证据置信度矩阵](#附录-ctcesc-篇证据置信度矩阵) · [D　TC/ESC 篇关键常数与地址表](#附录-dtcesc-篇关键常数与地址表) · [E　圈速篇证据置信度矩阵](#附录-e圈速篇证据置信度矩阵) · [F　圈速篇关键常数与地址表](#附录-f圈速篇关键常数与地址表)
+- **附录**：[A　ABS 篇证据置信度矩阵](#附录-aabs-篇证据置信度矩阵) · [B　ABS 篇关键常数与地址表](#附录-babs-篇关键常数与地址表) · [C　TC/ESC 篇证据置信度矩阵](#附录-ctcesc-篇证据置信度矩阵) · [D　TC/ESC 篇关键常数与地址表](#附录-dtcesc-篇关键常数与地址表) · [E　圈速篇证据置信度矩阵](#附录-e圈速篇证据置信度矩阵) · [F　圈速篇关键常数与地址表](#附录-f圈速篇关键常数与地址表) · [G　DLC 重开篇证据置信度矩阵](#附录-gdlc-重开篇证据置信度矩阵) · [H　DLC 重开篇关键地址表](#附录-hdlc-重开篇关键地址表)
 
 ---
 
@@ -1345,3 +1346,84 @@ isRace, championshipSession, fuelPerKm)`（RVA `0x179B2E8`）。
 | `IRDSLevelLoadVariables.raceModes` | 0x158 | dump.cs |
 | GP 场景 buildIndex 区间 | 2–17（基址 2） | BuildSettings（data.unity3d） |
 | il2cpp 导出（探测链依赖） | `il2cpp_class_from_name` 0x161E358、`il2cpp_class_get_method_from_name` 0x161E380、`il2cpp_runtime_invoke` 0x161EC74、`il2cpp_class_get_fields` 0x161E364、`il2cpp_field_static_get_value` 0x161EA3C、`il2cpp_domain_get*` 0x161E850/0x161E85C、`il2cpp_assembly_get_image` 0x161E320 | libil2cpp.so dynsym |
+
+---
+
+# 5　8.1.0 DLC 赛道加载与重开崩溃竞态
+
+> 本文档分析基于 Ala Mobile `8.1.0`（`versionCode 200151`）`libil2cpp.so`（SHA256 `b199dfdd...`）、`libunity.so`（`8c703a84...`）、Addressables `catalog.json`，以及实机原生崩溃现场（`tombstone_19`）交叉验证。官方版 `split_config.arm64_v8a.apk` 与共存版共享完全相同的 `libil2cpp.so` 与 `libunity.so`，本缺陷属于**游戏原版引擎逻辑缺陷**。
+
+## 5.1 场景载体分化（Built-in 0–15 vs Addressables DLC 16–19）
+
+从 `8.1.0` 起，游戏将 4 条新 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`、`Miami`）迁出内嵌 `BuildSettings`，全部打包至 CDN Addressables 远端资源包 `tracksdlc0_scenes_all_ca47f6b0ce187c74be69f5ac525b4b70.bundle`（实机 `UnityCache/Shared/.../__data` 为 `104,587,470` 字节，SHA256 `5772004bb3...` 与 CDN 原件一致）。
+
+## 5.2 暂停重开卸载链路
+
+在 DLC 赛道中通过暂停菜单点击「重新开始」（或退回前序过渡再热重开同一 DLC 赛道）时，游戏执行如下释放链路：
+
+```
+IRDS.UI.pauseHandler.Restart()                         [RVA 0x1A84CFC]
+  └─ odometerHandler.ResetRace()                       [RVA 0x1A68ADC]
+       ├─ 写 GlobalVariables.sceneToLoad (+0xE8)
+       └─ SceneManager.LoadScene("loadingScene")       [RVA 0x1A68CA0]
+            └─ AddressablesImpl.OnSceneUnloaded        [RVA 0x3199DE0]
+                 └─ ReleaseScene (RefCount 2 → 1)
+
+loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()      [RVA 0x17EFFF8]
+  └─ Addressables.Release<SceneInstance>(
+       GlobalVariables.currentAddressableSceneHandle)  [RVA 0x17F0154] (RefCount 1 → 0)
+       └─ SceneOp.Destroy()                            [RVA 0x323F1B8]
+            └─ AssetBundleProvider.Release()           [RVA 0x323930C]
+                 └─ AssetBundleResource.Unload()       [RVA 0x3238CC0]
+                      └─ AssetBundle.UnloadAsync(true) [RVA 0x3238D48]
+```
+
+## 5.3 单帧等待竞态与误路由崩溃
+
+`loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()` 触发 `Addressables.Release`（异步发起 `AssetBundle.UnloadAsync(true)`）后，状态机**仅等待一帧** `yield return new WaitForEndOfFrame()`，随即调用：
+
+- `Application.CanStreamedLevelBeLoaded(GlobalVariables.sceneToLoad)`（调用点 `0x17F01FC`，目标函数 `0x32E4688` — **全 `libil2cpp.so` 唯一调用点**）。
+
+由于 `AssetBundle.UnloadAsync(true)` 尚未完成底层 bundle 解挂：
+
+1. `Application.CanStreamedLevelBeLoaded` **仍然返回 `true`**；
+2. 状态机据此误判定该场景可直接作为内建场景加载，分支进入 `LoadBuiltInScene()`（`SceneManager.LoadSceneAsync`，`0x17EFEEC`），跳过 `LoadAddressableScene()`（`Addressables.LoadSceneAsync`，`0x17EFB94`）；
+3. 随后后台 `Loading.Preload` 线程推进异步卸载收尾，关闭 `tracksdlc0_scenes_all` 对应文件描述符（`tombstone_19` 的 `open files:` 列表已无该 bundle fd）；
+4. 与此同时内建场景加载路径继续读取同一 bundle 归档流，触发 `libunity.so` 中 `CachedReader`（`0x605E34` / `0x605F1C`）越界检查 `end_pos > FileAccessor::GetFileLength()`：
+   `The file 'archive:/CAB-e4cfaa6e515a7eaa74858d200027e7f0/CAB-fea6561da8efc0b5510ccf89457ed581.sharedAssets' is corrupted! ... [Position out of bounds!]`；
+5. 引擎随后于 `libunity.so`（`0xD76614`，`lr` 邻近 `*618`）触发 `raise(SIGTRAP)` 原生崩溃。
+
+## 5.4 Addressables 正常路径的同步护栏
+
+当路由至正确的 `LoadAddressableScene()`（`Addressables.LoadSceneAsync`）时，`AssetBundleProvider.Provide` 会挂载跟踪 Addressables 内部的 `m_UnloadingBundles` 集合，等待前次 `UnloadAsync(true)` 彻底落地后再重新加载同一 bundle，避免卸载与重读并发。
+
+## 5.5 本篇结论
+
+1. `8.1.0` 四条 DLC 赛道的暂停重开闪退并非缓存损坏或外部修改所致，而是原版 `loaderHandler.<LoadYourAsyncScene>d__8` 只等待单帧就用 `CanStreamedLevelBeLoaded` 做路由裁决导致的经典 TOCTOU 竞态。[V]
+2. `Application.CanStreamedLevelBeLoaded` 在整个游戏脚本域内仅有 `loaderHandler.<LoadYourAsyncScene>d__8` 一处调用点，将其对 Addressables DLC 场景的返回值收束为 `false`，即可强制绕回自带 `m_UnloadingBundles` 串行排队的 `LoadAddressableScene()` 路径。[V]
+
+## 附录 G：DLC 重开篇证据置信度矩阵
+
+| 结论 | 置信度 | 证据 |
+|---|---|---|
+| 官方版与共存版共享完全一致的 `libil2cpp.so` / `libunity.so` 与 CDN bundle | [V] | APK `sha256sum` 比对 + `MEIZU 20` 缓存 `__data` 校验 |
+| `UnloadAsync(true)` + 单帧等待后 `CanStreamedLevelBeLoaded` 仍返 `true` 致误走 `LoadBuiltInScene` | [V] | `libil2cpp.so` 反汇编全链（`0x17EFFF8`–`0x3238D48`） |
+| 唯一调用点在 `0x17F01FC`；强制返回 `false` 经 `LoadAddressableScene` 可消除崩溃 | [V] | 全 `.so` xref 核对 + 实机 `Miami` 暂停重开未再触发 `SIGTRAP` |
+| `Loading.Preload` 崩溃现场为卸载后 `CachedReader` 越界触发 `SIGTRAP` | [V] | `tombstone_19` 堆栈 / `open files` + `libunity.so` `0x605E34`/`0xD76614` |
+
+## 附录 H：DLC 重开篇关键地址表（8.1.0, 200151）
+
+| 符号 / 字段 | RVA / 偏移 | 角色 |
+|---|---|---|
+| `IRDS.UI.pauseHandler.Restart` | `0x1A84CFC` | 暂停菜单重开入口 |
+| `odometerHandler.ResetRace` / `LoadScene("loadingScene")` | `0x1A68ADC` / `0x1A68CA0` | 保存场景名并切入加载场景 |
+| `GlobalVariables.sceneToLoad` | `+0xE8` | 待加载场景名字段 |
+| `AddressablesImpl.OnSceneUnloaded` | `0x3199DE0` | `ReleaseScene`（RefCount 2→1） |
+| `loaderHandler.<LoadYourAsyncScene>d__8.MoveNext` | `0x17EFFF8` | 场景异步加载状态机 |
+| `Addressables.Release<SceneInstance>` 调用 / `CanStreamed` 调用点 | `0x17F0154` / `0x17F01FC` | 触发释放 & 唯一路由决策点 |
+| `LoadBuiltInScene` / `LoadAddressableScene` 分支 | `0x17EFEEC` / `0x17EFB94` | 误走内建分支 vs Addressables 分支 |
+| `SceneOp.Destroy` / `AssetBundleProvider.Release` | `0x323F1B8` / `0x323930C` | Addressables 场景/bundle 释放 |
+| `AssetBundleResource.Unload` / `AssetBundle.UnloadAsync` | `0x3238CC0` / `0x3238D48` | 异步卸载 bundle（RefCount 1→0） |
+| `GameDatabase.RegisterTrackDLC` | `0x1AB9864` | 登记 `TrackDLCManifest` DLC 场景名（模块 hook 采集点） |
+| `Application.CanStreamedLevelBeLoaded` | `0x32E4688` | 路由判断目标函数（模块 hook 拦截点） |
+| `CachedReader` 越界检查 / `SIGTRAP` 崩溃点 | `0x605E34`·`0x605F1C` / `0xD76614` | `libunity.so` 崩溃现场 |
