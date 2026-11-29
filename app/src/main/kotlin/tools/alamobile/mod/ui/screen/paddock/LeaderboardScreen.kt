@@ -37,14 +37,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,7 +67,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withContext
@@ -74,7 +77,7 @@ import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
-import tools.alamobile.mod.util.Logger
+import tools.alamobile.mod.ui.viewmodel.LeaderboardViewModel
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
@@ -110,54 +113,13 @@ fun LeaderboardScreen() {
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
 
-    // 0=积分榜 1=赛道榜
-    var tabIndex by remember { mutableIntStateOf(0) }
-    // 赛道榜参数（gp_index 0..19，与 TRACK_NAMES 索引一致；默认第一个=阿尔伯特公园（旧））
-    var selectedTrack by remember { mutableIntStateOf(0) }
-    // 版本筛选各自独立记忆（0=全部 1=8.1.0(当前) 2=8.0.6 3=8.0.4(历史)）：
-    // 积分榜默认「全部」（总积分榜），赛道榜默认「最新 8.1.0」，切页签保留各自选择。
-    var pointsVersion by remember { mutableIntStateOf(0) }
-    var trackVersion by remember { mutableIntStateOf(1) }
-    val selectedVersion = if (tabIndex == 0) pointsVersion else trackVersion
-    // 纯版本码映射表（下标 = spinner 序号-1）；哨兵"所有版本"由 selectedVersion==0 判断，
-    // 勿把 0 混进数组——曾致选最新版发 version=0（服务端空榜）后方错位的 bug
-    val VERSION_CODES = arrayOf(tools.alamobile.mod.offsets.OffsetTable.PADDOCK_VERSION_CODE, 200150, 200146)
-
-    var points by remember { mutableStateOf<List<PaddockClient.PointsEntry>>(emptyList()) }
-    var pointsTotal by remember { mutableIntStateOf(0) }
-    var trackBoard by remember { mutableStateOf<PaddockClient.TrackBoard?>(null) }
-    // 首次进入（无旧内容可保留）才显示加载中；之后切条件保留旧内容
-    var everLoaded by remember { mutableStateOf(false) }
-    // 翻页中（底部指示器用）；与首屏 loading 分开，避免翻页时整页闪"加载中…"
-    var loadingMore by remember { mutableStateOf(false) }
-    // 页面进入转场（miuix NavDriver 程序化转场 500ms tween）结束后才渲染榜单行：
-    // 转场中途插行淡入会打断转场动画观感；数据请求与转场并行，转场一结束即显示。
-    var enterSettled by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(NAV_ENTER_SETTLE_MILLIS)
-        enterSettled = true
-    }
-    // 两阶段切换（榜单内切类型/赛道/版本）：切换发生 → 旧行**立即**显式渐隐（与筛选卡
-    // 伸缩动画并行，不排队）→ 淡出完成后换 visibleBoard 数据源 → 新行经 animateItem 淡入。
-    // 关键：旧行渐隐必须用显式 alpha（而非 animateItem 的移除淡出）——移除发生在换源帧，
-    // 那一刻筛选卡伸缩刚结束，移除+插入同帧竞争布局就是"闪一下"的来源。
-    //
-    // ⚠️ 2026-10-28 从 `Pair(tab, track)` 扩成 `Triple(tab, track, version)`：
-    //    赛道榜点行要按「该行所属的赛道+版本」二次请求圈速详情，
-    //    若点击时现读 `selectedTrack/selectedVersion`，在 150ms 淡出窗口内
-    //    点到的旧行会被拿去查**新**筛选条件下的圈（名次对不上）。
-    //    版本与行同源后，点击用的永远是这一行真正属于的那一组条件。
-    var visibleBoard by remember { mutableStateOf(Triple(0, 0, 0)) }  // (tabIndex, track, version) 实际显示的榜单
-    var switchSeq by remember { mutableIntStateOf(0) }       // 切换序号，驱动淡出→换数据协程
-    val boardAlpha = remember { Animatable(1f) }
-    // 下拉刷新序号：自增迫使数据协程重跑（LaunchedEffect key 含它，相同筛选条件也能重拉）
-    var refreshSeq by remember { mutableIntStateOf(0) }
-    // 下拉刷新指示器（miuix PullToRefresh hoisted 状态）
-    var isRefreshing by remember { mutableStateOf(false) }
-    // 筛选代次：每次切条件 +1。在途翻页回来时代次不符即丢弃，
-    // 否则旧条件的第 2 页会追加到新条件的第 1 页后面（列表混入不匹配行）。
-    var filterEpoch by remember { mutableIntStateOf(0) }
+    // 绑定 Route.Paddock 条目的 ViewModel：去往车手主页期间保持存活，
+    // 返回时零重拉、保留页签/赛道/版本/已翻页数据及 enterSettled 稳态；
+    // 退出排行榜回围场主页出栈后由 NavEntry 装饰器自动释放。
+    val viewModel: LeaderboardViewModel = viewModel { LeaderboardViewModel() }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val boardAlpha = remember { Animatable(1f) }
 
     // ── 圈速详情弹窗（2026-10-28）──
     // 赛道榜的行只有榜单摘要（TrackEntry：用户名/圈速/金标），完整记录（时间/踏板/
@@ -176,118 +138,54 @@ fun LeaderboardScreen() {
     var detailSeq by remember { mutableIntStateOf(0) }
     val detailScope = rememberCoroutineScope()
 
-    LaunchedEffect(switchSeq) {
-        if (switchSeq == 0) return@LaunchedEffect
+    // 两阶段切换（榜单内切类型/赛道/版本或下拉刷新）：旧行立即显式渐隐 → 完成后换 visibleBoard → 新行淡入。
+    // ⚠️ 用 rememberSaveable 记录已消费序号，且离页时兜底 commitVisibleBoard()：
+    //    从车手主页返回时 handledSwitchSeq == uiState.switchSeq，绝不重播淡出闪烁。
+    var handledSwitchSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.switchSeq) {
+        if (uiState.switchSeq == handledSwitchSeq) return@LaunchedEffect
+        handledSwitchSeq = uiState.switchSeq
         boardAlpha.animateTo(0f, tween(BOARD_FADE_OUT_MILLIS.toInt()))
-        visibleBoard = Triple(tabIndex, selectedTrack, selectedVersion)
+        viewModel.commitVisibleBoard()
         boardAlpha.snapTo(1f)  // 新行由 animateItem fadeIn 从 0 起；显式 alpha 复位为 1
     }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.commitVisibleBoard() }
+    }
 
-    LaunchedEffect(tabIndex, selectedTrack, selectedVersion, refreshSeq) {
-        filterEpoch++
-        val epoch = filterEpoch
-        val v = if (selectedVersion == 0) null else VERSION_CODES.getOrNull(selectedVersion - 1)
-        if (tabIndex == 0) {
-            val page = withContext(Dispatchers.IO) { PaddockClient.fetchPointsBoard(v, offset = 0) }
-            if (epoch == filterEpoch && page.ok) {
-                points = page.entries
-                pointsTotal = page.total
-            }
-        } else {
-            val page = withContext(Dispatchers.IO) { PaddockClient.fetchTrackBoard(selectedTrack, v, offset = 0) }
-            if (epoch == filterEpoch && page != null) trackBoard = page
-        }
-        everLoaded = true
-        isRefreshing = false  // 数据到位 → 收起下拉指示器
-        // 无在途切换（首次加载）→ 直接显示；有在途切换 → 等淡出协程换源
-        if (switchSeq == 0) {
-            visibleBoard = Triple(tabIndex, selectedTrack, selectedVersion)
-            boardAlpha.snapTo(1f)
-        }
-        // 筛选变更后把列表滚回顶部（否则新条件的第 1 页会从上次的滚动位置开始）。
-        //
-        // ⚠️ **必须用 `requestScrollToItem` 而不是 `scrollToItem`**（2026-10-31 实机修复）：
-        //    `scrollToItem` 只挪位置、**不清 key 锚点**——而本页榜单行的 key 是
-        //    `"t#${userId}"`，A 榜与 B 榜里同一个人的 key 完全相同。Compose 的
-        //    `LazyListState` 在数据源替换时按 `lastKnownFirstItemKey` 恢复滚动位置
-        //    （这正是"同一个人从 A 榜第 1 名变成 B 榜第 4 名，视口却跟着他跑"的根因）。
-        //    位置挪回 0 之后，下一轮测量又把 key 重新记成"当时可见的第一行"，
-        //    等新数据到达时再按它把视口拉走 —— 归位被静默撤销。
-        //    `requestScrollToItem` 内部调 `requestPositionAndForgetLastKnownKey()`，
-        //    同步清空该锚点，数据替换后框架无 key 可依，只能从 index 0 重新测量。
-        //    另：它是**非挂起**函数，不会像 `scrollToItem` 那样卡住协程
-        //    （DriverScreen.kt:201 记录过 scrollToItem 挂起导致请求永不发出的坑）。
-        //    无条件调用（不再判 `firstVisibleItemIndex > 0`）：索引为 0 但向下
-        //    偏移了几百像素时旧判据不归位，视觉上同样是"没回到顶部"。
+    // 仅在主动切换筛选或下拉刷新完成时把列表滚回顶部（用 rememberSaveable 已消费序号防返回时回顶）：
+    //
+    // ⚠️ **必须用 `requestScrollToItem` 而不是 `scrollToItem`**（2026-10-31 实机修复）：
+    //    `scrollToItem` 只挪位置、**不清 key 锚点**——而本页榜单行的 key 是
+    //    `"t#${userId}"`，A 榜与 B 榜里同一个人的 key 完全相同。Compose 的
+    //    `LazyListState` 在数据源替换时按 `lastKnownFirstItemKey` 恢复滚动位置
+    //    （这正是"同一个人从 A 榜第 1 名变成 B 榜第 4 名，视口却跟着他跑"的根因）。
+    //    `requestScrollToItem` 内部调 `requestPositionAndForgetLastKnownKey()`，
+    //    同步清空该锚点，同时非挂起不卡协程。
+    var handledScrollResetSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.scrollResetSeq) {
+        if (uiState.scrollResetSeq == handledScrollResetSeq) return@LaunchedEffect
+        handledScrollResetSeq = uiState.scrollResetSeq
         listState.requestScrollToItem(0)
     }
 
     // 滚到底部自动翻页（用户定案：一次最多 30 条）。
     // key 含数据条数：每加载一页重新评估一次；distinctUntilChanged 防滚动中重复触发。
-    //
-    // ⚠️ **`loadingMore` 绝不能放进 key**：在 effect 内把它置 true 会触发重组 →
-    //    key 变化 → Compose 取消**当前正在跑的这个协程** → `loadingMore = false`
-    //    永不执行 → 底部永远卡在"加载中…"且不再翻页。改用协程内局部变量守卫
-    //    （同一次 collect 期间重复触发被 `if (busy) return@collect` 挡掉）。
-    val currentSize = if (tabIndex == 0) points.size else trackBoard?.entries?.size ?: 0
-    val currentTotal = if (tabIndex == 0) pointsTotal else trackBoard?.total ?: 0
-    LaunchedEffect(filterEpoch, currentSize, currentTotal) {
-        if (!everLoaded) return@LaunchedEffect
-        if (currentSize >= currentTotal) return@LaunchedEffect   // 已到底
-        var busy = false
+    // ⚠️ **`loadingMore` 绝不能放进 key**：由 ViewModel 维护互斥并通过 try/finally 复位。
+    LaunchedEffect(uiState.filterEpoch, uiState.currentSize, uiState.currentTotal) {
+        if (!uiState.everLoaded) return@LaunchedEffect
+        if (uiState.currentSize >= uiState.currentTotal) return@LaunchedEffect
         snapshotFlow {
             val info = listState.layoutInfo
             // ⚠️ **布局尚未完成时不能当成"已到底"**（2026-10-18 实机修复）：
-            //    旧写法 `lastOrNull()?.index ?: -1` 在列表还没量出任何 item 时得到 -1，
-            //    而 `totalItemsCount` 此时为 0（或仅 footer 的 1）⇒ `-1 >= 0 - 3` 恒真
-            //    ⇒ 每次 effect 重启（数据更新会让 key 里的 currentSize 变化）都立即
-            //    判定"滚到底了"，把后续所有页一口气拉完。实机日志：进入页面后
-            //    182ms 内连发 4 次请求（offset 0/30/60/90）拉完全部 109 条，
-            //    用户感知为"下滑一直很顺畅、没有分页停顿"——因为根本没有分页。
-            //    现在改为：未见任何可见 item 直接判否。
+            //    未见任何可见 item 直接判否，防止数据到达前一口气拉完所有页。
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: return@snapshotFlow false
-            // 基准用**数据条数**而非 `totalItemsCount`：后者含 footer-space 等
-            // 装饰 item，且其值本身随 loadingMore 出现/消失而抖动。
-            last >= currentSize - LOAD_MORE_THRESHOLD
+            // 基准用**数据条数**而非 `totalItemsCount`：后者含 footer-space 等装饰 item。
+            last >= uiState.currentSize - LOAD_MORE_THRESHOLD
         }
             .distinctUntilChanged()
             .filter { it }
-            .collect {
-                if (busy) return@collect
-                busy = true
-                loadingMore = true
-                val epoch = filterEpoch
-                val v = if (selectedVersion == 0) null else VERSION_CODES.getOrNull(selectedVersion - 1)
-                val offset = currentSize
-                Logger.i(TAG_BOARD, "load more: offset=$offset size=$currentSize total=$currentTotal")
-                if (tabIndex == 0) {
-                    val page = withContext(Dispatchers.IO) {
-                        PaddockClient.fetchPointsBoard(v, offset = offset)
-                    }
-                    if (epoch == filterEpoch && page.ok) {
-                        // 空页 = 服务端已无更多（total 与实际行数不一致时的兜底），
-                        // 用"把 total 压到当前条数"表达"到底"，避免无限请求。
-                        if (page.entries.isEmpty()) pointsTotal = points.size else {
-                            points = points + page.entries
-                            pointsTotal = page.total
-                        }
-                    }
-                } else {
-                    val page = withContext(Dispatchers.IO) {
-                        PaddockClient.fetchTrackBoard(selectedTrack, v, offset = offset)
-                    }
-                    if (epoch == filterEpoch && page != null) {
-                        val prev = trackBoard?.entries.orEmpty()
-                        trackBoard = if (page.entries.isEmpty()) {
-                            trackBoard?.copy(total = prev.size)
-                        } else {
-                            page.copy(entries = prev + page.entries)
-                        }
-                    }
-                }
-                loadingMore = false
-                busy = false
-            }
+            .collect { viewModel.loadMore() }
     }
 
     Scaffold(
@@ -328,39 +226,19 @@ fun LeaderboardScreen() {
                 ) {
                     // ── 页签 + 筛选（onSelect 先启动两阶段时序：旧行淡出→换源→新行淡入）──
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        TabRowLite(tabIndex, onTab = {
-                            if (it != tabIndex) {
-                                tabIndex = it
-                                switchSeq++
-                            }
-                        })
-                        if (tabIndex == 1) {
-                            TrackSpinner(selectedTrack, onPick = {
-                                if (it != selectedTrack) {
-                                    selectedTrack = it
-                                    switchSeq++
-                                }
-                            })
+                        TabRowLite(uiState.tabIndex, onTab = viewModel::selectTab)
+                        if (uiState.tabIndex == 1) {
+                            TrackSpinner(uiState.selectedTrack, onPick = viewModel::selectTrack)
                         }
-                        VersionSpinner(selectedVersion) {
-                            if (it != selectedVersion) {
-                                if (tabIndex == 0) pointsVersion = it else trackVersion = it
-                                switchSeq++
-                            }
-                        }
+                        VersionSpinner(uiState.selectedVersion, onPick = viewModel::selectVersion)
                     }
                 }
             }
             // ── 下拉刷新区：指示器出现在筛选卡下方、榜单行上方 ──
             PullToRefresh(
                 modifier = Modifier.weight(1f),
-                isRefreshing = isRefreshing,
-                onRefresh = {
-                    isRefreshing = true
-                    // 与切筛选同一套两阶段时序：旧行淡出 → refreshSeq 驱动重拉 → 新行淡入
-                    switchSeq++
-                    refreshSeq++
-                },
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = viewModel::refresh,
                 refreshTexts = REFRESH_TEXTS,
                 topAppBarScrollBehavior = scrollBehavior,
             ) {
@@ -387,8 +265,8 @@ fun LeaderboardScreen() {
                 // 渲染数据 = visibleBoard（淡出完成后才切换），不是当前筛选条件——
                 // 这保证"旧内容淡出完成 → 新内容才淡入"的两阶段观感。
                 // 行出现/消失用 Modifier.animateItem()（框架在首帧前定初始 alpha，无抢先帧闪现）。
-                val (visTab, visTrack, visVersion) = visibleBoard
-                val showRows = everLoaded && enterSettled
+                val (visTab, visTrack, visVersion) = uiState.visibleBoard
+                val showRows = uiState.everLoaded && uiState.enterSettled
                 if (!showRows) {
                     item(key = "loading") {
                         Text(
@@ -399,7 +277,7 @@ fun LeaderboardScreen() {
                         )
                     }
                 } else if (visTab == 0) {
-                    val entries = points
+                    val entries = uiState.points
                     // key 用 user_id：分页追加时 key 必须全局唯一且稳定。
                     // 旧 key 是 "p#下标+用户名"，翻页后下标连续故仍唯一，但用户名
                     // 可能重复（服务端允许同名？实际 UNIQUE，不过用 id 更稳），
@@ -429,7 +307,7 @@ fun LeaderboardScreen() {
                         item(key = "empty") { BoardEmptyRow(boardAlpha.value) }
                     }
                     // 翻页指示器（底部）：与"加载中…"分开展示，不打断已有行
-                    if (loadingMore) {
+                    if (uiState.loadingMore) {
                         item(key = "more") {
                             Text(
                                 "加载中…",
@@ -445,7 +323,7 @@ fun LeaderboardScreen() {
                     }
                     item(key = "footer-space") { Spacer(Modifier.height(12.dp)) }
                 } else {
-                    val entries = trackBoard?.entries.orEmpty()
+                    val entries = uiState.trackBoard?.entries.orEmpty()
                     itemsIndexed(entries, key = { _, e -> "t#${e.userId}" }) { i, e ->
                         BoardRow(
                             rank = e.rank,
@@ -476,8 +354,7 @@ fun LeaderboardScreen() {
                                     val mySeq = detailSeq
                                     // 版本参数：0=全部版本 → null；否则映射成 versionCode。
                                     // 与榜单请求同源，保证查到的是"这一行"那圈。
-                                    val ver = if (visVersion == 0) null
-                                    else VERSION_CODES.getOrNull(visVersion - 1)
+                                    val ver = LeaderboardViewModel.versionCodeAt(visVersion)
                                     detailScope.launch {
                                         val page = withContext(Dispatchers.IO) {
                                             PaddockClient.fetchDriverPage(
@@ -509,7 +386,7 @@ fun LeaderboardScreen() {
                     if (entries.isEmpty()) {
                         item(key = "empty") { BoardEmptyRow(boardAlpha.value) }
                     }
-                    if (loadingMore) {
+                    if (uiState.loadingMore) {
                         item(key = "more") {
                             Text(
                                 "加载中…",
@@ -571,9 +448,6 @@ internal fun boardRowShape(index: Int, size: Int): Shape = when {
     else -> RectangleShape
 }
 
-/** 页面进入转场时长（miuix NavDriverSpec.PROGRAMMATIC_DURATION_MILLIS，契约值勿随意改）。 */
-private const val NAV_ENTER_SETTLE_MILLIS = 500L
-
 /** 下拉刷新四状态文案（顺序=miuix RefreshState：下拉中/松手刷新/刷新中/完成），围场页共用。 */
 internal val REFRESH_TEXTS = listOf("下拉刷新", "松手刷新", "刷新中…", "刷新完成")
 
@@ -582,9 +456,6 @@ private const val BOARD_FADE_OUT_MILLIS = 150L
 
 /** 距列表末尾还有 N 项时开始预加载下一页（提前量，避免用户看到空白等待）。 */
 private const val LOAD_MORE_THRESHOLD = 3
-
-/** 分页日志 tag：区分「滚动触发的正常翻页」与「effect 重启导致的连发」。 */
-private const val TAG_BOARD = "Leaderboard"
 
 /** 榜单行头像：有 URL 异步取（PaddockClient 三级缓存：内存 Lru→磁盘→网络），无 URL/失败显示 Person 占位。 */
 @Composable
