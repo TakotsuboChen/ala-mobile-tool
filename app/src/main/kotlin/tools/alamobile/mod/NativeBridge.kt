@@ -349,6 +349,8 @@ object NativeBridge {
         webRequestQueueRequest: Long,
         uwrGetUrl: Long,
         uwrSetTimeout: Long,
+        canStreamedLevelBeLoaded: Long,
+        registerTrackDlc: Long,
     )
 
     /** 运行时开关修复 DLC 更新检查超时卡加载（配置广播到达后调用，不重装 hook）。 */
@@ -815,6 +817,8 @@ object NativeBridge {
                 webRequestQueueRequest = OffsetTable.WEB_REQUEST_QUEUE_QUEUE_REQUEST,
                 uwrGetUrl = OffsetTable.UNITY_WEB_REQUEST_GET_URL,
                 uwrSetTimeout = OffsetTable.UNITY_WEB_REQUEST_SET_TIMEOUT,
+                canStreamedLevelBeLoaded = OffsetTable.APPLICATION_CAN_STREAMED_LEVEL_BE_LOADED,
+                registerTrackDlc = OffsetTable.GAME_DATABASE_REGISTER_TRACK_DLC,
             )
         } catch (e: Throwable) {
             Logger.w(TAG, "initDlcGuard failed", e)

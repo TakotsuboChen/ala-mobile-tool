@@ -10,10 +10,12 @@
 //      四个子协程（SynchronizeCatalogs → CheckForNewDLCs → CarsDLCManager →
 //      TracksDLCManager），在 state 8/9 循环检查 CarsDLCManager.IsSynchronizing(+0x48)。
 //
-// 本模块三路协同：
-//   - hook AddressablesImpl.set_CatalogRequestsTimeout()：0 → 10s
+// 本模块协同：
 //   - hook WebRequestQueue.QueueRequest()：对非 .bundle 元数据强制 set_timeout(10)
 //   - hook IntroLogoManager.<LoadSequence>d__15.MoveNext()：保留 state 8/9 卡死兜底
+//   - hook GameDatabase.RegisterTrackDLC() + Application.CanStreamedLevelBeLoaded()：
+//     修复 8.1.0 DLC 赛道暂停重开时因 UnloadAsync(true) 与 WaitForEndOfFrame 竞态
+//     误走 LoadBuiltInScene() 触发 Loading.Preload CachedReader 越界闪退
 // ═══════════════════════════════════════════════════════════════════════════
 #ifndef DLC_GUARD_HOOK_H
 #define DLC_GUARD_HOOK_H
@@ -34,6 +36,10 @@ typedef struct {
     uintptr_t unity_web_request_get_url_offset;
     /** UnityEngine.Networking.UnityWebRequest.set_timeout(int) 的 RVA。 */
     uintptr_t unity_web_request_set_timeout_offset;
+    /** UnityEngine.Application.CanStreamedLevelBeLoaded(string) 的 RVA（恒开兜底防闪退）。 */
+    uintptr_t application_can_streamed_level_be_loaded_offset;
+    /** GameDatabase.RegisterTrackDLC(TrackDLCManifest) 的 RVA（预登记 DLC 场景名）。 */
+    uintptr_t game_database_register_track_dlc_offset;
 } dlc_guard_hook_config_t;
 
 /** 安装 hook。hook 恒装上（开关在回调内判），返回是否成功。 */

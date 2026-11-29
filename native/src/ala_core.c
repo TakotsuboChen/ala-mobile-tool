@@ -551,7 +551,9 @@ Java_tools_alamobile_mod_NativeBridge_initDlcGuard(JNIEnv *env, jclass clazz,
                                                    jlong set_catalog_requests_timeout,
                                                    jlong web_request_queue_request,
                                                    jlong uwr_get_url,
-                                                   jlong uwr_set_timeout) {
+                                                   jlong uwr_set_timeout,
+                                                   jlong can_streamed_level_be_loaded,
+                                                   jlong register_track_dlc) {
     (void) env;
     (void) clazz;
 
@@ -562,13 +564,17 @@ Java_tools_alamobile_mod_NativeBridge_initDlcGuard(JNIEnv *env, jclass clazz,
         .web_request_queue_request_offset = (uintptr_t) web_request_queue_request,
         .unity_web_request_get_url_offset = (uintptr_t) uwr_get_url,
         .unity_web_request_set_timeout_offset = (uintptr_t) uwr_set_timeout,
+        .application_can_streamed_level_be_loaded_offset = (uintptr_t) can_streamed_level_be_loaded,
+        .game_database_register_track_dlc_offset = (uintptr_t) register_track_dlc,
     };
 
-    LOGI("initDlcGuard: fix=%d loadSeq=0x%lx catTimeout=0x%lx queueReq=0x%lx",
+    LOGI("initDlcGuard: fix=%d loadSeq=0x%lx catTimeout=0x%lx queueReq=0x%lx canStream=0x%lx regTrack=0x%lx",
          (int) enable_fix_dlc_stuck,
          (unsigned long) load_sequence_move_next,
          (unsigned long) set_catalog_requests_timeout,
-         (unsigned long) web_request_queue_request);
+         (unsigned long) web_request_queue_request,
+         (unsigned long) can_streamed_level_be_loaded,
+         (unsigned long) register_track_dlc);
 
     if (!dlc_guard_install_hooks(&dg_cfg)) {
         LOGE("Failed to install DLC guard hooks");

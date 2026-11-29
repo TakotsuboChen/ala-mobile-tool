@@ -41,6 +41,7 @@
 #include <ctype.h>
 #include <inttypes.h>
 #include <link.h>
+#include <pthread.h>
 #include <string.h>
 #include <time.h>
 
@@ -72,6 +73,28 @@
 #define SM_STATE_WAIT_DLC_MIN 8
 #define SM_STATE_WAIT_DLC_MAX 9
 
+// ── TrackDLCManifest / List<TrackData> / TrackData（来自 8.1.0 il2cpp.h）───
+#define OFF_MANIFEST_TRACKS   0x20   // List<TrackData>* tracks
+#define OFF_LIST_ITEMS        0x10   // TrackData[] _items
+#define OFF_LIST_SIZE         0x18   // int32_t _size
+#define OFF_ARRAY_MAX_LEN     0x18   // il2cpp_array_size_t max_length
+#define OFF_ARRAY_ELEMENTS    0x20   // void* elements[0]
+#define OFF_TRACK_SCENE_NAME  0x30   // System.String* sceneName
+
+// ── Addressables DLC 场景名登记表（防 8.1.0 暂停重开竞态闪退）──────────────
+#define DLC_SCENE_MAX         32
+#define DLC_SCENE_NAME_MAX    96
+
+typedef struct {
+    int32_t len;
+    uint16_t chars[DLC_SCENE_NAME_MAX];
+} dlc_scene_entry_t;
+
+static pthread_mutex_t g_dlc_scene_lock = PTHREAD_MUTEX_INITIALIZER;
+static dlc_scene_entry_t g_dlc_scenes[DLC_SCENE_MAX];
+static int g_dlc_scene_count = 0;
+static bool g_dlc_scene_overflow_logged = false;
+
 static dlc_guard_hook_config_t g_config = {0};
 
 typedef struct {
@@ -99,6 +122,10 @@ static void *g_move_next_stub = NULL;
 static void *g_move_next_orig = NULL;
 static void *g_queue_request_stub = NULL;
 static void *g_queue_request_orig = NULL;
+static void *g_can_streamed_stub = NULL;
+static void *g_can_streamed_orig = NULL;
+static void *g_register_track_dlc_stub = NULL;
+static void *g_register_track_dlc_orig = NULL;
 static volatile int g_hooks_installed = 0;
 
 // UnityWebRequest 辅助函数（仅在 Unity 主线程 QueueRequest 内调用，x2=NULL 安全）
@@ -133,6 +160,126 @@ static void read_il2cpp_ascii(void *str_obj, char *out, size_t out_cap) {
         out[i] = (ch >= 0x20 && ch < 0x7F) ? (char) ch : '?';
     }
     out[n] = '\0';
+}
+
+static bool read_il2cpp_utf16(void *str_obj, dlc_scene_entry_t *out) {
+    if (str_obj == NULL || out == NULL) return false;
+    int32_t len = *(int32_t *) ((uintptr_t) str_obj + IL2CPP_STRING_LEN_OFF);
+    if (len <= 0 || len > DLC_SCENE_NAME_MAX) return false;
+    const void *chars = (const void *) ((uintptr_t) str_obj + IL2CPP_STRING_CHARS_OFF);
+    memcpy(out->chars, chars, (size_t) len * sizeof(uint16_t));
+    out->len = len;
+    return true;
+}
+
+static bool find_dlc_scene_locked(const dlc_scene_entry_t *key) {
+    for (int i = 0; i < g_dlc_scene_count; i++) {
+        const dlc_scene_entry_t *e = &g_dlc_scenes[i];
+        if (e->len == key->len &&
+            memcmp(e->chars, key->chars, (size_t) key->len * sizeof(uint16_t)) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void record_dlc_scene(void *str_obj, const char *source) {
+    dlc_scene_entry_t key;
+    if (!read_il2cpp_utf16(str_obj, &key)) return;
+
+    bool added = false;
+    bool overflow = false;
+    int total = 0;
+
+    pthread_mutex_lock(&g_dlc_scene_lock);
+    if (!find_dlc_scene_locked(&key)) {
+        if (g_dlc_scene_count < DLC_SCENE_MAX) {
+            g_dlc_scenes[g_dlc_scene_count++] = key;
+            added = true;
+            total = g_dlc_scene_count;
+        } else if (!g_dlc_scene_overflow_logged) {
+            g_dlc_scene_overflow_logged = true;
+            overflow = true;
+        }
+    }
+    pthread_mutex_unlock(&g_dlc_scene_lock);
+
+    if (added) {
+        char ascii[128] = {0};
+        read_il2cpp_ascii(str_obj, ascii, sizeof(ascii));
+        LOGI("dlc_guard: tracked addressable scene '%s' (%s, total=%d)",
+             ascii[0] ? ascii : "?", source, total);
+    } else if (overflow) {
+        LOGW("dlc_guard: addressable scene table full (%d)", DLC_SCENE_MAX);
+    }
+}
+
+static bool is_dlc_scene(void *str_obj) {
+    dlc_scene_entry_t key;
+    if (!read_il2cpp_utf16(str_obj, &key)) return false;
+
+    pthread_mutex_lock(&g_dlc_scene_lock);
+    bool hit = find_dlc_scene_locked(&key);
+    pthread_mutex_unlock(&g_dlc_scene_lock);
+    return hit;
+}
+
+// GameDatabase.RegisterTrackDLC(TrackDLCManifest manifest)
+static bool proxy_register_track_dlc(void *this_db, void *manifest, void *method_info) {
+    typedef bool (*t)(void *, void *, void *);
+    bool ok = ((t) g_register_track_dlc_orig)(this_db, manifest, method_info);
+    if (manifest == NULL) {
+        return ok;
+    }
+
+    void *list = *(void **) ((uint8_t *) manifest + OFF_MANIFEST_TRACKS);
+    if (list == NULL) {
+        return ok;
+    }
+
+    void *items = *(void **) ((uint8_t *) list + OFF_LIST_ITEMS);
+    int32_t size = *(int32_t *) ((uint8_t *) list + OFF_LIST_SIZE);
+    if (items == NULL || size <= 0) {
+        return ok;
+    }
+
+    uint64_t max_len = *(uint64_t *) ((uint8_t *) items + OFF_ARRAY_MAX_LEN);
+    int32_t count = ((uint64_t) size <= max_len) ? size : (int32_t) max_len;
+    if (count > 256) count = 256;
+
+    for (int32_t i = 0; i < count; i++) {
+        void *td = *(void **) ((uint8_t *) items + OFF_ARRAY_ELEMENTS + (size_t) i * sizeof(void *));
+        if (td == NULL) continue;
+        void *scene_str = *(void **) ((uint8_t *) td + OFF_TRACK_SCENE_NAME);
+        record_dlc_scene(scene_str, "RegisterTrackDLC");
+    }
+    return ok;
+}
+
+// UnityEngine.Application.CanStreamedLevelBeLoaded(string levelName)
+// 全游戏仅 loaderHandler.<LoadYourAsyncScene>d__8 单点调用：对已登记的
+// Addressables DLC 场景强制返回 false，避免热重开竞态时误走 LoadBuiltInScene。
+static bool proxy_can_streamed_level_be_loaded(void *level_name, void *method_info) {
+    typedef bool (*t)(void *, void *);
+    bool native_ok = ((t) g_can_streamed_orig)(level_name, method_info);
+    if (level_name == NULL) {
+        return native_ok;
+    }
+
+    if (!native_ok) {
+        record_dlc_scene(level_name, "CanStreamed=false");
+        return false;
+    }
+
+    if (is_dlc_scene(level_name)) {
+        char ascii[128] = {0};
+        read_il2cpp_ascii(level_name, ascii, sizeof(ascii));
+        LOGI("dlc_guard: CanStreamedLevelBeLoaded('%s')=true -> false (route via Addressables)",
+             ascii[0] ? ascii : "?");
+        return false;
+    }
+
+    return true;
 }
 
 // 判定 URL 路径是否以 `.bundle` 结尾（忽略 `?query` / `#fragment`）。
@@ -249,8 +396,10 @@ bool dlc_guard_install_hooks(const dlc_guard_hook_config_t *config) {
     }
 
     if (g_config.intro_load_sequence_move_next_offset == 0 &&
-        g_config.web_request_queue_request_offset == 0) {
-        LOGE("DLC guard hook skipped: both offsets are 0");
+        g_config.web_request_queue_request_offset == 0 &&
+        g_config.application_can_streamed_level_be_loaded_offset == 0 &&
+        g_config.game_database_register_track_dlc_offset == 0) {
+        LOGE("DLC guard hook skipped: all offsets are 0");
         return false;
     }
 
@@ -307,6 +456,40 @@ bool dlc_guard_install_hooks(const dlc_guard_hook_config_t *config) {
         }
     }
 
+    if (g_config.game_database_register_track_dlc_offset != 0) {
+        uintptr_t reg_target = base + g_config.game_database_register_track_dlc_offset;
+        g_register_track_dlc_stub = shadowhook_hook_sym_addr(
+                (void *) reg_target,
+                (void *) proxy_register_track_dlc,
+                (void **) &g_register_track_dlc_orig);
+        if (g_register_track_dlc_stub != NULL) {
+            crash_hook_register("GameDatabase.RegisterTrackDLC", (void *) reg_target);
+            LOGI("Hooked GameDatabase.RegisterTrackDLC at 0x%" PRIxPTR, reg_target);
+            any_hooked = true;
+        } else {
+            int err = shadowhook_get_errno();
+            LOGW("shadowhook_hook_sym_addr(GameDatabase.RegisterTrackDLC) failed: %d (%s)",
+                 err, shadowhook_to_errmsg(err));
+        }
+    }
+
+    if (g_config.application_can_streamed_level_be_loaded_offset != 0) {
+        uintptr_t cs_target = base + g_config.application_can_streamed_level_be_loaded_offset;
+        g_can_streamed_stub = shadowhook_hook_sym_addr(
+                (void *) cs_target,
+                (void *) proxy_can_streamed_level_be_loaded,
+                (void **) &g_can_streamed_orig);
+        if (g_can_streamed_stub != NULL) {
+            crash_hook_register("CanStreamedLevelBeLoaded", (void *) cs_target);
+            LOGI("Hooked Application.CanStreamedLevelBeLoaded at 0x%" PRIxPTR, cs_target);
+            any_hooked = true;
+        } else {
+            int err = shadowhook_get_errno();
+            LOGE("shadowhook_hook_sym_addr(CanStreamedLevelBeLoaded) failed: %d (%s)",
+                 err, shadowhook_to_errmsg(err));
+        }
+    }
+
     if (any_hooked) {
         g_hooks_installed = 1;
     }
@@ -327,6 +510,20 @@ void dlc_guard_uninstall_hooks(void) {
         g_move_next_stub = NULL;
         g_move_next_orig = NULL;
     }
+    if (g_register_track_dlc_stub != NULL) {
+        shadowhook_unhook(g_register_track_dlc_stub);
+        g_register_track_dlc_stub = NULL;
+        g_register_track_dlc_orig = NULL;
+    }
+    if (g_can_streamed_stub != NULL) {
+        shadowhook_unhook(g_can_streamed_stub);
+        g_can_streamed_stub = NULL;
+        g_can_streamed_orig = NULL;
+    }
+    pthread_mutex_lock(&g_dlc_scene_lock);
+    g_dlc_scene_count = 0;
+    g_dlc_scene_overflow_logged = false;
+    pthread_mutex_unlock(&g_dlc_scene_lock);
     g_uwr_get_url = NULL;
     g_uwr_set_timeout = NULL;
     g_fix_active = 0;

@@ -115,6 +115,26 @@ static void safe_utc_timestamp(char *buf, int buf_len) {
              y, m, d, hh, mm, ss, (int) (ts.tv_nsec / 1000000));
 }
 
+// async-signal-safe 十六进制无符号整数解析（替代 strtoull）
+static bool parse_hex_uintptr(const char **pp, uintptr_t *out) {
+    const char *p = *pp;
+    uintptr_t val = 0;
+    int digits = 0;
+    for (; *p; p++) {
+        uintptr_t d;
+        if (*p >= '0' && *p <= '9') d = (uintptr_t) (*p - '0');
+        else if (*p >= 'a' && *p <= 'f') d = (uintptr_t) (*p - 'a' + 10);
+        else if (*p >= 'A' && *p <= 'F') d = (uintptr_t) (*p - 'A' + 10);
+        else break;
+        val = (val << 4) | d;
+        digits++;
+    }
+    if (digits == 0) return false;
+    *pp = p;
+    *out = val;
+    return true;
+}
+
 // ── /proc/self/maps 解析：addr 所在模块路径 + 段内偏移 ──
 // handler 内安全：open/read/close + 手写解析。读期间映射可能变化，
 // 残行丢弃（崩溃瞬间小概率，可接受）。偏移 = addr - 段起始（r-xp 段
@@ -139,12 +159,10 @@ static bool find_module_for_addr(uintptr_t addr, char *module, int module_len, u
             // 行: start-end perms offset dev inode path
             uintptr_t lo = 0, hi = 0;
             const char *p = line;
-            // start
             while (*p == ' ') p++;
-            for (; *p >= '0' && *p <= '9'; p++) lo = lo * 16 + (uintptr_t) (*p - '0');
-            if (*p != '-') { line = nl + 1; continue; }
+            if (!parse_hex_uintptr(&p, &lo) || *p != '-') { line = nl + 1; continue; }
             p++;
-            for (; *p >= '0' && *p <= '9'; p++) hi = hi * 16 + (uintptr_t) (*p - '0');
+            if (!parse_hex_uintptr(&p, &hi)) { line = nl + 1; continue; }
             if (addr >= lo && addr < hi) {
                 // 跳 perms/offset/dev/inode 取 path（最后一段，可能缺失）
                 const char *path = NULL;

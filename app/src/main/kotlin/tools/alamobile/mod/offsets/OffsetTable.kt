@@ -116,6 +116,12 @@ object OffsetTable {
     const val WEB_REQUEST_QUEUE_QUEUE_REQUEST: Long = 0x322DE78L
     const val UNITY_WEB_REQUEST_GET_URL: Long = 0x35713A8L
     const val UNITY_WEB_REQUEST_SET_TIMEOUT: Long = 0x3571960L
+    // 8.1.0 DLC 赛道暂停重开闪退修复：GameDatabase.RegisterTrackDLC(TrackDLCManifest)
+    // 记录全部 DLC 赛道场景名；UnityEngine.Application.CanStreamedLevelBeLoaded(string)
+    // （全游仅 loaderHandler.<LoadYourAsyncScene>d__8 单点调用）对 Addressable DLC 场景
+    // 恒返回 false，避免 AssetBundle.UnloadAsync(true) 未落盘时误走 LoadBuiltInScene。
+    const val GAME_DATABASE_REGISTER_TRACK_DLC: Long = 0x1AB9864L
+    const val APPLICATION_CAN_STREAMED_LEVEL_BE_LOADED: Long = 0x32E4688L
 
     // ── 计时赛有效圈速监听（lap_hook）──────────────────────────────────────
     const val IRDS_LEVEL_LOAD_VARIABLES_AWAKE: Long = 0x1A01080L

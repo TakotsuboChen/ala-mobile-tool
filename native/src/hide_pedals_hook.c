@@ -195,10 +195,6 @@ static bool resolve_unity_methods(void) {
     g_go_set_active = (go_set_active_t)(base + rva_game_object_set_active);
     g_go_get_active_self = (go_get_active_self_t)(base + rva_game_object_get_active_self);
     LOGI("hide_pedals: Unity methods resolved (base=0x%" PRIxPTR ")", base);
-    // 登记：这是"模块第一次碰 Unity 对象"的地方（il2cpp_runtime_invoke +
-    // GetGameObject + SetActive），崩溃现场里它最值得关注。地址用 il2cpp
-    // runtime_invoke 的导出地址（= 模块实际会调进去的那个入口）。
-    crash_hook_register("hidePedals.invoke", (void *) g_il2cpp_runtime_invoke);
     return true;
 }
 
@@ -210,6 +206,11 @@ static void resolve_il2cpp_runtime_api(void) {
     g_il2cpp_class_get_name = (il2cpp_class_get_name_t)find_il2cpp_export("il2cpp_class_get_name");
     LOGI("hide_pedals: il2cpp runtime API: get_class=%p get_method=%p invoke=%p",
          g_il2cpp_object_get_class, g_il2cpp_class_get_method_from_name, g_il2cpp_runtime_invoke);
+    if (g_il2cpp_runtime_invoke != NULL) {
+        // 登记：这是"模块第一次碰 Unity 对象"的地方（il2cpp_runtime_invoke +
+        // GetGameObject + SetActive），必须在导出解析成功后登记，避免 @0x0 假阳性。
+        crash_hook_register("hidePedals.invoke", (void *) g_il2cpp_runtime_invoke);
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
