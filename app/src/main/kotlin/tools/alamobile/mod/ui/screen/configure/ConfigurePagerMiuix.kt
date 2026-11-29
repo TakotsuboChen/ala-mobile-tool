@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
@@ -319,6 +320,8 @@ fun ConfigureNativeFeaturesScreen(
 ) {
     // ABS 自定义切换警示弹窗：每次从默认切到自定义时弹（不是只弹首次）。
     var showAbsWarnDialog by remember { mutableStateOf(false) }
+    // 强制全局 120 FPS 锁帧说明弹窗：每次从「关」切到「开」时立即生效并弹（同下）。
+    var showForce120FpsWarnDialog by remember { mutableStateOf(false) }
     // 解除转向限制警示弹窗：每次从「关」切到「开」时弹（不是只弹首次）。
     // 语义 = **立即开启 + 仅告知**（用户 2026-10-25 定案）：开关先落库、功能
     // 已生效，弹窗只是把「为什么会觉得车变得不一样」讲清楚，不给「取消」。
@@ -380,7 +383,14 @@ fun ConfigureNativeFeaturesScreen(
                     )
                 },
                 checked = uiState.enableForce120Fps,
-                onCheckedChange = actions::setEnableForce120Fps
+                // 从「关」切到「开」时先让开关生效（立即开启），再弹锁帧说明弹窗。
+                // 关方向不弹；已经是开的时候重复回调也不弹（`!uiState.…` 拦住）。
+                onCheckedChange = { on ->
+                    if (on && !uiState.enableForce120Fps) {
+                        showForce120FpsWarnDialog = true
+                    }
+                    actions.setEnableForce120Fps(on)
+                }
             )
             SwitchPreference(
                 title = "隐藏油门和刹车按键",
@@ -665,30 +675,24 @@ fun ConfigureNativeFeaturesScreen(
     // 常驻组合树 + show 驱动进出动画（与 SupportDialog/EulaDialog 同模式）：
     // 不能用 if 条件挂载——关闭时组件被直接移出组合树，退出动画没有机会播放
     //（表现为闪现消失）。
-    OverlayDialog(
+    NativeFeatureNoticeDialog(
         show = showAbsWarnDialog,
         title = "⚠️建议调整最大制动压力",
-        onDismissRequest = { showAbsWarnDialog = false },
-        onDismissFinished = { },
-        content = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                top.yukonga.miuix.kmp.basic.Text(
-                    text = "由于 Ala Mobile 的制动摩擦扭矩上限显著超出最大垂直载荷下的抓地力极限，" +
-                        "若调低 ABS 档位，重刹可能将会出现严重锁死情况，" +
-                        "强烈建议您适当下调最大制动压力",
-                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                TextButton(
-                    text = "我已了解",
-                    onClick = { showAbsWarnDialog = false },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.textButtonColorsPrimary()
-                )
-            }
-        }
+        text = "由于 Ala Mobile 的制动摩擦扭矩上限显著超出最大垂直载荷下的抓地力极限，" +
+            "若调低 ABS 档位，重刹可能将会出现严重锁死情况，" +
+            "强烈建议您适当下调最大制动压力",
+        onDismiss = { showAbsWarnDialog = false },
+    )
+
+    // 强制全局 120 FPS 锁帧说明（每次从「关」切到「开」时立即生效并弹出）：
+    // 告知部分机型锁 60 帧为系统调度所致，并给出已知 ColorOS 应用增强服务排查路径。
+    NativeFeatureNoticeDialog(
+        show = showForce120FpsWarnDialog,
+        title = "⚠️部分机型锁帧说明",
+        text = "部分机型仍然会锁 60 帧，这是系统调度所致，并非模块问题。" +
+            "目前已知 OPPO/一加的 ColorOS 系统可通过关闭「系统与更新 - 增强服务 - 应用增强服务」" +
+            "解除锁帧（不保证 100% 成功，已有失败案例），其他机型若存在锁帧情况请自行排查解决。",
+        onDismiss = { showForce120FpsWarnDialog = false },
     )
 
     // 解除转向限制警示（每次从「关」切到「开」时弹）。**开关已生效**，本弹窗
@@ -730,6 +734,48 @@ fun ConfigureNativeFeaturesScreen(
                     enabled = steerWarnHasRead,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.textButtonColorsPrimary()
+                )
+            }
+        }
+    )
+}
+
+/**
+ * 原生特性页单按钮告知弹窗：标题居中（OverlayDialog 自带）、正文左对齐、底部单按钮「我已了解」。
+ *
+ * 常驻组合树 + [show] 驱动进出动画（禁止 `if` 卸载以免丢退出动画）；正文加
+ * `weight(1f, fill = false) + verticalScroll`，防止横屏或超大字体下按钮被
+ * `DialogContentLayout` 2/3 屏高上限压扁。
+ */
+@Composable
+private fun NativeFeatureNoticeDialog(
+    show: Boolean,
+    title: String,
+    text: String,
+    onDismiss: () -> Unit,
+) {
+    OverlayDialog(
+        show = show,
+        title = title,
+        onDismissRequest = onDismiss,
+        onDismissFinished = { },
+        content = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                top.yukonga.miuix.kmp.basic.Text(
+                    text = text,
+                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                TextButton(
+                    text = "我已了解",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
                 )
             }
         }
