@@ -29,6 +29,7 @@ add_library(
     src/music_hook.c
     src/intro_hook.c
     src/hide_pedals_hook.c
+    src/hud_hide_hook.c
     src/lap_hook.c
     src/next_lap_hook.c
     src/steer_limit_hook.c

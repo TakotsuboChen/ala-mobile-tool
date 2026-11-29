@@ -140,4 +140,14 @@ object OffsetTable {
     // ── 强制全局 120 FPS（fps_unlock_hook）─────────────────────────────────
     // UnityEngine.Application::set_targetFrameRate(int) — ICall thunk (尾部 br x1)
     const val APPLICATION_SET_TARGET_FRAME_RATE: Long = 0x32E491CL
+
+    // ── 隐藏/显示游戏内 UI 与 HUD（hud_hide_hook）─────────────────────────────
+    // odometerHandler 生命周期 + SafePanel 字段，以及 GameObject Get/AddComponent(Type)。
+    // 每次切换仅在三连击后下一帧 Update 执行，通过 CanvasGroup 实现零轮询隐藏与触摸穿透。
+    const val ODOMETER_HANDLER_AWAKE: Long = 0x1A5934CL
+    const val ODOMETER_HANDLER_UPDATE: Long = 0x1A61E8CL
+    const val ODOMETER_HANDLER_ON_DESTROY: Long = 0x1A5FF14L
+    const val ODOMETER_HANDLER_SAFE_PANEL_RACE_FIELD: Long = 0x168L
+    const val UNITY_GAME_OBJECT_GET_COMPONENT_TYPE: Long = 0x332DFFCL
+    const val UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE: Long = 0x3331074L
 }

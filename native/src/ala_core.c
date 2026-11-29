@@ -16,6 +16,7 @@
 #include "music_hook.h"
 #include "intro_hook.h"
 #include "hide_pedals_hook.h"
+#include "hud_hide_hook.h"
 #include "lap_hook.h"
 #include "crash_hook.h"
 
@@ -699,6 +700,40 @@ Java_tools_alamobile_mod_NativeBridge_setHidePedalsEnabled(JNIEnv *env, jclass c
     (void) env;
     (void) clazz;
     hide_pedals_set_enabled((bool) enabled);
+}
+
+// 初始化"快速三击工具图标隐藏/显示游戏内自带 UI 与 HUD" hooks。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initHudHide(JNIEnv *env, jclass clazz,
+                                                  jlong odo_awake, jlong odo_update, jlong odo_on_destroy,
+                                                  jlong odo_safe_panel_race_field,
+                                                  jlong go_get_transform, jlong go_get_component_type,
+                                                  jlong go_add_component_type,
+                                                  jlong tr_get_child, jlong tr_get_child_count,
+                                                  jlong obj_get_name) {
+    (void) env;
+    (void) clazz;
+    hud_hide_hook_config_t cfg = {
+        .odo_awake_offset = (uintptr_t) odo_awake,
+        .odo_update_offset = (uintptr_t) odo_update,
+        .odo_on_destroy_offset = (uintptr_t) odo_on_destroy,
+        .odo_safe_panel_race_field = (uintptr_t) odo_safe_panel_race_field,
+        .go_get_transform_offset = (uintptr_t) go_get_transform,
+        .go_get_component_type_offset = (uintptr_t) go_get_component_type,
+        .go_add_component_type_offset = (uintptr_t) go_add_component_type,
+        .tr_get_child_offset = (uintptr_t) tr_get_child,
+        .tr_get_child_count_offset = (uintptr_t) tr_get_child_count,
+        .obj_get_name_offset = (uintptr_t) obj_get_name,
+    };
+    return hud_hide_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+// 切换当前赛道内游戏 UI/HUD 显隐：1=已隐藏，0=已恢复，-1=不在赛道或未就绪。
+JNIEXPORT jint JNICALL
+Java_tools_alamobile_mod_NativeBridge_toggleGameHud(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return (jint) hud_hide_toggle();
 }
 
 // 查询 TC/ABS 介入指示灯信号（TcAbsIndicatorView 主线程 Handler 轮询，~60Hz）。

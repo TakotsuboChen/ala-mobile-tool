@@ -705,6 +705,64 @@ object NativeBridge {
     @JvmStatic
     external fun hidePedalsApply()
 
+    /**
+     * 安装"隐藏/显示游戏内自带 UI 和 HUD"hooks（odometerHandler 生命周期）。
+     * RVA 全部由 [OffsetTable] 注入。
+     */
+    @JvmStatic
+    external fun initHudHide(
+        odoAwakeOffset: Long,
+        odoUpdateOffset: Long,
+        odoOnDestroyOffset: Long,
+        odoSafePanelRaceFieldOffset: Long,
+        goGetTransformOffset: Long,
+        goGetComponentTypeOffset: Long,
+        goAddComponentTypeOffset: Long,
+        trGetChildOffset: Long,
+        trGetChildCountOffset: Long,
+        objGetNameOffset: Long
+    ): Boolean
+
+    /**
+     * 切换当前赛道场景内的游戏 UI/HUD 显隐。
+     * @return 1=已切换为隐藏，0=已恢复显示，-1=当前不在赛道场景或 native 未就绪
+     */
+    @JvmStatic
+    external fun toggleGameHud(): Int
+
+    @JvmStatic
+    fun initHudHideSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initHudHide(
+                odoAwakeOffset = OffsetTable.ODOMETER_HANDLER_AWAKE,
+                odoUpdateOffset = OffsetTable.ODOMETER_HANDLER_UPDATE,
+                odoOnDestroyOffset = OffsetTable.ODOMETER_HANDLER_ON_DESTROY,
+                odoSafePanelRaceFieldOffset = OffsetTable.ODOMETER_HANDLER_SAFE_PANEL_RACE_FIELD,
+                goGetTransformOffset = OffsetTable.UNITY_GAME_OBJECT_GET_TRANSFORM,
+                goGetComponentTypeOffset = OffsetTable.UNITY_GAME_OBJECT_GET_COMPONENT_TYPE,
+                goAddComponentTypeOffset = OffsetTable.UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE,
+                trGetChildOffset = OffsetTable.UNITY_TRANSFORM_GET_CHILD,
+                trGetChildCountOffset = OffsetTable.UNITY_TRANSFORM_GET_CHILD_COUNT,
+                objGetNameOffset = OffsetTable.UNITY_OBJECT_GET_NAME
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initHudHide failed", e)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun toggleGameHudSafe(): Int {
+        if (!isAvailable) return -1
+        return try {
+            toggleGameHud()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "toggleGameHud failed", e)
+            -1
+        }
+    }
+
     @JvmStatic
     fun setThrottleSafe(value: Float) {
         if (!isAvailable) return

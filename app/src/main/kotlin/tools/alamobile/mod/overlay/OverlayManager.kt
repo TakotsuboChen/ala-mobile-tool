@@ -8,9 +8,11 @@ import android.graphics.Point
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.Toast
 import kotlin.math.max
 import kotlin.math.roundToInt
 import tools.alamobile.mod.NativeBridge
@@ -90,6 +92,7 @@ class OverlayManager(context: Context) {
     private var dimView: View? = null
     // 编辑模式的屏幕居中提示层（三行操作说明）。独立全屏透明层，不消费触摸。
     private var hintView: EditHintView? = null
+    private var hudToast: Toast? = null
     private val density = appContext.resources.displayMetrics.density
 
     // 可重读的配置：每次 show/toggle 都重新读 JSON，避免 by lazy 缓存
@@ -195,6 +198,7 @@ class OverlayManager(context: Context) {
     private fun addToggleButton() {
         // 96×96dp 圆角矩形 + 居中 App 图标的浮动工具按钮。
         // - 单击：切换 overlay 展开/折叠（onClick → toggleOverlays）
+        // - 快速三击：隐藏/显示游戏内自带 UI 与 HUD（onTripleClick → toggleGameHud）
         // - 长按 500ms：进入其他 overlay 的编辑模式（onLongPress → toggleEditMode）
         // - 拖动：移动按钮自身，拖动结束持久化到本地 externalFilesDir
         //   （KEY_TOOL_POSITION，saveOverlayPosition 与踏板/换挡同机制）。
@@ -208,6 +212,7 @@ class OverlayManager(context: Context) {
         ).apply {
             tag = "ala_tool_toggle"
             onClick = { toggleOverlays() }
+            onTripleClick = { toggleGameHud(this) }
             onLongPress = { toggleEditMode() }
             // 拖动结束：与踏板/换挡同机制落盘（比例存，跨设备可回放）。
             onPositionChanged = { left, top, width, height ->
@@ -251,6 +256,25 @@ class OverlayManager(context: Context) {
             editMode = false
             updateEditModeVisibility()
         }
+    }
+
+    /**
+     * 快速点击工具图标 3 次：隐藏/显示游戏内自带 UI 与 HUD（仅当前赛道场景有效）。
+     * 实际 Unity CanvasGroup 操作由 native 侧下一帧 odometerHandler.Update 执行，
+     * 此处根据返回值提供轻震动与 Toast 反馈；不在赛道内时静默忽略。
+     */
+    private fun toggleGameHud(button: ToolButtonView) {
+        if (editMode) return
+        val newState = NativeBridge.toggleGameHudSafe()
+        if (newState < 0) {
+            Logger.i("AlaMobileTool", "toggleGameHud ignored (not in track)")
+            return
+        }
+        button.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        val msg = if (newState == 1) "已隐藏游戏 HUD" else "已恢复游戏 HUD"
+        hudToast?.cancel()
+        hudToast = Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).also { it.show() }
+        Logger.i("AlaMobileTool", "toggleGameHud -> $newState ($msg)")
     }
 
     /**
@@ -829,6 +853,8 @@ class OverlayManager(context: Context) {
         gearEditView = null
         dimView = null
         hintView = null
+        hudToast?.cancel()
+        hudToast = null
     }
 
     private fun findCurrentActivity(): Activity? {

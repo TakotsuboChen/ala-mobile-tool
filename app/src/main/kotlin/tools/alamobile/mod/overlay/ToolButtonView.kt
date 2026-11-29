@@ -26,8 +26,11 @@ import kotlin.math.max
  *    自适应缩放并居中绘制。Android 系统对 launcher 图标会按设备 mask 切形状，
  *    这里我们手动画圆角矩形——形状确定，不随设备 launcher 变。
  *
- * 2. **交互**（三套手势互不冲突）：
- *    - **单击**（不超 touchSlop 且 < 500ms）：切换 overlay 展开/折叠。
+ * 2. **交互**（四套手势互不冲突）：
+ *    - **单击**（不超 touchSlop 且 < 500ms）：0ms 立即切换 overlay 展开/折叠。
+ *    - **快速三击**（相邻两次抬手间隔 ≤ 400ms）：第 1、2 次正常翻转 overlay
+ *      来回回到原状态，第 3 次不触发 onClick 而转为触发 [onTripleClick]，
+ *      用于隐藏/显示游戏内自带 UI 与 HUD。
  *    - **长按**（500ms 内未超 touchSlop）：进入其他 overlay 的编辑模式
  *      （让用户拖拽/缩放油门/刹车/换挡），和原 Button 长按语义一致。
  *    - **拖动**（超 touchSlop 立刻转 MOVE）：移动按钮自身位置，拖动结束经
@@ -61,6 +64,9 @@ class ToolButtonView(
     /** 单击触发（切换 overlay 展开/折叠）。 */
     var onClick: (() -> Unit)? = null
 
+    /** 快速三击触发（隐藏/显示游戏内自带 UI 与 HUD）。 */
+    var onTripleClick: (() -> Unit)? = null
+
     /** 长按触发（进入其他 overlay 的编辑模式）。 */
     var onLongPress: (() -> Unit)? = null
 
@@ -93,6 +99,9 @@ class ToolButtonView(
         // 关闭→255，循环让用户知道按钮"活着"但不打拢游戏。0.0f 表示关闭。
         private const val PULSE_ENABLED = true
         private const val PULSE_PERIOD_MS = 1600L
+
+        // 快速三击判定窗口（ms）：相邻两次抬手时间差在此范围内计为连击。
+        private const val TRIPLE_TAP_INTERVAL_MS = 400L
     }
 
     // 动态尺寸：屏幕高度的 10%。init 时算一次，后续 onMeasure/onDraw 复用。
@@ -128,6 +137,7 @@ class ToolButtonView(
     private val longPressRunnable = Runnable {
         if (mode == Mode.NONE && !longPressHandled) {
             longPressHandled = true
+            resetTapStreak()
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             mode = Mode.LONG_PRESS_FIRED
             onLongPress?.invoke()
@@ -142,6 +152,13 @@ class ToolButtonView(
     private var startTouchX = 0f
     private var startTouchY = 0f
     private var longPressHandled = false
+    private var tapStreak = 0
+    private var lastTapUpTimeMs = 0L
+
+    private fun resetTapStreak() {
+        tapStreak = 0
+        lastTapUpTimeMs = 0L
+    }
 
     init {
         isClickable = true
@@ -160,6 +177,7 @@ class ToolButtonView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         longPressHandler.removeCallbacks(longPressRunnable)
+        resetTapStreak()
         // 不 recycle bitmap——多个 OverlayManager 重建/挂载场景下 bitmap
         // 是 immutable input，回收会导致下一次 decode 之前的 view 拿到
         // 已回收的引用。让 GC 回收即可。
@@ -273,10 +291,11 @@ class ToolButtonView(
                     if (abs(event.rawX - startTouchX) > touchSlop ||
                         abs(event.rawY - startTouchY) > touchSlop
                     ) {
-                        // 超过 touchSlop 转 MOVE，立刻取消长按 runnable——
-                        // 一旦开始拖动，再触发"进入编辑模式"会让用户困惑。
+                        // 超过 touchSlop 转 MOVE，立刻取消长按 runnable 与连击计数——
+                        // 一旦开始拖动，再触发"进入编辑模式"或连击会让用户困惑。
                         mode = Mode.MOVE
                         longPressHandler.removeCallbacks(longPressRunnable)
+                        resetTapStreak()
                     }
                 }
                 if (mode == Mode.MOVE) {
@@ -300,12 +319,24 @@ class ToolButtonView(
                 longPressHandler.removeCallbacks(longPressRunnable)
                 when (mode) {
                     Mode.NONE -> {
-                        // 没拖动、没触发长按 → 视为单击。
-                        // 调 performClick() 让 Android a11y 服务（TalkBack / switch control）
-                        // 也能触发 onClick——避免 ClickableViewAccessibility lint 警告。
-                        if (!longPressHandled) performClick()
+                        // 没拖动、没触发长按 → 判定连续轻击或单击。
+                        // 第 1/2 次按原有逻辑立即调 performClick()，第 3 次在窗口内
+                        // 不再调 performClick()（前两次刚好把模块踏板状态翻回原点），
+                        // 改为触发 onTripleClick 切换游戏 UI/HUD 显隐。
+                        if (!longPressHandled) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            tapStreak = if (now - lastTapUpTimeMs <= TRIPLE_TAP_INTERVAL_MS) tapStreak + 1 else 1
+                            lastTapUpTimeMs = now
+                            if (tapStreak >= 3) {
+                                resetTapStreak()
+                                onTripleClick?.invoke()
+                            } else {
+                                performClick()
+                            }
+                        }
                     }
                     Mode.MOVE -> {
+                        resetTapStreak()
                         // 拖动结束：上抛最终位置。OverlayManager 决定是否落盘——
                         // 当前需求下不落盘，所以这个回调其实是 no-op（OverlayManager
                         // 把它接到一个空 lambda）。保留回调是为以后"打开持久化"用。
@@ -318,7 +349,7 @@ class ToolButtonView(
                         )
                     }
                     Mode.LONG_PRESS_FIRED -> {
-                        // 长按已触发；UP 不再做事
+                        resetTapStreak()
                     }
                 }
                 mode = Mode.NONE
@@ -327,6 +358,7 @@ class ToolButtonView(
 
             MotionEvent.ACTION_CANCEL -> {
                 longPressHandler.removeCallbacks(longPressRunnable)
+                resetTapStreak()
                 mode = Mode.NONE
                 return true
             }
