@@ -2,5 +2,5 @@ minApiVersion=101
 targetApiVersion=102
 staticScope=true
 autoHotReload=true
-version=1.0.5 Beta 2
-versionCode=105220
+version=1.0.5
+versionCode=105300
