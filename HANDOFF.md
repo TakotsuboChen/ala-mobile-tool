@@ -1,56 +1,60 @@
-# HANDOFF.md — 会话交接快照
+# HANDOFF — 读全文再开始干活
 
-> 时间：2026-11-29T10:36:23+08:00 ｜ 分支：`main`（最近提交与推送基准作参考：`f5a2646`，含前序代码修复 `5c8dc35`）
-> 上一归档：`.handoffs/20261129103623-handoff.md`
-> 接手校验：新会话请先运行 `git status --porcelain` 与 `git log --oneline -5`，若与本快照不一致，**以实际 `git` 输出为准**。
+生成时间: 2026-11-29T11:58:12+08:00 · Git HEAD: `821a2c2`
+信任规则: [V] = 交接时已用命令验证；[?] = 仅记忆未复核，当线索对待；[X] = 已证伪，别用。
 
-## 1. Goal（本次会话核心产出）
+## 0. 复核（下一会话先做）
+- 锚点: `main` @ `821a2c2`（2026-11-29T11:58:12+08:00，上一归档 `.handoffs/20261129115812-handoff.md`）
+- 漂移检查: 先运行 `git status --porcelain`、`git log --oneline -5` 与 `git rev-parse HEAD~1`；`HEAD~1` 应等于 `821a2c2`（本交接提交的 parent），若不一致**以实际 `git` 输出为准**
+- 待重探的 [?]: 见 §5
+- 先读: `CLAUDE.md`（按需读相关行段）、`app/build.gradle.kts`、`docs/notes/DLC_GUARD_NOTES.md`、`docs/TECHNICAL_ANALYSIS.md`（§5）
 
-定位并修复 Ala Mobile `8.1.0` (`200151`) 新增 4 条 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`、`Miami`）在暂停菜单点击「重新开始」时必现的原版 `SIGTRAP` 闪退，同时修复模块诊断日志中的两处缺陷，并将全部逆向根因与工程方案固化进仓库 `docs/` 与双端共享记忆。
+## 1. 当前目标
+将模块版本号从 `1.0.5 Beta 1`（`105210`）升级为 `1.0.5 Beta 2`（`105220`），完成 Release 构建、APK 产物校验与 `MEIZU_20` 真机装机，并推送工作切片至远端。**已全部完成。**
 
-## 2. Current State（当前已验证状态）
+## 2. 已验证状态 — 工作实际停在哪
+- **版本变更与推送** [V]：工作切片 `821a2c2`（`chore: 升级模块版本号至 1.0.5 Beta 2 (105220)`）已提交并推送至 `origin/main`，同步更新 [app/build.gradle.kts](app/build.gradle.kts)（`versionCode = 105220`、`versionName = "1.0.5 Beta 2"`）与 [module.prop](app/src/main/resources/META-INF/xposed/module.prop)（`version=1.0.5 Beta 2`、`versionCode=105220`）；`README.md` 未动（符合记忆 `test-builds-not-public`）。
+- **APK 产物校验** [V]：`app/build/outputs/apk/release/app-release.apk` 时间戳 `2026-11-29 11:54:53`（`11,425,347` 字节）；`unzip -p ... META-INF/xposed/module.prop` 确认 `version=1.0.5 Beta 2` / `versionCode=105220`；`unzip -p ... 'classes*.dex' | grep -ac "1.0.5 Beta 2"` 命中 `3` 处。
+- **真机装机校验** [V]：`adb install --no-streaming -r`（`</dev/null`，`0.451s`）安装至 `MEIZU_20`（`192.168.50.142:5555`）返回 `Success`；`adb -s 192.168.50.142:5555 shell dumpsys package tools.alamobile.mod </dev/null` 确认设备侧已安装 `versionCode=105220`、`versionName=1.0.5 Beta 2`（`lastUpdateTime=2026-11-29 11:54:41`）。
+- **只读核对（前序 `[?]`）** [V]：`wc -l -c ~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md` 实测 `142 行 / 26109 字节`；`AvatarCompress.kt:67` `AVATAR_SIDE = 256`、`PaddockClient.kt:1605` `cacheKey: String = avatarUrl` 仍保持一致。
+- **工作区**: 除本次归档 `.handoffs/20261129115812-handoff.md` 与 `HANDOFF.md` 外无未提交改动（`main...origin/main`）。
 
-- **代码与构建 [V]**：
-  - 核心代码修复已提交并推送（`5c8dc35`）：`OffsetTable.kt`、`NativeBridge.kt`、`ala_core.c`、`dlc_guard_hook.h`、`dlc_guard_hook.c`、`crash_hook.c`、`hide_pedals_hook.c`。
-  - 修复后执行 `./gradlew :app:lint :app:assembleRelease` 退出码 `0`（`BUILD SUCCESSFUL in 2m 47s`，80 actionable tasks；72 warnings，4 hints，0 errors）。
-  - Release 产物校验 `app/build/outputs/apk/release/app-release.apk`（`11,425,347` 字节）：`libala-core.so` 导出 10 参 `initDlcGuard`（DEX 签名 `ZJJJJJJJ`）及对应 hook 字符串。
-  - `app/src/test` 无单元测试文件；本次构建与实机验证均发生在 `5c8dc35` 同批代码定型之后，后续仅修改纯 Markdown 文档（`f5a2646`）。
-- **实机验证 [V]**：
-  - 已通过 `adb install --no-streaming -r`（`</dev/null`，`0.490s`）装机至 `MEIZU 20`（`192.168.50.142:5555`），冷启动实测后用户反馈「修好了，查看日志」。
-  - `ala_tool_native.log`（`pid=29196`）实证：`GameDatabase.RegisterTrackDLC` (`0x72dc2d5864`) 与 `Application.CanStreamedLevelBeLoaded` (`0x72ddb00688`) 挂钩成功；捕获 `Singapore`/`NewMelbourne`/`BarcellonaNew`/`Miami`（`total=1..4`）；`Miami` 暂停重开时命中 `CanStreamedLevelBeLoaded('Miami')=true -> false (route via Addressables)` 并正常加载 `.bundle`；`ala_tool_crash_native.log` 无新增崩溃；`hide_pedals` 打印非空 `invoke=0x72dbe77544`。
-- **知识固化与记忆 [V]**：
-  - 文档沉淀切片已提交推送（`f5a2646`）：`docs/TECHNICAL_ANALYSIS.md`（追加 §5 及附录 G/H）、`docs/notes/DLC_GUARD_NOTES.md`（追加 DLC 重开常驻防护与顺带诊断修复）、`docs/README.md` §5 索引、`CLAUDE.md`。
-  - 全局规则更新 `~/.claude/CLAUDE.md`（WSL2 `</dev/null` + `timeout` adb 约定）；项目记忆新增 `dlc-restart-canstreamed-race.md`（注意：`dual-cli-sync` 提示当前项目 `MEMORY.md` 达 `142 行 / 26109 B`，接近 25KB 上限）。
-- **工作区与远端**：无未验证遗留代码改动，仅剩本次交接快照等待收尾提交推送。
+### 测试/build 输出（本次交接前实跑，含退出码）
+```text
+$ ./gradlew :app:assembleRelease
+Command exited with code 0.
+> Task :app:lintVitalReportRelease
+Lint found no errors or warnings
+BUILD SUCCESSFUL in 2m 18s (54 actionable tasks: 25 executed, 29 up-to-date)
 
-## 3. Key Decisions（关键设计与架构依据）
+$ ./gradlew :app:lint
+Command exited with code 0.
+Lint found 72 warnings, 4 hints (and 2 errors and 14 warnings filtered by baseline lint-baseline.xml)
+BUILD SUCCESSFUL in 1m 22s (29 actionable tasks: 17 executed, 12 up-to-date)
+```
 
-- **引擎根因 `[V]`**（详载 [TECHNICAL_ANALYSIS.md](docs/TECHNICAL_ANALYSIS.md) §5）：`odometerHandler.ResetRace()` 重载场景后，`loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()` 触发 `Addressables.Release` (`AssetBundle.UnloadAsync(true)`) 却只等一帧 `WaitForEndOfFrame()` 就调用唯一调用点 `Application.CanStreamedLevelBeLoaded` (`0x17F01FC`)；此时旧 bundle 未卸载完仍返 `true`，误分支进 `LoadBuiltInScene()`，与 `Loading.Preload` 卸载竞争导致 `CachedReader` 报 `[Position out of bounds!]` 并 `SIGTRAP`。
-- **模块拦截选型 `[V]`**（详载 [DLC_GUARD_NOTES.md](docs/notes/DLC_GUARD_NOTES.md)）：
-  - 在 `AlaMobileModule.kt` 早期 `doPackageReadyDeferred` 无条件安装并常驻开启 `GameDatabase.RegisterTrackDLC` (`0x1AB9864`) + `Application.CanStreamedLevelBeLoaded` (`0x32E4688`)，**独立于 `enableFixDlcStuck` 开关**，确保关掉开屏卡加载保护也不会暴露原版重开闪退。
-  - 动态提取 `TrackDLCManifest.tracks` 的 UTF-16 `sceneName`（`DLC_SCENE_MAX=32`）并以原生 `false` 补充兜底，无需硬编码赛道列表即可自动覆盖未来新增 DLC 赛道。
-- **诊断修复 `[V]`**：`crash_hook.c` 抽出 `parse_hex_uintptr()` 支持小写 `'a'..'f'`（修复 `/proc/self/maps` `located=0`）；`hide_pedals_hook.c` 将 `crash_hook_register("hidePedals.invoke", ...)` 移至 `resolve_il2cpp_runtime_api()` 获取非空地址后。
+## 3. 决策与理由
+- **仅同步 `build.gradle.kts` 与 `module.prop`，不动 `README.md` 与 `docs/`** [V]——遵循记忆 `test-builds-not-public`（Alpha/Beta 不面向公开仓库宣传），且本会话无新逆向结论，符合 `CLAUDE.md` `Cross-session handoff` 的 `docs/` 豁免条款。
+- **字节数不变下做多维产物校验** [V]——Beta 2 与 Beta 1 的 `app-release.apk` 同为 `11,425,347` 字节，通过产物时间戳、`module.prop` 及 `classes*.dex` 字符串复核确认变更确实入包（见 memory `apk-artifact-verification-chain`）。
 
-## 4. Failed Approaches（已证伪死路，严禁复犯）
+## 4. 失败的尝试 — 不要再试
+- 静态硬编码 4 条 DLC 赛道白名单 `[?]`（继承已证伪，详 `.handoffs/20261129115812-handoff.md` §4）——游戏扩充 DLC 赛道即失效；应始终动态采集 `RegisterTrackDLC`。不要再试。
+- 把重开闪退护栏绑进 `enableFixDlcStuck` 开关 `[?]`（继承已证伪）——卡加载超时开关关闭时会导致游戏原生重开崩溃回归。不要再试。
+- 手写状态机改 `LoadYourAsyncScene` 等待帧数 `[?]`（继承已证伪）——各机型 `UnloadAsync(true)` 耗时不可控，改走 Addressables 自带 `m_UnloadingBundles` 互锁路径才根本解决。不要再试。
+- WSL2 `/usr/local/bin/adb` 省略 `</dev/null` 或对 `install` 用相对路径 + streaming `[?]`（继承）——不重定 stdin 连 `adb devices -l` / `adb start-server` 也会静默卡死 `>15s`，`install` 用相对路径卡死 `>45s`；必须全命令附 `</dev/null` + `timeout`，`install` 另带 `--no-streaming` + `$(wslpath -w "<绝对路径>")`（本会话按该约定装机 `0.451s` 成功 `[V]`）。
+- 继承死路（`.handoffs/20261129022031-handoff.md` §4 & 前序 `[?]`）：仅改 `PaddockGuide` 第 5 节金标未同步改紧邻第 4 节「四项全达标」；只看 `tc_off && abs_off` 判零辅助 / `MobileDriverDetail` 限 `*latestVer` 查 `records`；`buildIndex`/`GetGPIndex` 假设用于 `8.1.0` 赛道；单凭 `LoadSequence` 挡 `8.1.0` DLC 卡加载；hook 8 字节 `set_CatalogRequestsTimeout`；WSL2 Linux `Il2CppDumper` 用 `DOTNET_ROLL_FORWARD=Major`（须走 Windows `dotnet`）。
 
-- **静态硬编码 4 条 DLC 赛道白名单 `[X]`**：游戏扩充 DLC 赛道即失效；应始终动态采集 `RegisterTrackDLC`。
-- **把重开闪退护栏绑进 `enableFixDlcStuck` 开关 `[X]`**：卡加载超时开关关闭时会导致游戏原生重开崩溃回归。
-- **手写状态机改 `LoadYourAsyncScene` 等待帧数 `[X]`**：各机型 `UnloadAsync(true)` 耗时不可控，改走 Addressables 自带 `m_UnloadingBundles` 互锁路径才根本解决。
-- **WSL2 `/usr/local/bin/adb` 省略 `</dev/null` 或对 `install` 用相对路径 + streaming `[V]`**：不重定 stdin 连 `adb devices -l` / `adb start-server` 也会静默卡死 `>15s`，`install` 用相对路径卡死 `>45s`；必须全命令附 `</dev/null` + `timeout`，`install` 另带 `--no-streaming` + `$(wslpath -w "<绝对路径>")`。
-- **继承死路（`.handoffs/20261129022031-handoff.md` §4 & 前序 `[?]`）**：
-  - 仅改 `PaddockGuide` 第 5 节金标未同步改紧邻第 4 节「四项全达标」；只看 `tc_off && abs_off` 判零辅助 / `MobileDriverDetail` 限 `*latestVer` 查 `records`；`buildIndex`/`GetGPIndex` 假设用于 `8.1.0` 赛道；单凭 `LoadSequence` 挡 `8.1.0` DLC 卡加载；hook 8 字节 `set_CatalogRequestsTimeout`；WSL2 Linux `Il2CppDumper` 用 `DOTNET_ROLL_FORWARD=Major`（须走 Windows `dotnet`）。
+## 5. 已知坑
+- `8.1.0` 其余 3 条 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`）的暂停重开实机验证尚未覆盖 `[?]`——依赖用户或授权真机依次进赛道并重启验证。
+- `1.0.5 Beta 2`（含前序 `PaddockGuide` v5 与赛道榜默认最新等改动）已装机至 `MEIZU_20`，待实机 UI 走查确认 `[?]`——依赖用户在手机端实际走查与反馈。
+- `8.1.0` 4 条 DLC 赛道逐条实跑 `LAPscene` 识别与弱网 `QueueRequest timeout=10s` 待实测 `[?]`——依赖弱网或断网实机运行日志验证。
+- 项目记忆索引 `~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md` 为 `142 行 / 26109 字节` [V]——已超 25 KB 提醒阈值，后续加载可能截断超限部分，需抽空合并精简陈旧条目。
+- 继承待收尾项（详 `.handoffs/20261117152346-handoff.md` §5–§6 & `../ala-mobile-paddock/HANDOFF.md`）[?]：`cacheKey=avatarUrl`、`AVATAR_SIDE=256` 双处硬编码（本会话已只读确认模块侧仍一致 `[V]`）等。
 
-## 5. Open Questions / Unverified Items（待验证与遗留风险）
+## 6. 下一步（有序）
+1. 等待用户对刚装机的 `1.0.5 Beta 2` 进行实机走查与反馈；若获得真机验证指示，依次覆盖 `Singapore`、`NewMelbourne`、`BarcellonaNew` 的暂停重开、`LAPscene` 识别及弱网目录超时兜底。
+2. 如用户确认整理项目记忆索引，先核对各主题文件后合并归档陈旧条目，使 `MEMORY.md` 回到 25 KB 以内。
 
-- **8.1.0 其余 3 条 DLC 赛道实跑验证 `[?]`**：`Singapore`、`NewMelbourne`、`BarcellonaNew` 与 `Miami` 共用同一 `tracksdlc0_scenes_all` bundle 与代码路径且均已被 `RegisterTrackDLC` 捕获（`total=4`），目前实机日志仅单点验证过 `Miami` 暂停重开。
-- **继承待验证项 `[?]`**：
-  - `1.0.5 Beta 1`（含 `PaddockGuide` v5）实机 UI 走查待用户最后确认；
-  - `8.1.0` 4 条 DLC 赛道逐条实跑 `LAPscene` 与弱网 `QueueRequest timeout=10s`；
-  - `.handoffs/20261117152346-handoff.md` §6 backlog（`cacheKey=avatarUrl`、`AVATAR_SIDE=256` 等）；
-  - 项目记忆索引 `~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md`（`142 行 / 26109 B`）已超 25KB 警告线，需抽空合并精简归档条目。
-
-## 6. Next Steps（可执行下一步）
-
-1. 按用户指令执行：在实机上依次进入 `Singapore`、`NewMelbourne`、`BarcellonaNew` 验证暂停重开、`LAPscene` 识别与弱网目录超时兜底（如用户确认要测），或推进 `1.0.5 Beta 1` 实机界面走查确认。
-2. 如准备合并精简记忆索引，先核对各项目 `.md` 主题后合并陈旧条目使 `MEMORY.md` 回到 25KB 以内。
-3. 如用户确认准备发布版本前，另行经用户确认版本号与 Changelog 后走 `/release`（本交接文档不预设任何未授权 git/发版写操作）。
+## 7. 留给用户的开放问题
+- `MEIZU_20` 上刚安装的 `1.0.5 Beta 2` 实机走查与其余 3 条 DLC 赛道重开表现是否符合预期？
+- 项目记忆索引 `MEMORY.md`（当前 `26,109 字节`）是否需要安排一次精简归并？
