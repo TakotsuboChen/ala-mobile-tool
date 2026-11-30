@@ -1,62 +1,57 @@
 # HANDOFF — 读全文再开始干活
 
-生成时间: 2026-11-29T18:07:18+08:00 · Git HEAD: `6c5b6a0`
+生成时间: 2026-11-30T20:57:20+08:00 · Git HEAD: `b973f26`
 信任规则: [V] = 交接时已用命令验证；[?] = 仅记忆未复核，当线索对待；[X] = 已证伪，别用。
 
 ## 0. 复核（下一会话先做）
-- 锚点: `main` @ `6c5b6a0`（2026-11-29T18:07:18+08:00；功能切片 `24f13f0`、文档固化 `6c5b6a0`、上一归档 `.handoffs/20261129180718-handoff.md`）
-- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `6c5b6a0`——以 `git status --porcelain` 与 `git log --oneline -5` 实际输出为准
+- 锚点: `main` @ `b973f26`（2026-11-30；功能切片 `f662989`、文档固化 `b973f26`、上一归档 `.handoffs/20261130205506-handoff.md`）
+- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `b973f26`——以 `git status --porcelain` 与 `git log --oneline -5` 实际输出为准
 - 待重探的 [?]: 见 §5
-- 先读: [CLAUDE.md](CLAUDE.md)（按需读相关行段）、[docs/notes/HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md)、[README.md](README.md)
+- 先读: [CLAUDE.md](CLAUDE.md)（按需读行段）、[docs/notes/HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md)、[README.md](README.md)
 
 ## 1. 当前目标
-为工具图标实现「快速三击隐藏/显示游戏内自带 UI 与 HUD」（8.1.0 全 20 条官方赛道单局有效），完成构建验证与 `MEIZU_20` 真机验收，并固化工程笔记、项目记忆与 [README.md](README.md) 现状。**已全部完成并验收通过。**
+完成 HUD 隐藏态交互扩展：同步隐藏工具图标与近车位置指示箭头、空白 3 击恢复（保留调校） / 5 击切换位移 10× 速度（350ms 消歧、仅 Toast）、无范围上限的双指 3D 变焦与五区自由视角/机位调校、3 秒长按复位及退赛重开同步，完成 `MEIZU_20` 真机验收与全文档/记忆固化。**已全部完成并验收通过。**
 
 ## 2. 已验证状态 — 工作实际停在哪
-- **三击隐藏游戏 UI/HUD 功能实现与推送** [V]：`24f13f0`（`feat(overlay): 新增快速三击工具图标隐藏/显示游戏内 UI 与 HUD`）已推送 `origin/main`（9 files changed）。覆盖 `OffsetTable.kt`（6 个 8.1.0 偏移/字段）、`native/src/hud_hide_hook.h`（46 行）/ `hud_hide_hook.c`（618 行）、`NativeBridge.kt` / `ala_core.c`（`initHudHide`/`toggleGameHud`）、`AlaMobileModule.kt`（15s 延迟块初始化）、`ToolButtonView.kt`（`<= 400ms` 三击且前 2 击保 0ms 响应）与 `OverlayManager.kt`（`CONTEXT_CLICK` 触感 + `hudToast`）。
-- **构建、Lint 与真机验收** [V]：代码改动后实跑 `./gradlew :app:lint && ./gradlew :app:assembleRelease` 退出码 `0`（`app/build/outputs/apk/release/app-release.apk` 为 `11,441,707` B，`nm -D` 与 `classes.dex` 已核验新符号/文案），无线 `adb` 安装至 `MEIZU_20` 并由用户真机试跑验收通过；文档收口后在洁净 shell 复跑 `./gradlew :app:lint` 退出码 `0`。
-- **工程笔记、文档索引、README 与项目记忆固化** [V]：新建 [docs/notes/HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md)，同步 [docs/README.md](docs/README.md) §5 索引、[README.md](README.md) 现状表与 [CLAUDE.md](CLAUDE.md) `Files to Know`，随 `6c5b6a0` 推送 `origin/main`；写入项目记忆 `unity-canvasgroup-for-runtime-hud-hide.md`（当前项目索引 [MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md) 为 `143 行 / 26,367 B`）。
-- **工作区**：除待随下一切片单独提交的 `.handoffs/20261129180718-handoff.md` 与本 `HANDOFF.md` 外完全干净。
+- **功能代码切片实现与推送** [V]：`f662989`（`feat(overlay): 新增隐藏态空白恢复、6自由度相机调校与近车指示隐藏`）已推送 `origin/main`（9 files）。核心覆盖 `OffsetTable.kt`（18 项 `hud_hide` 偏移/字段含 `0x3C8L`）、`hud_hide_hook.h/.c`（Logic Scope + `localPosition`/`localRotation` 还原 + `ArrowsParent(Clone)`/`ArrowBackground(Clone)` 与 `+0x3C8` 增量追踪 + `g_session_epoch`）、`ala_core.c` / `NativeBridge.kt`、`ToolButtonView.kt`、`BlankTripleTapDetector.kt`（3/5 击 `350ms` 消歧）、`HudHiddenTouchDispatcher.kt`（双指无上限缩放、五区滑动、3s 长按、10× 移动倍速、离屏 `POINTER_UP` 护踏板）与 `OverlayManager.kt`。
+- **Release 构建、APK 产物实证与真机验收** [V]：代码终稿后实跑 `./gradlew :app:lint && ./gradlew :app:assembleRelease` 退出码 `0`（[app-release.apk](app/build/outputs/apk/release/app-release.apk) 为 `11,441,707` B，`nm -D`/`strings`/`llvm-objdump` 与 `dexdump`/`grep -a` 均实证符号、常量及中文 Toast 已入包），无线 `adb` 安装至 `MEIZU_20`（`192.168.50.142:5555`）并由用户真机试跑全部功能确认「没问题」。
+- **文档与项目记忆固化及推送** [V]：同步更新 [HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md)、[docs/README.md](docs/README.md)、[README.md](README.md) 与 [CLAUDE.md](CLAUDE.md)，随 `b973f26` 推送 `origin/main`；原子更新项目记忆 `unity-canvasgroup-for-runtime-hud-hide.md` 与 `ask-before-any-approach.md`（[MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md) 当前 `143 行 / 26,357 B`）。
+- **工作区**：除待随本次 handoff 提交的归档 `.handoffs/20261130205506-handoff.md` 与本 `HANDOFF.md` 外干净。
 
-### 测试/build 输出（本会话文档收口后实跑，含退出码）
+### 测试/build 输出（当前 `b973f26` 全新 shell 实跑，含退出码）
 ```text
 $ ./gradlew :app:lint
 Command exited with code 0.
 > Task :app:lintReportDebug
 Lint found 72 warnings, 4 hints (and 2 errors and 14 warnings filtered by baseline lint-baseline.xml)
-BUILD SUCCESSFUL in 1m 32s
+BUILD SUCCESSFUL in 2m 6s
 ```
 
 ## 3. 决策与理由
-- **采用 `UnityEngine.CanvasGroup`（`alpha=0, interactable=false, blocksRaycasts=false`）隐藏 HUD** [V]——避免游戏在倒计时/维修站/回放切换时 `SetActive(true)` 刷回控件，不中断仪表与小地图每帧更新，并与管理原生踏板的 `hide_pedals_hook.c` 正交（详见 [HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md) §1–§3）。
-- **`ToolButtonView` 保留 0ms 单击并在第 3 击跳过 `performClick()`** [V]——零单击延迟且三击结束后模块悬浮窗自动回到原始显隐态；手势为内置固定交互（无设置开关），按单局 `odometerHandler` 生命周期重置，不侵入红绿灯/逆行/进站/离合/转向/暂停/结算界面。
+- **Logic Scope + `localPosition`/`localRotation` 还原（无窄范围限制，FOV 护栏 `[0.5°, 178°]`）** [V]——避免全局改 `get_fieldOfView` 破坏天空/裁剪及 `SurfaceView` 缩放模糊/错位，以局部比对+`fabsf(quat_dot)` 免疫随车父移（详见 `HUD_HIDE_NOTES.md` §2–§3）。
+- **近车指示 `ArrowsParent(Clone)` / `ArrowBackground(Clone)` 动态追补与 `+0x3C8` 直读** [V]——静态场景无此节点，须白名单+字段直读+隐藏期子节点数/指针增量监控覆盖赛中/联机创建。
+- **空白 3 击（350ms 消歧）与 5 击切 10× 移动（仅 Toast）、长按 3 秒保留倍速、`g_session_epoch` 区分跨局** [V]——经用户 `ask_question` 三项定案：第 4 下落指即撤 3 击防抢断（停在 4 下不触发），仅再 5 击或退赛/重开归 `1×`；并存踏板时以离屏 `-10000f` 合成 `ACTION_POINTER_UP` 防止断油。
 
 ## 4. 失败的尝试 — 不要再试
-- 对游戏 HUD 调用 `GameObject.SetActive(false)` → 被倒计时唤醒 `PauseButton`/切 `SafePanel` 刷回、中断仪表与小地图更新并与 `hide_pedals_hook` 冲突 [X]（详 [HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md) §4）。不要再试。
-- 仅隐藏 `TrackMap` 节点本身 → 父节点 `SafePanel/Image` 残留空框与 `Mask` 背景 [X]——须检测 `"Image"` 子树含 `TrackMap` 后隐藏父节点。不要再试。
-- 用 `il2cpp_class_get_method_from_name(klass, "GetComponent", 1)` 解析组件查询 → 与 `GetComponent(String)` 同为 1 参引发重载歧义 [X]——必须直 bind `GetComponent(System.Type)` RVA（8.1.0: `0x332DFFC`）并校验证明返回值类型（见项目记忆 `unity-canvasgroup-for-runtime-hud-hide`）。不要再试。
-- （继承自前序交接，未在本会话复测均标 `[?]`）：
-  - 用 `schedule(DurationSeconds=360)` 墙钟定时器盲等 GitHub Actions CI [?]——应改用 `gh run watch <run_id> --exit-status`。不要再试。
-  - 对纯文字超长图用 `LANCZOS` 缩分辨率或通用量化 [?]——应按高频 Top-256 精确原色直建调色板。不要再试。
-  - 静态硬编码 4 条 DLC 赛道白名单 [?]（见 `docs/notes/DLC_GUARD_NOTES.md` §4）。不要再试。
-  - 把重开闪退护栏绑进 `enableFixDlcStuck` 开关 [?]。不要再试。
-  - 手写状态机改 `LoadYourAsyncScene` 等待帧数 [?]——应走 Addressables `m_UnloadingBundles` 互锁。不要再试。
-  - WSL2 `/usr/local/bin/adb` 省略 `</dev/null` 或对 `install` 用相对路径 + streaming [?]——须加 `</dev/null`、`--no-streaming` 与 `wslpath -w`。不要再试。
-  - 仅改 `PaddockGuide` 第 5 节金标未同步改第 4 节；只看 `tc_off && abs_off` 判零辅助 / `MobileDriverDetail` 限 `*latestVer` 查 `records`；`buildIndex`/`GetGPIndex` 用于 `8.1.0` 赛道；单凭 `LoadSequence` 挡 `8.1.0` DLC 卡加载；hook 8 字节 `set_CatalogRequestsTimeout`；WSL2 Linux `Il2CppDumper` 用 `DOTNET_ROLL_FORWARD=Major`（须走 Windows `dotnet`）[?]。
+- 对相机变焦/视角/位移硬设窄限幅（`0.6x~4.0x`、`±85°`、`±180°`、`±10m`） → 用户实测否决「不要限制范围啊」 [X]——仅对 FOV 保留 `[0.5°, 178°]` 透视奇点防除零与 `0.001x ~ 1000x` 浮点极值底线，具体经验已更新至 memory `ask-before-any-approach`。不要再试。
+- 仅查静态场景树白名单隐藏近车位置指示 → `carModifier`/`CarSync` 运行时才向 `SafePanel` 挂载箭头导致漏隐 [X]——须同时读 `odometerHandler.arrowsParent`（`+0x3C8`）并监控隐藏期增量创建。不要再试。
+- 在并存踏板按压时向 `wrapped` 派发整帧 `ACTION_CANCEL` → 切断同时按住的油门/刹车踏板 [X]——须逐指离屏 `ACTION_POINTER_UP` 撤出空白手指；且 `UnityPy` 查多 scene `.bundle` 必须按 `(assets_file, path_id)` 双键找 `RectTransform`（否则 `go.m_Transform` 为 `None` 且跨场景撞 ID）[X]。不要再试。
+- 全局拦截 `Camera.get_fieldOfView` 返回逻辑值、对 `SurfaceView` 做 2D 缩放、`SetActive(false)` 隐 HUD、只隐 `TrackMap`、按名取 1 参 `GetComponent` [X]——均已在 `HUD_HIDE_NOTES.md` §4 证伪存档。不要再试。
+- （继承自前序 handoff，未在本会话复测均标 `[?]`）：
+  - 用 `schedule(DurationSeconds=360)` 墙钟定时器盲等 CI [?]（改 `gh run watch`）；纯文字超长图用 `LANCZOS` 量化 [?]；静态硬编码 4 条 DLC 白名单 / 删重开护栏开关解耦 / 手写帧数等待 `LoadYourAsyncScene` [?]；WSL2 `/usr/local/bin/adb` 省略 `</dev/null` 或 `install` 省略 `--no-streaming` + `wslpath -w` [?]（本会话全用规范命令顺利完成 [V]）；`PaddockGuide` 只改单节 / `tc_off && abs_off` 判金标 / `MobileDriverDetail` 限版本号 / `buildIndex`/`GetGPIndex` 判 8.1.0 / `LoadSequence` 单点挡 8.1.0 DLC / hook `set_CatalogRequestsTimeout` / Linux `DOTNET_ROLL_FORWARD` 跑 `Il2CppDumper` [?]。
 
 ## 5. 已知坑
-- 项目记忆索引 `~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md` 为 `143 行 / 26,367 字节` [V]（本会话 `wc -l -c` 复测）——已超 25 KB 提醒阈值，后续加载可能截断超限部分。
-- `New Layout2` / `New Layout3` 操作按钮及 2026 主动空力车 `OdometerClusterActiveAero` 在多条赛道的三击逐项遮蔽效果尚未真机逐个复核 [?]——依赖默认布局实机验收与 8.1.0 全 20 赛道场景树分析。
-- [README.md](README.md) 中的 `docs/images/settings-ui.gif` 仍为旧单页 UI 录屏 [?]——按用户决定暂留，待日后补录替换。
-- `8.1.0` 其余 3 条 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`）暂停重开、弱网 `QueueRequest timeout=10s`、`LAPscene` 识别及 `1.0.5` 全页 UI 走查尚未逐条实机覆盖 [?]——依赖后续授权实测。
-- 继承待收尾项（详 `.handoffs/20261117152346-handoff.md` & `../ala-mobile-paddock/HANDOFF.md`）[?]：`DriverScreen` 是否同构需要类似 `NavEntry` 级 ViewModel（无需求前不主动动）；`cacheKey=avatarUrl`、`AVATAR_SIDE=256` 双处对齐等。
+- 项目记忆索引 `~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md` 为 `143 行 / 26,357 B` [V]——已超 25 KB 提醒阈值，后续加载有截断风险。
+- `New Layout2` / `New Layout3`、2026 空力车 `OdometerClusterActiveAero` 及多人联网 `CarSync` 动态直挂箭头的三击与隐藏效果待后续真机逐项覆盖 [?]。
+- [README.md](README.md) 中 `docs/images/settings-ui.gif` 仍为旧单页 UI 录屏 [?]。
+- `8.1.0` 其余 3 条 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`）暂停重开、弱网目录 10s 超时、`LAPscene` 识别及 `1.0.5` 全页 UI 走查待覆盖 [?]；其余历史项见 `.handoffs/20261117152346-handoff.md` 与 `../ala-mobile-paddock/HANDOFF.md` [?]。
 
 ## 6. 下一步（有序）
-1. 如需精简项目记忆索引 [MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md)，先核对各主题文件后合并归档陈旧条目，使其回到 25 KB 以内。
-2. 如有需要，在用户明确授权下安排真机覆盖：`New Layout2`/`New Layout3` 与 2026 主动空力车三击隐藏、`Singapore`/`NewMelbourne`/`BarcellonaNew` 重开、`LAPscene` 识别、弱网目录 10s 超时与全页 UI 走查。
-3. 后续补录新版四页 UI 动图后替换 `docs/images/settings-ui.gif`。
+1. 如用户需要精简项目记忆索引 [MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md)，可核对并合并归档早先陈旧条目，使文件降至 25 KB 以内。
+2. 如有需要，在用户授权下补充真机覆盖：`New Layout2..3` 与 2026 空力车隐藏 HUD、多人联机 `CarSync` 近车指示隐藏、`8.1.0` 其余 3 条 DLC 赛道重开与弱网超时测试。
+3. 后续补录新版四页 UI 动图并替换 `docs/images/settings-ui.gif`。
 
 ## 7. 留给用户的开放问题
-- 项目记忆索引 `MEMORY.md`（当前 `143 行 / 26,367 B`，超 25 KB 上限）是否需要安排一次合并精简？
-- `New Layout2`/`New Layout3` 与 2026 空力车三击隐藏，及 `8.1.0` 其余 3 条 DLC 赛道重开/弱网超时是否需要后续安排真机逐项复核？
-- 是否已有计划录制新版界面图替换 `docs/images/settings-ui.gif`？
+- 项目记忆索引 `MEMORY.md`（当前 `143 行 / 26,357 B`，超 25 KB 上限）是否需要安排一次合并精简？
+- `New Layout2..3`、2026 空力车、多人 `CarSync` 近车指示及 `8.1.0` 其余 DLC 赛道是否需要后续安排专项真机测试？
+- 是否已有计划录制新版界面动图替换 `docs/images/settings-ui.gif`？
