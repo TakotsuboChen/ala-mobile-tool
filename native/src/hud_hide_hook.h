@@ -20,26 +20,74 @@ typedef struct {
     uintptr_t odo_update_offset;
     uintptr_t odo_on_destroy_offset;
     uintptr_t odo_safe_panel_race_field;
+    uintptr_t odo_camera_main_field;
+    uintptr_t odo_arrows_parent_field;
     uintptr_t go_get_transform_offset;
     uintptr_t go_get_component_type_offset;
     uintptr_t go_add_component_type_offset;
     uintptr_t tr_get_child_offset;
     uintptr_t tr_get_child_count_offset;
     uintptr_t obj_get_name_offset;
+    uintptr_t car_cam_late_update_call_offset;
+    uintptr_t car_cam_set_box_cam_offset;
+    uintptr_t car_cam_change_view_offset;
+    uintptr_t car_cam_my_camera_field;
+    uintptr_t replay_tv_handling_offset;
+    uintptr_t cm_brain_push_state_offset;
 } hud_hide_hook_config_t;
 
 bool hud_hide_install_hooks(const hud_hide_hook_config_t *config);
 void hud_hide_uninstall_hooks(void);
 
 /**
- * 切换游戏内 UI/HUD 显隐状态（由 Java UI 线程在三连击工具图标时调用）。
+ * 切换当前赛道内游戏 UI/HUD 显隐状态（由 Java UI 线程在三连击工具图标时调用）。
  * 实际 Unity API 调用延迟至下一帧 Unity 主线程 odometerHandler.Update 执行。
+ * 恢复 HUD 时保留当前 FOV 缩放、视角偏移与相机位置。
  *
  * @return  1 = 已切换为隐藏；
  *          0 = 已切换为显示；
  *         -1 = 当前不在赛道场景内或 hook 未就绪（无操作）。
  */
 int hud_hide_toggle(void);
+
+/**
+ * 查询当前赛道内游戏 UI/HUD 是否处于隐藏状态。
+ * 供 Java 侧同步退赛/重开导致的自动恢复状态，不触发任何副作用。
+ */
+bool hud_hide_is_hidden(void);
+
+/**
+ * 显式恢复显示游戏 UI/HUD（仅在确实处于隐藏状态时触发切回，防止重开竞态时误反转）。
+ * 恢复 HUD 时保留当前 FOV 缩放、视角偏移与相机位置。
+ *
+ * @return  0 = 已从隐藏切换为显示（pending Unity frame）；
+ *          1 = 当前已处于显示状态（无需切换）；
+ *         -1 = 当前不在赛道场景内或 hook 未就绪。
+ */
+int hud_hide_restore(void);
+
+/**
+ * 在 HUD 隐藏状态下更新相机 3D 变焦、视角旋转与局部坐标偏移。
+ * 仅允许在 g_current_odo != NULL && g_hud_hidden 时更新参数，恢复 HUD 后参数持续生效。
+ */
+void hud_hide_set_camera_params(float zoom_scale, float pitch_deg, float yaw_deg,
+                                float offset_x, float offset_y, float offset_z);
+
+/**
+ * 复位全部相机调节参数（FOV 1.0x、视角 0°、偏移 0m）。
+ */
+void hud_hide_reset_camera(void);
+
+/**
+ * 查询当前赛道内是否存在非默认的相机调校参数。
+ */
+bool hud_hide_has_custom_camera(void);
+
+/**
+ * 查询赛道实例周期计数器（Awake / OnDestroy / 实例切换时递增）。
+ * 供 Java 侧准确识别退赛或重开新局，同步重置单局相机参数与位移倍速。
+ */
+int hud_hide_get_session_epoch(void);
 
 #ifdef __cplusplus
 }

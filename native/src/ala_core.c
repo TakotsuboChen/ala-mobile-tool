@@ -702,15 +702,19 @@ Java_tools_alamobile_mod_NativeBridge_setHidePedalsEnabled(JNIEnv *env, jclass c
     hide_pedals_set_enabled((bool) enabled);
 }
 
-// 初始化"快速三击工具图标隐藏/显示游戏内自带 UI 与 HUD" hooks。
+// 初始化"快速三击工具图标隐藏/显示游戏内自带 UI 与 HUD"及隐藏态主相机 3D 变焦 hooks。
 JNIEXPORT jboolean JNICALL
 Java_tools_alamobile_mod_NativeBridge_initHudHide(JNIEnv *env, jclass clazz,
                                                   jlong odo_awake, jlong odo_update, jlong odo_on_destroy,
-                                                  jlong odo_safe_panel_race_field,
+                                                  jlong odo_safe_panel_race_field, jlong odo_camera_main_field,
+                                                  jlong odo_arrows_parent_field,
                                                   jlong go_get_transform, jlong go_get_component_type,
                                                   jlong go_add_component_type,
                                                   jlong tr_get_child, jlong tr_get_child_count,
-                                                  jlong obj_get_name) {
+                                                  jlong obj_get_name,
+                                                  jlong car_cam_late_update_call, jlong car_cam_set_box_cam,
+                                                  jlong car_cam_change_view, jlong car_cam_my_camera_field,
+                                                  jlong replay_tv_handling, jlong cm_brain_push_state) {
     (void) env;
     (void) clazz;
     hud_hide_hook_config_t cfg = {
@@ -718,12 +722,20 @@ Java_tools_alamobile_mod_NativeBridge_initHudHide(JNIEnv *env, jclass clazz,
         .odo_update_offset = (uintptr_t) odo_update,
         .odo_on_destroy_offset = (uintptr_t) odo_on_destroy,
         .odo_safe_panel_race_field = (uintptr_t) odo_safe_panel_race_field,
+        .odo_camera_main_field = (uintptr_t) odo_camera_main_field,
+        .odo_arrows_parent_field = (uintptr_t) odo_arrows_parent_field,
         .go_get_transform_offset = (uintptr_t) go_get_transform,
         .go_get_component_type_offset = (uintptr_t) go_get_component_type,
         .go_add_component_type_offset = (uintptr_t) go_add_component_type,
         .tr_get_child_offset = (uintptr_t) tr_get_child,
         .tr_get_child_count_offset = (uintptr_t) tr_get_child_count,
         .obj_get_name_offset = (uintptr_t) obj_get_name,
+        .car_cam_late_update_call_offset = (uintptr_t) car_cam_late_update_call,
+        .car_cam_set_box_cam_offset = (uintptr_t) car_cam_set_box_cam,
+        .car_cam_change_view_offset = (uintptr_t) car_cam_change_view,
+        .car_cam_my_camera_field = (uintptr_t) car_cam_my_camera_field,
+        .replay_tv_handling_offset = (uintptr_t) replay_tv_handling,
+        .cm_brain_push_state_offset = (uintptr_t) cm_brain_push_state,
     };
     return hud_hide_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }
@@ -734,6 +746,58 @@ Java_tools_alamobile_mod_NativeBridge_toggleGameHud(JNIEnv *env, jclass clazz) {
     (void) env;
     (void) clazz;
     return (jint) hud_hide_toggle();
+}
+
+// 查询当前赛道内游戏 UI/HUD 是否处于隐藏状态。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_isGameHudHidden(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return hud_hide_is_hidden() ? JNI_TRUE : JNI_FALSE;
+}
+
+// 显式恢复显示游戏 UI/HUD：0=已切换恢复，1=原本已显示，-1=不在赛道或未就绪。
+JNIEXPORT jint JNICALL
+Java_tools_alamobile_mod_NativeBridge_restoreGameHud(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return (jint) hud_hide_restore();
+}
+
+// 设置 HUD 隐藏态下的相机 6 自由度参数（FOV 缩放、俯仰/偏航角、三轴偏移）。
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setGameHudCameraParams(JNIEnv *env, jclass clazz,
+                                                             jfloat zoom_scale, jfloat pitch_deg,
+                                                             jfloat yaw_deg, jfloat offset_x,
+                                                             jfloat offset_y, jfloat offset_z) {
+    (void) env;
+    (void) clazz;
+    hud_hide_set_camera_params((float) zoom_scale, (float) pitch_deg, (float) yaw_deg,
+                               (float) offset_x, (float) offset_y, (float) offset_z);
+}
+
+// 复位相机参数回出厂默认（长按空白处 3 秒触发）。
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_resetGameHudCamera(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    hud_hide_reset_camera();
+}
+
+// 查询当前赛道内是否存在非默认的相机调校参数。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_hasCustomGameHudCamera(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return hud_hide_has_custom_camera() ? JNI_TRUE : JNI_FALSE;
+}
+
+// 查询赛道实例周期计数器（Awake / OnDestroy / 实例切换时递增）。
+JNIEXPORT jint JNICALL
+Java_tools_alamobile_mod_NativeBridge_getGameHudSessionEpoch(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return (jint) hud_hide_get_session_epoch();
 }
 
 // 查询 TC/ABS 介入指示灯信号（TcAbsIndicatorView 主线程 Handler 轮询，~60Hz）。

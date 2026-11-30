@@ -9,8 +9,11 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.FrameLayout
 import android.widget.Toast
 import kotlin.math.max
@@ -28,6 +31,9 @@ class OverlayManager(context: Context) {
     companion object {
         // 进出编辑模式的过渡时长（ms）。编辑框淡入/整屏变暗同步使用。
         private const val FADE_DURATION_MS = 300L
+
+        // HUD 隐藏期间同步 native 状态的轮询间隔（ms），用于捕获退赛/重开导致的自动恢复
+        private const val HUD_SYNC_INTERVAL_MS = 250L
 
         // 我们自己添加的 view 的 tag 集合。用于把变暗层插到"游戏内容之后、
         // 我们自己的控件之前"——见 placeDimAboveGameContent。
@@ -102,6 +108,50 @@ class OverlayManager(context: Context) {
 
     private var overlaysVisible = false
     private var editMode = false
+    private var hudHidden = false
+    private var lastNativeSessionEpoch = NativeBridge.getGameHudSessionEpochSafe()
+    private val tmpViewLocation = IntArray(2)
+    private var touchCallback: WindowTouchObserverCallback? = null
+    private var hudHiddenTouchDispatcher: HudHiddenTouchDispatcher? = null
+    private val hudSyncHandler = Handler(Looper.getMainLooper())
+    private val hudSyncRunnable = object : Runnable {
+        override fun run() {
+            if (!hudHidden) return
+            if (!NativeBridge.isGameHudHiddenSafe()) {
+                Logger.i("AlaMobileTool", "HUD state reset externally (exit/restart), restoring tool button & camera")
+                lastNativeSessionEpoch = NativeBridge.getGameHudSessionEpochSafe()
+                setHudHiddenState(hidden = false, resetCameraParams = true, resetSpeedMultiplier = true)
+                return
+            }
+            hudSyncHandler.postDelayed(this, HUD_SYNC_INTERVAL_MS)
+        }
+    }
+    private val windowTouchHandler = TouchDispatchHandler { event, wrapped ->
+        val dispatcher = hudHiddenTouchDispatcher
+        if (dispatcher != null && ((hudHidden && !editMode) || dispatcher.isInterceptingGesture())) {
+            dispatcher.dispatchTouchEvent(event, wrapped)
+        } else {
+            wrapped.dispatchTouchEvent(event)
+        }
+    }
+
+    private fun interface TouchDispatchHandler {
+        fun dispatch(event: MotionEvent, wrapped: Window.Callback): Boolean
+    }
+
+    /**
+     * 旁路包装 Activity Window.Callback：HUD 隐藏态下经 [HudHiddenTouchDispatcher] 协同
+     * 空白三击与双指 3D 变焦；未触发缩放时原样透传，仅在捏合缩放中拦截缩放手指不传给游戏。
+     */
+    private class WindowTouchObserverCallback(
+        private val wrapped: Window.Callback,
+        var handler: TouchDispatchHandler?
+    ) : Window.Callback by wrapped {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            val h = handler ?: return wrapped.dispatchTouchEvent(event)
+            return h.dispatch(event, wrapped)
+        }
+    }
 
     init {
         refreshRoot()
@@ -143,6 +193,9 @@ class OverlayManager(context: Context) {
         applyOverlayVisibility()
         // 重建后 editView 是新实例，若在编辑模式要重新设 VISIBLE + 重播淡入。
         if (editMode) updateEditModeVisibility()
+        val dm = appContext.resources.displayMetrics
+        hudHiddenTouchDispatcher?.updateScreenSize(dm.widthPixels, dm.heightPixels)
+        if (hudHidden) ensureWindowTouchObserver()
     }
 
     fun showOverlays() {
@@ -166,6 +219,9 @@ class OverlayManager(context: Context) {
         // rebuildFromConfigChange 不再应用，因为那是用户主动操作过程中，
         // 拖动后的位置已在 view layoutParams 上，不应被回放值覆盖。
         toggleButton?.applySavedPosition()
+        syncSessionEpochAndCameraState()
+        val hidden = NativeBridge.isGameHudHiddenSafe()
+        setHudHiddenState(hidden, resetCameraParams = false, resetSpeedMultiplier = false)
     }
 
     /**
@@ -261,7 +317,7 @@ class OverlayManager(context: Context) {
     /**
      * 快速点击工具图标 3 次：隐藏/显示游戏内自带 UI 与 HUD（仅当前赛道场景有效）。
      * 实际 Unity CanvasGroup 操作由 native 侧下一帧 odometerHandler.Update 执行，
-     * 此处根据返回值提供轻震动与 Toast 反馈；不在赛道内时静默忽略。
+     * 隐藏态同步隐藏悬浮工具图标并开启空白处三击监听（模块踏板/换挡/指示灯保持原状态）。
      */
     private fun toggleGameHud(button: ToolButtonView) {
         if (editMode) return
@@ -270,11 +326,165 @@ class OverlayManager(context: Context) {
             Logger.i("AlaMobileTool", "toggleGameHud ignored (not in track)")
             return
         }
+        val hidden = newState == 1
+        // 仅当赛道实例周期变化（退赛/重开新局）时一并归零相机参数与 10x 位移倍速；
+        // 同赛道内重进隐藏态保持先前开启的位移倍速与相机状态。
+        if (hidden) syncSessionEpochAndCameraState()
+        setHudHiddenState(hidden, resetCameraParams = false, resetSpeedMultiplier = false)
         button.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-        val msg = if (newState == 1) "已隐藏游戏 HUD" else "已恢复游戏 HUD"
+        val msg = if (hidden) "已隐藏游戏 HUD" else "已恢复游戏 HUD"
+        showHudToast(msg)
+        Logger.i("AlaMobileTool", "toggleGameHud -> $newState ($msg)")
+    }
+
+    private fun showHudToast(msg: String) {
         hudToast?.cancel()
         hudToast = Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).also { it.show() }
-        Logger.i("AlaMobileTool", "toggleGameHud -> $newState ($msg)")
+    }
+
+    private fun syncSessionEpochAndCameraState() {
+        val epoch = NativeBridge.getGameHudSessionEpochSafe()
+        val sessionChanged = epoch != lastNativeSessionEpoch
+        lastNativeSessionEpoch = epoch
+        if (sessionChanged) {
+            hudHiddenTouchDispatcher?.resetCameraParamsOnly()
+            hudHiddenTouchDispatcher?.resetPositionSpeedMultiplier()
+        } else if (!NativeBridge.hasCustomGameHudCameraSafe()) {
+            hudHiddenTouchDispatcher?.resetCameraParamsOnly()
+        }
+    }
+
+    private fun setHudHiddenState(
+        hidden: Boolean,
+        resetCameraParams: Boolean,
+        resetSpeedMultiplier: Boolean
+    ) {
+        hudHidden = hidden
+        if (resetCameraParams) {
+            hudHiddenTouchDispatcher?.resetCameraParamsOnly()
+        }
+        if (resetSpeedMultiplier) {
+            hudHiddenTouchDispatcher?.resetPositionSpeedMultiplier()
+        }
+        if (hidden) {
+            toggleButton?.resetTapStreak()
+            toggleButton?.visibility = View.GONE
+            val dispatcher = ensureHudHiddenTouchDispatcher()
+            val dm = appContext.resources.displayMetrics
+            dispatcher.updateScreenSize(dm.widthPixels, dm.heightPixels)
+            dispatcher.resetGestureState()
+            ensureWindowTouchObserver()
+            hudSyncHandler.removeCallbacks(hudSyncRunnable)
+            hudSyncHandler.postDelayed(hudSyncRunnable, HUD_SYNC_INTERVAL_MS)
+        } else {
+            hudSyncHandler.removeCallbacks(hudSyncRunnable)
+            hudHiddenTouchDispatcher?.resetGestureState()
+            toggleButton?.resetTapStreak()
+            toggleButton?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun ensureHudHiddenTouchDispatcher(): HudHiddenTouchDispatcher {
+        hudHiddenTouchDispatcher?.let { return it }
+        val dm = appContext.resources.displayMetrics
+        val touchSlop = ViewConfiguration.get(appContext).scaledTouchSlop.toFloat()
+        val maxRadius = BlankTripleTapDetector.MAX_TAP_RADIUS_DP * density
+        val excludePredicate = BlankTripleTapDetector.PointPredicate { rawX, rawY ->
+            isInModuleInteractiveOverlay(rawX, rawY)
+        }
+        val tripleTap = BlankTripleTapDetector(
+            touchSlopPx = touchSlop,
+            maxTapRadiusPx = maxRadius,
+            isExcludedPoint = excludePredicate,
+            onTripleTap = Runnable { onBlankAreaTripleTap() },
+            onQuintupleTap = Runnable { onBlankAreaQuintupleTap() }
+        )
+        return HudHiddenTouchDispatcher(
+            touchSlopPx = touchSlop,
+            density = density,
+            screenWidthPx = dm.widthPixels,
+            screenHeightPx = dm.heightPixels,
+            isExcludedPoint = excludePredicate,
+            tripleTapDetector = tripleTap,
+            onCameraChanged = HudHiddenTouchDispatcher.CameraParamsListener { zoom, pitch, yaw, ox, oy, oz ->
+                NativeBridge.setGameHudCameraParamsSafe(zoom, pitch, yaw, ox, oy, oz)
+            },
+            onCameraReset = Runnable { onBlankAreaLongPressResetCamera() }
+        ).also { hudHiddenTouchDispatcher = it }
+    }
+
+    private fun ensureWindowTouchObserver() {
+        val window = findCurrentActivity()?.window ?: return
+        val current = window.callback ?: return
+        if (current is WindowTouchObserverCallback) {
+            current.handler = windowTouchHandler
+            touchCallback = current
+            return
+        }
+        val wrapper = WindowTouchObserverCallback(current, windowTouchHandler)
+        window.callback = wrapper
+        touchCallback = wrapper
+    }
+
+    private fun isInModuleInteractiveOverlay(rawX: Float, rawY: Float): Boolean {
+        return isPointInsideVisibleView(pedalView, rawX, rawY) ||
+            isPointInsideVisibleView(brakeView, rawX, rawY) ||
+            isPointInsideVisibleView(gearView, rawX, rawY)
+    }
+
+    private fun isPointInsideVisibleView(view: View?, rawX: Float, rawY: Float): Boolean {
+        if (view == null || view.visibility != View.VISIBLE) return false
+        if (view.width <= 0 || view.height <= 0) return false
+        view.getLocationOnScreen(tmpViewLocation)
+        val left = tmpViewLocation[0].toFloat()
+        val top = tmpViewLocation[1].toFloat()
+        return rawX >= left && rawX < left + view.width &&
+            rawY >= top && rawY < top + view.height
+    }
+
+    private fun onBlankAreaTripleTap() {
+        if (!hudHidden || editMode) return
+        // 脱离当前 dispatchTouchEvent 调用栈再变更 View 可见性与调用 JNI
+        hudSyncHandler.post {
+            if (!hudHidden || editMode) return@post
+            val res = NativeBridge.restoreGameHudSafe()
+            // 恢复 HUD 时故意保留相机调校与位移倍速，仅在外部退出/重开（res != 0）时同步重置
+            val externalReset = res != 0
+            if (externalReset) {
+                lastNativeSessionEpoch = NativeBridge.getGameHudSessionEpochSafe()
+            }
+            setHudHiddenState(
+                hidden = false,
+                resetCameraParams = externalReset,
+                resetSpeedMultiplier = externalReset
+            )
+            if (res == 0) {
+                (root ?: toggleButton)?.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                showHudToast("已恢复游戏 HUD")
+                Logger.i("AlaMobileTool", "restoreGameHudFromBlankTap -> 0 (已恢复游戏 HUD)")
+            } else {
+                Logger.i("AlaMobileTool", "restoreGameHudFromBlankTap synced externally (res=$res)")
+            }
+        }
+    }
+
+    private fun onBlankAreaQuintupleTap() {
+        if (!hudHidden || editMode) return
+        hudSyncHandler.post {
+            if (!hudHidden || editMode) return@post
+            val fast = hudHiddenTouchDispatcher?.togglePositionSpeedMultiplier() ?: return@post
+            val msg = if (fast) "相机位移速度 ×10" else "相机位移速度已恢复"
+            showHudToast(msg)
+            Logger.i("AlaMobileTool", "onBlankAreaQuintupleTap -> fast=$fast ($msg)")
+        }
+    }
+
+    private fun onBlankAreaLongPressResetCamera() {
+        if (!hudHidden || editMode) return
+        NativeBridge.resetGameHudCameraSafe()
+        (root ?: toggleButton)?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        showHudToast("已恢复默认相机")
+        Logger.i("AlaMobileTool", "onBlankAreaLongPressResetCamera -> default")
     }
 
     /**
@@ -855,6 +1065,11 @@ class OverlayManager(context: Context) {
         hintView = null
         hudToast?.cancel()
         hudToast = null
+        hudSyncHandler.removeCallbacks(hudSyncRunnable)
+        hudHiddenTouchDispatcher?.resetGestureState()
+        touchCallback?.handler = null
+        touchCallback = null
+        hudHidden = false
     }
 
     private fun findCurrentActivity(): Activity? {

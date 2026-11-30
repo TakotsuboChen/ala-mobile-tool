@@ -709,18 +709,29 @@ object NativeBridge {
      * 安装"隐藏/显示游戏内自带 UI 和 HUD"hooks（odometerHandler 生命周期）。
      * RVA 全部由 [OffsetTable] 注入。
      */
+    /**
+     * 安装快速三击隐藏游戏 UI/HUD 与隐藏态主相机 3D 变焦 hooks。
+     */
     @JvmStatic
     external fun initHudHide(
         odoAwakeOffset: Long,
         odoUpdateOffset: Long,
         odoOnDestroyOffset: Long,
         odoSafePanelRaceFieldOffset: Long,
+        odoCameraMainFieldOffset: Long,
+        odoArrowsParentFieldOffset: Long,
         goGetTransformOffset: Long,
         goGetComponentTypeOffset: Long,
         goAddComponentTypeOffset: Long,
         trGetChildOffset: Long,
         trGetChildCountOffset: Long,
-        objGetNameOffset: Long
+        objGetNameOffset: Long,
+        carCamLateUpdateCallOffset: Long,
+        carCamSetBoxCamOffset: Long,
+        carCamChangeViewOffset: Long,
+        carCamMyCameraFieldOffset: Long,
+        replayTvHandlingOffset: Long,
+        cmBrainPushStateOffset: Long
     ): Boolean
 
     /**
@@ -729,6 +740,50 @@ object NativeBridge {
      */
     @JvmStatic
     external fun toggleGameHud(): Int
+
+    /**
+     * 查询当前赛道场景内的游戏 UI/HUD 是否处于隐藏状态。
+     */
+    @JvmStatic
+    external fun isGameHudHidden(): Boolean
+
+    /**
+     * 显式恢复显示游戏 UI/HUD（防止退赛/重开竞态时 toggle 误反转）。
+     * @return 0=已从隐藏切回显示，1=原本已显示，-1=当前不在赛道场景或 native 未就绪
+     */
+    @JvmStatic
+    external fun restoreGameHud(): Int
+
+    /**
+     * 设置 HUD 隐藏状态下的 Unity 主相机 6 自由度调校参数（FOV 缩放 / 俯仰角 / 偏航角 / 三轴位置偏移）。
+     */
+    @JvmStatic
+    external fun setGameHudCameraParams(
+        zoomScale: Float,
+        pitchDeg: Float,
+        yawDeg: Float,
+        offsetX: Float,
+        offsetY: Float,
+        offsetZ: Float
+    )
+
+    /**
+     * 复位相机缩放、视角与位置偏移回出厂默认。
+     */
+    @JvmStatic
+    external fun resetGameHudCamera()
+
+    /**
+     * 查询当前赛道内是否存在非默认的相机调校参数。
+     */
+    @JvmStatic
+    external fun hasCustomGameHudCamera(): Boolean
+
+    /**
+     * 查询赛道实例周期计数器（Awake / OnDestroy / 实例切换时递增）。
+     */
+    @JvmStatic
+    external fun getGameHudSessionEpoch(): Int
 
     @JvmStatic
     fun initHudHideSafe(): Boolean {
@@ -739,12 +794,20 @@ object NativeBridge {
                 odoUpdateOffset = OffsetTable.ODOMETER_HANDLER_UPDATE,
                 odoOnDestroyOffset = OffsetTable.ODOMETER_HANDLER_ON_DESTROY,
                 odoSafePanelRaceFieldOffset = OffsetTable.ODOMETER_HANDLER_SAFE_PANEL_RACE_FIELD,
+                odoCameraMainFieldOffset = OffsetTable.ODOMETER_HANDLER_CAMERA_MAIN_FIELD,
+                odoArrowsParentFieldOffset = OffsetTable.ODOMETER_HANDLER_ARROWS_PARENT_FIELD,
                 goGetTransformOffset = OffsetTable.UNITY_GAME_OBJECT_GET_TRANSFORM,
                 goGetComponentTypeOffset = OffsetTable.UNITY_GAME_OBJECT_GET_COMPONENT_TYPE,
                 goAddComponentTypeOffset = OffsetTable.UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE,
                 trGetChildOffset = OffsetTable.UNITY_TRANSFORM_GET_CHILD,
                 trGetChildCountOffset = OffsetTable.UNITY_TRANSFORM_GET_CHILD_COUNT,
-                objGetNameOffset = OffsetTable.UNITY_OBJECT_GET_NAME
+                objGetNameOffset = OffsetTable.UNITY_OBJECT_GET_NAME,
+                carCamLateUpdateCallOffset = OffsetTable.IRDS_CAR_CAMERA_LATE_UPDATE_CALL,
+                carCamSetBoxCamOffset = OffsetTable.IRDS_CAR_CAMERA_SET_BOX_CAM,
+                carCamChangeViewOffset = OffsetTable.IRDS_CAR_CAMERA_CHANGE_VIEW,
+                carCamMyCameraFieldOffset = OffsetTable.IRDS_CAR_CAMERA_MY_CAMERA_FIELD,
+                replayTvHandlingOffset = OffsetTable.IRDS_REPLAY_SYSTEM_TV_SYSTEM_HANDLING,
+                cmBrainPushStateOffset = OffsetTable.CINEMACHINE_BRAIN_PUSH_STATE
             )
         } catch (e: Throwable) {
             Logger.w(TAG, "initHudHide failed", e)
@@ -760,6 +823,77 @@ object NativeBridge {
         } catch (e: Throwable) {
             Logger.w(TAG, "toggleGameHud failed", e)
             -1
+        }
+    }
+
+    @JvmStatic
+    fun isGameHudHiddenSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            isGameHudHidden()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "isGameHudHidden failed", e)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun restoreGameHudSafe(): Int {
+        if (!isAvailable) return -1
+        return try {
+            restoreGameHud()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "restoreGameHud failed", e)
+            -1
+        }
+    }
+
+    @JvmStatic
+    fun setGameHudCameraParamsSafe(
+        zoomScale: Float,
+        pitchDeg: Float,
+        yawDeg: Float,
+        offsetX: Float,
+        offsetY: Float,
+        offsetZ: Float
+    ) {
+        if (!isAvailable) return
+        try {
+            setGameHudCameraParams(zoomScale, pitchDeg, yawDeg, offsetX, offsetY, offsetZ)
+        } catch (e: Throwable) {
+            Logger.w(TAG, "setGameHudCameraParams failed", e)
+        }
+    }
+
+    @JvmStatic
+    fun resetGameHudCameraSafe() {
+        if (!isAvailable) return
+        try {
+            resetGameHudCamera()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "resetGameHudCamera failed", e)
+        }
+    }
+
+    @JvmStatic
+    fun hasCustomGameHudCameraSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            hasCustomGameHudCamera()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "hasCustomGameHudCamera failed", e)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun getGameHudSessionEpochSafe(): Int {
+        if (!isAvailable) return 0
+        return try {
+            getGameHudSessionEpoch()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "getGameHudSessionEpoch failed", e)
+            0
         }
     }
 

@@ -30,7 +30,7 @@ import kotlin.math.max
  *    - **单击**（不超 touchSlop 且 < 500ms）：0ms 立即切换 overlay 展开/折叠。
  *    - **快速三击**（相邻两次抬手间隔 ≤ 400ms）：第 1、2 次正常翻转 overlay
  *      来回回到原状态，第 3 次不触发 onClick 而转为触发 [onTripleClick]，
- *      用于隐藏/显示游戏内自带 UI 与 HUD。
+ *      用于隐藏/显示游戏内自带 UI 与 HUD（隐藏状态下本图标同步隐藏，点击空白处三下恢复）。
  *    - **长按**（500ms 内未超 touchSlop）：进入其他 overlay 的编辑模式
  *      （让用户拖拽/缩放油门/刹车/换挡），和原 Button 长按语义一致。
  *    - **拖动**（超 touchSlop 立刻转 MOVE）：移动按钮自身位置，拖动结束经
@@ -155,7 +155,8 @@ class ToolButtonView(
     private var tapStreak = 0
     private var lastTapUpTimeMs = 0L
 
-    private fun resetTapStreak() {
+    /** 清空连击计数与时间戳（按钮隐藏或状态外部同步时调用）。 */
+    fun resetTapStreak() {
         tapStreak = 0
         lastTapUpTimeMs = 0L
     }
