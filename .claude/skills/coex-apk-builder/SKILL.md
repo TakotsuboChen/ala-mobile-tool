@@ -1,6 +1,6 @@
 ---
 name: coex-apk-builder
-description: 制作 Ala Mobile 共存版 APK 的完整流水线 skill。覆盖 Google Play Protect 绕过（manifest + smali patch + stamp 清理）、Unity 资源压缩修复（doNotCompress 完整列表）、split APK 合并、签名安装与验证。当用户需要制作、更新或排查 Ala Mobile 共存版时使用。
+description: 制作 Ala Mobile 共存版 APK 的完整流水线 skill。覆盖 split APK 合并、Play Protect 绕过、Unity 资源压缩修复、内置免管理器 NPatch 875 注入、`Takotsubo.jks` 签名与验证。当用户需要制作、更新或排查 Ala Mobile 共存版时使用。
 ---
 
 # Coex-APK-Builder.skill
@@ -13,7 +13,7 @@ description: 制作 Ala Mobile 共存版 APK 的完整流水线 skill。覆盖 G
 - **改包名**：`com.Vince.AlamobileFormula` → `com.Takotsubo.AlamobileFormula`，与官方版共存安装
 - **绕 Play Protect**：删除 Google Play 分发戳记元数据，patch pairip license 校验链
 - **保留功能**：Unity 引擎、IL2CPP 运行时、Addressables 资产、视频播放全部正常工作
-- **签名**：用项目自有 keystore 签名（v2/v3，targetSdk 35 强制）
+- **内置框架与终签**：内置定制免管理器 NPatch 875（`--builtin-external`），以 `.tools/mt2-keys/Takotsubo.jks` 直接终签（v2/v3，兼容覆盖保留存档）
 
 ## 1a. 共存版品牌定制（8.0.6 起固化的配方，用户定案）
 
@@ -150,60 +150,26 @@ sed -i 's|<activity android:exported="false" android:name="com.pairip.licenseche
 # HapticFeedbackConstants 路径（见 app 侧 SlipHaptic 的两路设计）。
 # 加在 CHECK_LICENSE 删除之后，位置无所谓（uses-permission 顺序不影响语义）。
 sed -i '0,/<application/{s|<application|<uses-permission android:name="android.permission.VIBRATE"/>\n    <application|}' AndroidManifest.xml
+# 4.8 声明模块可见性（2026-12-02 内置免管理器直连必需）
+# 必须在 <queries> 中声明模块正式版与 .dev 测试包，否则游戏进程直调 ConfigProvider 会报 Unknown authority
+sed -i 's|</queries>|        <package android:name="tools.alamobile.mod"/>\n        <package android:name="tools.alamobile.mod.dev"/>\n    </queries>|' AndroidManifest.xml
 ```
 
-### 阶段 4.8：打「打包修订号」后缀（2026-10-06 引入）
+### 阶段 4.9：打「打包修订号」后缀（2026-10-06 引入）
 
-**背景**：同一引擎版本期间对共存包做改动时（NPatch 版本升级、补权限、修打包问题），
-`versionCode` **必须保持与官版一致**（= `200150`）——它同时是 IL2CPP 偏移安全键和围场
-榜单分区键。为了仍能区分"旧共存包 / 新共存包"，把**打包修订号**写进 `versionName` 后缀：
+**背景**：同一引擎版本期间对共存包做改动时（NPatch 升级、补权限、manifest 变更等），`versionCode` **必须保持与官版一致**（当前 8.1.0 为 `200151`）——它同时是 IL2CPP 偏移安全键和围场榜单分区键。为区分共存包迭代，将修订号写入 `versionName` 后缀 `Fix N`。
 
-```
-官版    versionName = "8.0.6"          ← 完全不动
-共存版  versionName = "8.0.6 Fix 1"    ← Fix N = 本次打包修订号
-```
-
-模块的 `VersionGate` 据此判定：同引擎内有 Fix 后缀时要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `0`、逐项严格相等，
-不是 `>=`）**，旧共存包会被拦截（零 hook + Toast 提示下载最新共存版）。
-⚠️ **历史 Fix 2 动因（2026-10-16）**：旧共存包配 NPatch 1.0.8 及更早存在
-"模块经常不生效"（NPatch 缓存未设只读 → Android 14+ 拒绝加载可写 dex，见
-`docs/notes/NPATCH_CACHE_CRASH_NOTES.md` §11）。**发新 Fix 时记得同步这个 `SUPPORTED_COEX_FIX`**。
-
-⚠️ **2026-10-24 起模块已能直接读到 NPatch 框架版本**（`frameworkVersionCode`，
-见 `NPatchVersionGate.kt`），NPatch 版本门控不再依赖 Fix 号间接表达：
-- `SUPPORTED_NPATCH_VERSION_CODE`（**当前 857**）是**独立维度**，与 `SUPPORTED_COEX_FIX` 正交。
-- **升级 NPatch 打包时必须同步改这个常量并随模块发版**，否则用户装新包会被拦。
-- 门控要求框架版本**与管理器版本都精确等于该值**；游戏内命中 = 零 hook + 循环 Toast。
-- ⚠️ 判据用 `frameworkVersionCode`，**不要**用 `frameworkVersion`（NPatch 846/850 上它硬编码返回
-  `"v1.0.7"`，与包内 `config.json` 的 `1.0.9` 都对不上）。
-
-**版本对照（模块门控 ↔ 共存包）**：
-
-| 模块 `SUPPORTED_NPATCH_VERSION_CODE` | 配套共存包版本 / Fix | 时期 |
-|---|---|---|
-| 846 | 8.0.6 Fix 2 | 2026-10-18 ~ 2026-10-25 |
-| 850 | 8.0.6 Fix 3 | 2026-10-25 ~ 2026-11-28 |
-| **857** | **8.1.0（Fix 0，无 Fix 后缀）** | **2026-11-29 起** |
-
-⚠️ **Fix 3 与 Fix 2 的包内容完全相同**，只改了 `versionName` 后缀（587 条目全等、
-5 个关键文件 sha256 逐字节相同）。动因是 NPatch 升 850 后需要与之配套的包形态标记，
-而非包本身有改动——**同引擎内只升 NPatch 也仍然要发新 Fix 号**，因为门控是双精确相等。
+模块 `VersionGate` 要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `1`，严格相等）**，`NPatchVersionGate` 要求游戏 manifest 中 NPatch 元数据的 `VERSION_CODE == SUPPORTED_NPATCH_VERSION_CODE`（**当前 `875`**）且 `builtinExternalModule == true`（与 `846/850/857` 历史对照见 `references/details-and-templates.md` §8）。
 
 ```bash
 cd v8.0.X-coex-dec
-# ⚠️ apktool 2.7.0 把 versionName 存在 apktool.yml 的 versionInfo，**不在 AndroidManifest.xml**
-# （实测 manifest 里 grep android:versionName 零命中）。改这里：
-VER=8.0.6; FIX=1
+# apktool 2.7.0 将 versionName 存在 apktool.yml 的 versionInfo，不在 AndroidManifest.xml
+VER=8.1.0; FIX=1
 sed -i "s/^  versionName: .*/  versionName: $VER Fix $FIX/" apktool.yml
-# 验证（yml）：
 grep -A2 versionInfo apktool.yml
 ```
 
-⚠️ **`versionCode` 一个字都不要动**（保持与官版相同）。
-⚠️ **新引擎版本（如 8.0.7）按最新标准打包时，不需要 Fix 后缀**——此时模块的
-`SUPPORTED_VERSION_NAME/CODE` 会随升版一起更新，官版/共存版都用裸版本名即可，Fix 从 0 重新起算。
-⚠️ 改完务必用 `aapt2 dump badging <apk> | grep versionName` 复核成品（确认 apktool 把
-yml 的 versionName 正确写回了 manifest）。
+⚠️ **`versionCode` 保持与官版一致**；改完务必用 `aapt2 dump badging <apk> | grep versionName` 复核。新引擎版本从 `Fix 0`（无后缀）重新起算；**同引擎内只升级内置 NPatch 框架也必须递增 `Fix N` 并随模块更新两个常量**。
 
 ### 阶段 5：删除 stamp 相关文件
 
@@ -306,20 +272,26 @@ apksigner verify --print-certs coex-8.0.X-signed.apk
 # 应显示 Signer #1 certificate DN: CN=AlaMobileTool
 ```
 
-### 阶段 8a：推送裸包到手机（NPatch 流程用）
+### 阶段 8a：内置免管理器 NPatch 注入与 `Takotsubo.jks` 终签（2026-12-02 单轨流水线）
 
-共存版完成后**不直接安装**（用户要 NPatch 注入+自签），推到手机 Download：
+自 `8.1.0 Fix 1` 起停发裸包及外置管理器流程，由本地定制版 [references/NPatch](../../references/NPatch)（`builtin-alamobile` 分支）直接注入并终签为开箱即用成品 APK：
+
+1. **构建工具链前提**：`lsplant`/`dex_builder` 依赖 C++20 Modules，须使用 SDK **`cmake;3.31.6`** + NDK `29.0.14206865`（已装至 `~/android-sdk/cmake/3.31.6`；切记与主仓构建串行并用 `./gradlew --stop` 防并发 daemon OOM）。产包：`references/NPatch/out/release/jar-v1.1.0-875-release.jar`。
+2. **注入并直签**（使用 `.tools/mt2-keys/Takotsubo.jks`，`alias=takotsubo`，口令向用户当轮确认，**严禁落盘进任何仓库文件**）：
 
 ```bash
-adb push "<本地路径>/Ala Mobile 8.0.6 Takotsubo 共存版.apk" "/sdcard/Download/Ala Mobile 8.0.6 Takotsubo 共存版.apk"
+java -jar references/NPatch/out/release/jar-v1.1.0-875-release.jar \
+  build/v8.1.0-official/coex-8.1.0-fix1-signed.apk \
+  --builtin-external -l 3 \
+  -k .tools/mt2-keys/Takotsubo.jks <storepass> takotsubo <keypass> \
+  -o "安装包/Ala Mobile Pro 8.1.0 Fix 1.apk"
 ```
 
-⚠️ **目标必须写完整文件路径**——只给 `/sdcard/Download/` 时中文+空格文件名会解析失败报 `remote couldn't create file: Is a directory`（且输出仍显示 "1 file pushed" 假成功）。推完必须 `adb shell "md5sum '<手机路径>'"` 与本地 md5 对照。
-
-⚠️ **NPatch 注入会写入 `assets/npatch/`（config.json/loader.bin/origin.apk/libnpatch.so 等），
-所以推给用户的是「裸共存版（无 npatch 段）」**——本流程产出的即裸包，用户在自己的手机上用
-NPatch 注入 + 自签。**不要在本地做 NPatch 注入**（注入产物是用户专属的 origin.apk 快照，
-与用户的 NPatch 版本/配置绑定，必须由用户在手机上生成）。
+3. **成品验证清单**（不碰设备即可完成）：
+   - `apksigner verify --print-certs` → SHA-256 `b37203824e58bfeb33b62cb92d8a3c744fb011b1562923e0fa4e09f63e583a57`（兼容老版本覆盖装机保留存档）
+   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 1.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=3`
+   - `unzip -lv ... | grep Defl | grep assets/` → 仅 `*.dat`、`config.json`、`loader.bin` 为 Deflate，所有 `.bundle`/音视频维持 `Stored`
+   - `aapt2 dump badging` → `versionName='8.1.0 Fix 1'`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
 
 ### 阶段 9：安装与验证
 

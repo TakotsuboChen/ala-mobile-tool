@@ -180,67 +180,50 @@ sed -i '/splits0/d' res/values/public.xml
 
 ## 7. Keystore 信息
 
+### 模块与底包中间态（仓库内置）
 - **路径**：`/home/takotsubo/projects/ala-mobile-tool/ala-mobile-tool.keystore`
-- **类型**：PKCS12
-- **别名**：`alamobiletool`
-- **密码**：`alamobiletool`（store + key 同密码）
-- **证书**：`CN=AlaMobileTool`
-- **SHA-256**：`e0bc20a58d3c499360fd7a6e4de3155042bcb7151ba817507d61ffcac50de574`
+- **类型 / 别名 / 密码**：PKCS12 / `alamobiletool` / `alamobiletool`
+- **证书 / SHA-256**：`CN=AlaMobileTool` / `e0bc20a58d3c499360fd7a6e4de3155042bcb7151ba817507d61ffcac50de574`
+- **注意**：`FixedExternalModuleService` 固定钉扎此指纹（`tools.alamobile.mod` 及 `.dev`）；底包先以此密钥签名再交给 NPatch CLI 提取原始签名做 SigBypass。
 
-**注意**：8.0.0 共存版用的是 `CN=Mod` 签名（历史遗留），8.0.4 共存版改用 `CN=AlaMobileTool`（与模块 release 签名一致）。两者不兼容，升级需先卸载旧版。
+### 成品共存版终签（私人发布签名，受 `.gitignore` 保护）
+- **路径**：`/home/takotsubo/projects/ala-mobile-tool/.tools/mt2-keys/Takotsubo.jks`（`JKS`，`alias=takotsubo`，**绝不入库/不写密码进文件**）
+- **证书 / SHA-256**：`DN: C=CN` / `b37203824e58bfeb33b62cb92d8a3c744fb011b1562923e0fa4e09f63e583a57`
+- **用途**：与历史发布的 `Ala Mobile Pro 8.1.0.apk` 同签名，保证终端用户直接覆盖安装升级保留游戏存档与 `paddock_auth.json`。
 
 ## 8. 产物归档
 
-### 8.1 命名约定（2026-10-06 用户定案，固定遵循）
+### 8.1 命名与版本对照（2026-12-02 单轨更新）
 
-共存版产物统一以**应用名 `Ala Mobile Pro`** 开头（不用 `Takotsubo 共存版`），按是否已 NPatch 修补区分：
+自 `8.1.0 Fix 1` 起统一只产出**开箱即用成品包**：`安装包/Ala Mobile Pro <引擎版本>[ Fix <N>].apk`（内置定制 `NPatch 875`、`builtinExternalModule=true`、`Takotsubo.jks` 签名）。历史上仅供外部管理器重签的 `原版.apk` 裸包已停发，旧样本仅留档参考：
 
-```
-已修补 + 自签 → 安装包/Ala Mobile Pro <引擎版本> Fix <N>.apk
-未修补 + 自签 → 安装包/Ala Mobile Pro <引擎版本> Fix <N> 原版.apk
-```
+| 模块 `SUPPORTED_NPATCH_VERSION_CODE` | 配套共存包版本 / Fix | 形态 | 时期 |
+|---|---|---|---|
+| 846 | 8.0.6 Fix 2 | 外置管理器 + 原版裸包 | 2026-10-18 ~ 2026-10-25 |
+| 850 | 8.0.6 Fix 3 | 外置管理器 + 原版裸包 | 2026-10-25 ~ 2026-11-28 |
+| 857 | 8.1.0（Fix 0） | 外置管理器 + 原版裸包 | 2026-11-29 ~ 2026-12-01 |
+| **875 (`builtin=true`)** | **8.1.0 Fix 1** | **单轨内置免管理器成品** | **2026-12-02 起** |
 
-例：`Ala Mobile Pro 8.0.6 Fix 1.apk`（NPatch 修补后）/ `Ala Mobile Pro 8.0.6 Fix 1 原版.apk`（裸包）。
+- **判别指纹**：`unzip -p <apk> assets/npatch/config.json` 中同时核对 `"VERSION_CODE":875` 与 `"builtinExternalModule":true`（不靠 `assets/npatch/` 条目数猜测，条目数随版本与裁剪布局变化）。
+- `Fix <N>` 与模块 `VersionGate.SUPPORTED_COEX_FIX` 同源：同引擎内改动（含升级内置 NPatch 版本）递增 `Fix`，新引擎版本从 `Fix 0` 重起算。
 
-- **「原版」= 未修补的裸包**（`assets/npatch/` 段为空，签名 `CN=AlaMobileTool`）——给用户 NPatch 注入用。
-- **无「原版」后缀 = 已 NPatch 修补**（含 `assets/npatch/` 段，被 NPatch 重签）。
-- 判别指纹（**2026-10-25 修正**）：`unzip -l <apk> | grep -c "assets/npatch/"` → `0` = 原版裸包，`>0` = 已修补。
-  ⚠️ **不要再用「= 5」当判据**：条目数随 NPatch 版本变。846 是 5 条（`so/arm64-v8a/libnpatch.so` + `so/x86_64/libnpatch.so` 双 ABI），
-  **850 改成 4 条**（扁平 `assets/npatch/libnpatch.so` 单库，剥离 ShadowHook 后不再分 ABI 目录）。
-  **稳定判据 = 直接读框架自报版本**：`unzip -p <apk> assets/npatch/config.json | grep -o '"VERSION_CODE":[0-9]*'`
-  —— 不依赖目录布局，且能直接确认「注入的是哪个 NPatch」。
-- `Fix <N>` 与模块门控判据同源（见阶段 4.8）：`Fix 1` 起，同引擎内改动递增；新引擎版本（如 8.0.7）按最新标准打包、无 Fix 后缀。
+### 8.2 归档路径
 
-### 8.2 归档动作
-
-```bash
-# 1. 裸包（apktool 产出 + apksigner 自签）→ 安装包/<名字> 原版.apk
-cp build/v8.0.X-official/coex-8.0.X-fixN-signed.apk \
-   "安装包/Ala Mobile Pro 8.0.X Fix N 原版.apk"
-
-# 2. 推裸包到手机 Download，用户用 NPatch 注入 + 自签（阶段 8a）
-# 3. 用户修补完成后，从手机拉回 → 安装包/<名字>.apk（无「原版」后缀）
-adb pull "/sdcard/Download/Ala Mobile Pro 8.0.X Fix N.apk" \
-         "安装包/Ala Mobile Pro 8.0.X Fix N.apk"
-md5sum "安装包/Ala Mobile Pro 8.0.X Fix N.apk"   # 与 adb shell md5sum 对照
-
-# build 下保留中间产物：
-#   coex-8.0.X-fixN-rebuilt.apk（apktool 打包未签名）
-#   coex-8.0.X-fixN-aligned.apk（zipalign 后）
-#   coex-8.0.X-fixN-signed.apk（最终签名 = 原版.apk 的来源）
+```text
+安装包/Ala Mobile Pro <VER>[ Fix <N>].apk   ← 唯一分发成品（NPatch --builtin-external + Takotsubo.jks）
+build/v<VER>-official/coex-<VER>[-fixN]-signed.apk  ← 中间底包（仅留本地升级对照）
 ```
 
 ⚠️ **旧命名的历史包（`Ala Mobile 8.0.6 Takotsubo 共存版.apk` 等）保留不动**，不回溯重命名（用户 2026-10-06 定案）。
 
 ## 9. 与模块的集成
 
-共存版包名 `com.Takotsubo.AlamobileFormula` 需在模块中注册：
+共存版包名 `com.Takotsubo.AlamobileFormula` 与模块交互依赖以下四点（已取消 `scope.list` / 外部作用域勾选依赖）：
 
-1. **`scope.list`**：加入 `com.Takotsubo.AlamobileFormula`
-2. **`VersionGate.kt`**：兼容包名列表加入 `com.Takotsubo.AlamobileFormula`
-3. **`BillingBridge`**：hook `com.Vince.AlamobileFormula.*` 的 smali 类路径不变（smali 目录不改），但进程名是 `com.Takotsubo.AlamobileFormula`
-
-**关键**：共存版只改 manifest `package=` 和 `authorities=`，**不改 smali 目录**（`smali/com/Vince/AlamobileFormula/` 保持不变）。这是 8.0.0 coex 参照百分网的做法，避免改坏 R 类引用。
+1. **底包 `<queries>`**：声明 `tools.alamobile.mod` 与 `tools.alamobile.mod.dev`，打通游戏直连模块 `ConfigProvider`（`${applicationId}.config`）。
+2. **`VersionGate.kt` / `NPatchVersionGate.kt`**：校验包名 + `versionCode == 200151` + `base/fix` + 运行时 `NPatch 875` & `PROP_BUILTIN_EXTERNAL` + Manifest `npatch` 元数据。
+3. **`FixedExternalModuleService` 指纹钉扎**：只加载首个匹配且单签名 SHA-256 严格等于 `CN=AlaMobileTool`（`e0bc20a5...`）的外部模块 APK（正式包优先于 `.dev`）。
+4. **`BillingBridge`**：hook `com.Vince.AlamobileFormula.*` 的 smali 类路径不变（只改 manifest `package=`/`authorities=`，不改 smali 目录）。
 
 ## 10. 安全提示
 
@@ -259,10 +242,10 @@ md5sum "安装包/Ala Mobile Pro 8.0.X Fix N.apk"   # 与 adb shell md5sum 对�
 4. **对比 manifest**：检查是否有新的 `com.android.stamp.*` / `com.android.vending.*` metadata
 5. **生成新 doNotCompress 列表**：`find v8.0.X-coex-dec/assets -type f`（排除 .dat）
 6. **更新 VersionGate.kt**：改 `SUPPORTED_VERSION_NAME/CODE`（新引擎版本）；同引擎内只改打包时**不动**这两个常量，只走阶段 4.8 的 Fix 后缀
-7. **更新 NPatchVersionGate.kt 的 `SUPPORTED_NPATCH_VERSION_CODE`**：若本次打包换了 NPatch 版本，改这个常量（与 Fix 号正交的独立维度，见阶段 4.8）。改完必须随模块发版，否则用户装新包会被拦
+7. **更新 NPatchVersionGate.kt 的 `SUPPORTED_NPATCH_VERSION_CODE`**：若升级内置定制 `references/NPatch`（如当前 `875`），同步常量与 Fix 号并随模块发版
 8. **更新 OffsetTable.kt**：重新跑 Il2CppDumper，提取新偏移量
-9. **制作共存版 APK**：按本 skill 流程
-10. **真机验证**：不跳 Play + 不黑屏 + 模块功能正常
+9. **制作共存版底包并内置注入**：按阶段 1–8a 产出 `Ala Mobile Pro <版本>.apk`（`--builtin-external -l 3` + `Takotsubo.jks` 签名）
+10. **真机验证**：不跳 Play + 不黑屏 + 免管理器冷启动注入与模块全功能正常
 
 ## 12. 参考样本
 
