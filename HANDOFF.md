@@ -1,57 +1,61 @@
 # HANDOFF — 读全文再开始干活
 
-生成时间: 2026-11-30T20:57:20+08:00 · Git HEAD: `b973f26`
+生成时间: 2026-12-02T21:30:00+08:00 · Git HEAD（参考最近提交）: `e20f0c6`
 信任规则: [V] = 交接时已用命令验证；[?] = 仅记忆未复核，当线索对待；[X] = 已证伪，别用。
 
 ## 0. 复核（下一会话先做）
-- 锚点: `main` @ `b973f26`（2026-11-30；功能切片 `f662989`、文档固化 `b973f26`、上一归档 `.handoffs/20261130205506-handoff.md`）
-- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `b973f26`——以 `git status --porcelain` 与 `git log --oneline -5` 实际输出为准
-- 待重探的 [?]: 见 §5
-- 先读: [CLAUDE.md](CLAUDE.md)（按需读行段）、[docs/notes/HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md)、[README.md](README.md)
+- 锚点: `main` @ `e20f0c6`（2026-12-02；工作切片 `4469416`、固化切片 `e20f0c6`、上一归档 `.handoffs/20261202212955-handoff.md`）
+- 漂移检查: `git rev-parse --short HEAD~1` 是否仍 = `e20f0c6`——以 `git status --porcelain` 与 `git log --oneline -5` 实际输出为准
+- 待重探的 [?]: 见 §4 与 §5
+- 先读: [CLAUDE.md](CLAUDE.md)（按需读行段）、[BUILTIN_NPATCH_DESIGN.md](docs/design/BUILTIN_NPATCH_DESIGN.md)、[coex-apk-builder](.claude/skills/coex-apk-builder/SKILL.md)
 
 ## 1. 当前目标
-完成 HUD 隐藏态交互扩展：同步隐藏工具图标与近车位置指示箭头、空白 3 击恢复（保留调校） / 5 击切换位移 10× 速度（350ms 消歧、仅 Toast）、无范围上限的双指 3D 变焦与五区自由视角/机位调校、3 秒长按复位及退赛重开同步，完成 `MEIZU_20` 真机验收与全文档/记忆固化。**已全部完成并验收通过。**
+完成 `Ala Mobile Pro` 单轨「内置免管理器 `NPatch 875`」定制框架（`references/NPatch` `builtin-alamobile`）、`8.1.0 Fix 1.apk`（`Takotsubo.jks` 直签成品）与模块 `1.0.6 Alpha 1 (106110)` 单轨重构，在 `MEIZU_20` 完成全链路实机验证并将架构、Skill 与记忆固化同步推送。**已全部完成并通过验收。**
 
 ## 2. 已验证状态 — 工作实际停在哪
-- **功能代码切片实现与推送** [V]：`f662989`（`feat(overlay): 新增隐藏态空白恢复、6自由度相机调校与近车指示隐藏`）已推送 `origin/main`（9 files）。核心覆盖 `OffsetTable.kt`（18 项 `hud_hide` 偏移/字段含 `0x3C8L`）、`hud_hide_hook.h/.c`（Logic Scope + `localPosition`/`localRotation` 还原 + `ArrowsParent(Clone)`/`ArrowBackground(Clone)` 与 `+0x3C8` 增量追踪 + `g_session_epoch`）、`ala_core.c` / `NativeBridge.kt`、`ToolButtonView.kt`、`BlankTripleTapDetector.kt`（3/5 击 `350ms` 消歧）、`HudHiddenTouchDispatcher.kt`（双指无上限缩放、五区滑动、3s 长按、10× 移动倍速、离屏 `POINTER_UP` 护踏板）与 `OverlayManager.kt`。
-- **Release 构建、APK 产物实证与真机验收** [V]：代码终稿后实跑 `./gradlew :app:lint && ./gradlew :app:assembleRelease` 退出码 `0`（[app-release.apk](app/build/outputs/apk/release/app-release.apk) 为 `11,441,707` B，`nm -D`/`strings`/`llvm-objdump` 与 `dexdump`/`grep -a` 均实证符号、常量及中文 Toast 已入包），无线 `adb` 安装至 `MEIZU_20`（`192.168.50.142:5555`）并由用户真机试跑全部功能确认「没问题」。
-- **文档与项目记忆固化及推送** [V]：同步更新 [HUD_HIDE_NOTES.md](docs/notes/HUD_HIDE_NOTES.md)、[docs/README.md](docs/README.md)、[README.md](README.md) 与 [CLAUDE.md](CLAUDE.md)，随 `b973f26` 推送 `origin/main`；原子更新项目记忆 `unity-canvasgroup-for-runtime-hud-hide.md` 与 `ask-before-any-approach.md`（[MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md) 当前 `143 行 / 26,357 B`）。
-- **工作区**：除待随本次 handoff 提交的归档 `.handoffs/20261130205506-handoff.md` 与本 `HANDOFF.md` 外干净。
+- **实际工作与设计文档切片** [V]：`4469416`（`feat(npatch)!: 单轨切换至内置免管理器 NPatch 875 框架并升级 1.0.6 Alpha 1`）已推送 `origin/main`（23 files，含模块代码单轨重构、`1.0.6 Alpha 1 / 106110` 升版、`docs/design/BUILTIN_NPATCH_DESIGN.md`、`docs/README.md` 及两篇 NPatch 笔记现状注记）。
+- **定制框架与游戏成品（仓库外，已忽略）** [V]：`references/NPatch` 切至本地分支 `builtin-alamobile`，借助已安装的 SDK `cmake;3.31.6` 编出 `jar-v1.1.0-875-release.jar`，通过 `--builtin-external -l 3` + `.tools/mt2-keys/Takotsubo.jks` 产成并验证 `安装包/Ala Mobile Pro 8.1.0 Fix 1.apk`（`686,558,776 B`，指纹 `b3720382...3a57`）。
+- **模块构建、产物实证与实机全链路验收** [V]：模块 `app-release.apk`（`11,441,619 B`，`CN=AlaMobileTool`，`1.0.6 Alpha 1 / 106110`）通过 `:app:lint`（0 新增 error）与 R8 构建，安装至 `MEIZU_20`（`192.168.50.142:5555`）后覆盖 `1.0.6 Alpha 1` 并实测游戏侧三份日志（`npatch/log/20261202.log`、`ala_tool.log`、`ala_tool_native.log`）与模块侧 `/data/data/tools.alamobile.mod/files/ala_tool.log` 全部正常、零崩溃。
+- **持久规范与记忆固化切片** [V]：`e20f0c6` 已推送 `origin/main`（`CLAUDE.md`、`.claude/skills/coex-apk-builder/{SKILL.md,references/details-and-templates.md}`）；同步更新 `npatch-workflow-and-signing`、`npatch-version-gate-independent-dimension`、`npatch-config-sync` 三条项目记忆，并将 [MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md) 压缩至 `143 行 / 24,889 B`（**原超 25 KB 已知坑已解决**）。按测试版约定保留 `README.md` 不动。
+- **工作区**：除待随步骤 7 单独提交的归档 `.handoffs/20261202212955-handoff.md` 与本 `HANDOFF.md` 外干净。
 
-### 测试/build 输出（当前 `b973f26` 全新 shell 实跑，含退出码）
+### 测试/build 与产物实证输出（代码定稿后运行，含退出码）
 ```text
-$ ./gradlew :app:lint
+$ ./gradlew :app:lint :app:assembleRelease -x :app:lintVitalAnalyzeRelease -x :app:lintVitalRelease
 Command exited with code 0.
 > Task :app:lintReportDebug
-Lint found 72 warnings, 4 hints (and 2 errors and 14 warnings filtered by baseline lint-baseline.xml)
-BUILD SUCCESSFUL in 2m 6s
+Lint found 62 warnings, 4 hints (and 2 errors and 14 warnings filtered by baseline lint-baseline.xml)
+BUILD SUCCESSFUL in 2m 31s (78 actionable tasks: 37 executed, 41 up-to-date)
+
+$ aapt2 dump badging app/build/outputs/apk/release/app-release.apk | head -n 1
+package: name='tools.alamobile.mod' versionCode='106110' versionName='1.0.6 Alpha 1' ...
+$ adb -s 192.168.50.142:5555 install -r --no-streaming ... -> Success (0.411s; versionCode=106110)
 ```
 
 ## 3. 决策与理由
-- **Logic Scope + `localPosition`/`localRotation` 还原（无窄范围限制，FOV 护栏 `[0.5°, 178°]`）** [V]——避免全局改 `get_fieldOfView` 破坏天空/裁剪及 `SurfaceView` 缩放模糊/错位，以局部比对+`fabsf(quat_dot)` 免疫随车父移（详见 `HUD_HIDE_NOTES.md` §2–§3）。
-- **近车指示 `ArrowsParent(Clone)` / `ArrowBackground(Clone)` 动态追补与 `+0x3C8` 直读** [V]——静态场景无此节点，须白名单+字段直读+隐藏期子节点数/指针增量监控覆盖赛中/联机创建。
-- **空白 3 击（350ms 消歧）与 5 击切 10× 移动（仅 Toast）、长按 3 秒保留倍速、`g_session_epoch` 区分跨局** [V]——经用户 `ask_question` 三项定案：第 4 下落指即撤 3 击防抢断（停在 4 下不触发），仅再 5 击或退赛/重开归 `1×`；并存踏板时以离屏 `-10000f` 合成 `ACTION_POINTER_UP` 防止断油。
+- **单轨切换游戏内置免管理器定制 `NPatch 875`（`--builtin-external -l 3`）+ 独立模块 APK** [V]——零手动操作淘汰外置 `top.nkbe.npatch`/作用域/LSPosed，保留 12 MB OTA 更新且严格隔离 GPL-3.0 与 Apache-2.0（详见 [BUILTIN_NPATCH_DESIGN.md](docs/design/BUILTIN_NPATCH_DESIGN.md) §1、§4）。
+- **升级 `8.1.0 Fix 1`（`SUPPORTED_COEX_FIX = 1`）+ 本地直签 `Takotsubo.jks`** [V]——拉取 `.tools/mt2-keys/Takotsubo.jks`（gitignored，绝不写入密码）直接终签，覆盖升级保留存档与围场 auth；同时 `ConfigProvider` 改 `${applicationId}.config` 搭配底包 `<queries>` 实现正式版/`.dev` 共存与直通。
+- **概览页去 `NPatchCapsule` 保绿卡自动激活、测试版不动 `README.md`** [V]——通过 `GameVersionChecker.isBuiltinNPatchGameInstalled` 与 `PackageManager.GET_META_DATA` 自动检测免确认激活；`1.0.6 Alpha 1` 仅内测不改对外 README。
 
 ## 4. 失败的尝试 — 不要再试
-- 对相机变焦/视角/位移硬设窄限幅（`0.6x~4.0x`、`±85°`、`±180°`、`±10m`） → 用户实测否决「不要限制范围啊」 [X]——仅对 FOV 保留 `[0.5°, 178°]` 透视奇点防除零与 `0.001x ~ 1000x` 浮点极值底线，具体经验已更新至 memory `ask-before-any-approach`。不要再试。
-- 仅查静态场景树白名单隐藏近车位置指示 → `carModifier`/`CarSync` 运行时才向 `SafePanel` 挂载箭头导致漏隐 [X]——须同时读 `odometerHandler.arrowsParent`（`+0x3C8`）并监控隐藏期增量创建。不要再试。
-- 在并存踏板按压时向 `wrapped` 派发整帧 `ACTION_CANCEL` → 切断同时按住的油门/刹车踏板 [X]——须逐指离屏 `ACTION_POINTER_UP` 撤出空白手指；且 `UnityPy` 查多 scene `.bundle` 必须按 `(assets_file, path_id)` 双键找 `RectTransform`（否则 `go.m_Transform` 为 `None` 且跨场景撞 ID）[X]。不要再试。
-- 全局拦截 `Camera.get_fieldOfView` 返回逻辑值、对 `SurfaceView` 做 2D 缩放、`SetActive(false)` 隐 HUD、只隐 `TrackMap`、按名取 1 参 `GetComponent` [X]——均已在 `HUD_HIDE_NOTES.md` §4 证伪存档。不要再试。
-- （继承自前序 handoff，未在本会话复测均标 `[?]`）：
-  - 用 `schedule(DurationSeconds=360)` 墙钟定时器盲等 CI [?]（改 `gh run watch`）；纯文字超长图用 `LANCZOS` 量化 [?]；静态硬编码 4 条 DLC 白名单 / 删重开护栏开关解耦 / 手写帧数等待 `LoadYourAsyncScene` [?]；WSL2 `/usr/local/bin/adb` 省略 `</dev/null` 或 `install` 省略 `--no-streaming` + `wslpath -w` [?]（本会话全用规范命令顺利完成 [V]）；`PaddockGuide` 只改单节 / `tc_off && abs_off` 判金标 / `MobileDriverDetail` 限版本号 / `buildIndex`/`GetGPIndex` 判 8.1.0 / `LoadSequence` 单点挡 8.1.0 DLC / hook `set_CatalogRequestsTimeout` / Linux `DOTNET_ROLL_FORWARD` 跑 `Il2CppDumper` [?]。
+- 仅接入 `NPatch-Remote-API`（v1.0.1）实现免配置 → 不能免装管理器且硬编码 `MIN_MANAGER_VERSION = 10700` 必抛 `IncompatibleManagerException` [V]——详见 `BUILTIN_NPATCH_DESIGN.md` §2.3/§4。不要再试。
+- 用 SDK `cmake/3.22.1` 降版本号编译 `references/NPatch` → configure/编译失败 [V]——`lsplant` 与 `dex_builder` 依赖 C++20 `CXX_MODULES`，强制要求 `CMake >= 3.28`（已装 `cmake;3.31.6` 解决）。不要再试。
+- 浅克隆 `references/NPatch`（缺嵌套子模块）或硬编码 `"BKS"` 解析 `Takotsubo.jks` → 构建/签名报错 [V]——须 `--recursive` 拉子模块，且 `NPatch.loadCustomKey` 需按 `JKS -> PKCS12 -> BKS` 自动探测。不要再试。
+- 原生 `--embed` 打入底包或静态嵌 `:patch` 进模块 APK → 锁死独立 OTA 更新且存在 GPL-3.0 传染风险 [X]——用户裁决否决。不要再试。
+- （继承自 `.handoffs/20261202212955-handoff.md`，未在本会话复测均标 `[?]`）：
+  - 对相机变焦/视角/位移设窄限幅 [?]；仅查静态场景树白名单隐近车箭头 [?]；并存踏板派发整帧 `ACTION_CANCEL` 或 `UnityPy` 单用 `path_id` [?]；拦截 `get_fieldOfView` / `SurfaceView` 缩放 / `SetActive(false)` / 只隐 `TrackMap` / 1 参 `GetComponent` [?]（详见 `docs/notes/HUD_HIDE_NOTES.md` §4）。不要再试。
+  - `schedule(DurationSeconds=360)` 盲等 CI [?]；超长图用 `LANCZOS` 量化 [?]；硬编码 4 条 DLC 白名单 / 删重开护栏开关解耦 / 手写帧数等 `LoadYourAsyncScene` [?]；WSL2 `adb` 省 `</dev/null` 或 `install` 省 `--no-streaming` + `wslpath -w`（本会话实测遵规全过 [V]）；`PaddockGuide` 只改单节 / `tc_off && abs_off` 判金标 / `MobileDriverDetail` 限版本号 / `buildIndex`/`GetGPIndex` 判 8.1.0 / `LoadSequence` 单点挡 8.1.0 DLC / hook `set_CatalogRequestsTimeout` / Linux 跑 `Il2CppDumper` [?]。不要再试。
 
 ## 5. 已知坑
-- 项目记忆索引 `~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md` 为 `143 行 / 26,357 B` [V]——已超 25 KB 提醒阈值，后续加载有截断风险。
-- `New Layout2` / `New Layout3`、2026 空力车 `OdometerClusterActiveAero` 及多人联网 `CarSync` 动态直挂箭头的三击与隐藏效果待后续真机逐项覆盖 [?]。
-- [README.md](README.md) 中 `docs/images/settings-ui.gif` 仍为旧单页 UI 录屏 [?]。
-- `8.1.0` 其余 3 条 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`）暂停重开、弱网目录 10s 超时、`LAPscene` 识别及 `1.0.5` 全页 UI 走查待覆盖 [?]；其余历史项见 `.handoffs/20261117152346-handoff.md` 与 `../ala-mobile-paddock/HANDOFF.md` [?]。
+- 内置免管理器 NPatch 的三个异常/分支场景（无模块 `2500ms` 延迟引导 Toast、假签名拒绝拦截、仅装 `.dev` 模块兜底切换）尚未专门真机触发 [?]。
+- `New Layout2` / `New Layout3`、2026 空力车 `OdometerClusterActiveAero` 及多人 `CarSync` 动态直挂箭头的隐藏与三击效果待真机覆盖 [?]。
+- [README.md](README.md) 当前故意保留 `1.0.5` 与旧单页 UI 动图 `docs/images/settings-ui.gif`（守 `test-builds-not-public` 不在 Alpha 测试期更新对外文档），待 `1.0.6` 正式发版时一并更新徽章、单轨安装教程与新版动图 [?]。
+- `8.1.0` 其余 3 条 DLC 赛道（`Singapore`、`NewMelbourne`、`BarcellonaNew`）暂停重开、弱网 10s 超时、`LAPscene` 识别及 `1.0.6` 全页 UI 走查待覆盖 [?]；其余历史项见 `.handoffs/20261117152346-handoff.md` 与 `../ala-mobile-paddock/HANDOFF.md` [?]。
 
 ## 6. 下一步（有序）
-1. 如用户需要精简项目记忆索引 [MEMORY.md](~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md)，可核对并合并归档早先陈旧条目，使文件降至 25 KB 以内。
-2. 如有需要，在用户授权下补充真机覆盖：`New Layout2..3` 与 2026 空力车隐藏 HUD、多人联机 `CarSync` 近车指示隐藏、`8.1.0` 其余 3 条 DLC 赛道重开与弱网超时测试。
-3. 后续补录新版四页 UI 动图并替换 `docs/images/settings-ui.gif`。
+1. 后续如用户决定专项验证分支边界，可在授权下补测：缺模块延迟 Toast / 假签名拒绝 / `.dev` 兜底、`New Layout2..3`、2026 空力车、多人 `CarSync` 与其余 DLC 赛道。
+2. 待用户决定公开发布 `1.0.6` 正式版时，执行全页 UI 走查、补录新版四页动图并同步更新 `README.md` 版本徽章与单轨免配置安装教程。
 
 ## 7. 留给用户的开放问题
-- 项目记忆索引 `MEMORY.md`（当前 `143 行 / 26,357 B`，超 25 KB 上限）是否需要安排一次合并精简？
-- `New Layout2..3`、2026 空力车、多人 `CarSync` 近车指示及 `8.1.0` 其余 DLC 赛道是否需要后续安排专项真机测试？
-- 是否已有计划录制新版界面动图替换 `docs/images/settings-ui.gif`？
+- 是否需要专门安排一轮异常分支测试（卸载模块观察开屏引导 Toast / 验证 `.dev` 变体自动兜底）？
+- 正式发布 `1.0.6` 前，是否计划补录新版四页界面动图并一并改写 `README.md` 的安装指南？
