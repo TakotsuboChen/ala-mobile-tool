@@ -29,8 +29,7 @@ import tools.alamobile.mod.EulaManager.EulaSection
  * 用户条款确认弹窗。
  *
  * 弹出时机：在概览页（[tools.alamobile.mod.ui.screen.overview.OverviewPagerMiuix]）的
- * Scaffold popupHost 里渲染，优先级高于激活状态弹窗（NonRootConfirmDialog）。
- * 未同意时激活弹窗不触发（eulaAccepted 门控），点「同意」后放行。
+ * Scaffold popupHost 里渲染，未同意时盖在主内容之上，点「同意」后进入主流程。
  *
  * 「同意」按钮需滚到底部阅读完才可点击；点「不同意」或按返回键触发 [onExit]（finish 退出 Activity）。
  *

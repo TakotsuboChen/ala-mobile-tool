@@ -1,7 +1,6 @@
 package tools.alamobile.mod.config
 
 import tools.alamobile.mod.util.Logger
-import tools.alamobile.mod.App
 import android.content.Context
 import android.content.Intent
 import android.os.Environment
@@ -31,19 +30,7 @@ object ModConfig {
         "com.Takotsubo.AlamobileFormula"
     )
 
-    // 游戏进程读取模块权威配置的注入点。
-    //
-    // Remote Preferences 路线（libxposed API 102）：AlaMobileModule（继承 XposedModule）
-    // 在 onPackageReady 调 getRemotePreferences(PREF_GROUP).getString(KEY_CONFIG_JSON)，
-    // 经 Binder 路由到 LSPosed daemon（常驻进程），读 daemon SQLite 里的模块配置 JSON。
-    // 不依赖模块进程或游戏进程是否在运行——根治"游戏没运行→广播丢失→
-    // 下次启动读旧值"的 M11 首次滞后 bug。
-    //
-    // 设为可空：模块进程（ConfigActivity）不设置它，只读本地 filesDir；
-    // 游戏进程 AlaMobileModule 在 onPackageReady 早期设置。readFromTargetProcess
-    // 优先用它，失败（null 或异常）回退现有 externalFilesDir 路径——广播方案
-    // 在游戏运行时仍可靠，作为兜底。
-    var remoteConfigReader: (() -> String?)? = null
+    // 内置 NPatch 单轨下，游戏侧通过 ConfigProvider / 跨包信箱 / 定向广播三通道同步配置。
 
     // 配置写入时刻（epoch millis）。三存储通道（remote prefs / ConfigProvider /
     // 游戏本地 externalFilesDir）都可能因跨进程时序持有陈旧快照（NPatch 实证
@@ -1126,60 +1113,12 @@ object ModConfig {
     fun write(context: Context, settings: Settings) {
         val json = buildJson(settings)
 
-        // 0. 【新通道 · 2026-09-12】跨包"信箱"：写 /sdcard/Android/media/<游戏包>/。
-        //    这是唯一在"模块 App 不运行 + ColorOS 关关联启动 + 游戏 stopped state"
-        //    三重约束下仍可用的写入通道（实机验证：AFA 下可写他包 media，游戏同 uid
-        //    直读自己 media 无需权限）。不经 AMS、不经组件拉起、纯内核文件写。
-        //    未授 AFA 时静默失败（write 返回 false），原有通道照常兜底。
+        // 0. 跨包"信箱"：写 /sdcard/Android/media/<游戏包>/。
         for (pkg in GAME_PACKAGES) {
             CrossPkgMailbox.write(pkg, FILE_NAME, json)
         }
 
-        // 1. 优先走 Remote Preferences（LSPosed daemon SQLite，无视进程存活）。
-        //    ConfigActivity（模块进程）经 App.xposedService Binder 到 daemon 写，
-        //    游戏进程经 XposedModule.getRemotePreferences 读到。daemon 常驻，
-        //    不依赖游戏进程是否在运行——根治"游戏没运行→广播丢失→下次启动读旧值"。
-        //    service 异步绑定，可能此时仍为 null（首次进 ConfigActivity 太快），
-        //    失败回退到 filesDir + 广播兜底。
-        //
-        //    ⚠️ 必须遍历 App.allServices 而非单例 App.xposedService（2026-09-12 对齐
-        //    token 路径）：LSPosed daemon store 与 NPatch 管理器 store 是**两个物理
-        //    存储**，单 binder 只写其一 → 另一侧读到旧配置。token 的 saveAuth/clearAuth
-        //    早已遍历 allServices，配置写入此前漏了同款修复（信箱通道虽已兜底，但保持
-        //    一致、消除隐蔽缺口）。
-        try {
-            if (App.xposedService == null) {
-                // NPatch 无 daemon 异步推送，此处是模块进程内较晚的绑定时机；
-                // 仍失败才降级"只写信箱/本地"（onServiceBind flush 兜底补写）。
-                try { App.bindNpatchRemoteService(context) } catch (_: Throwable) {}
-            }
-            // ⚠️ 用 liveServices() 而非 allServices.toList()（2026-10-25）：后者可能
-            // 含已死 binder（onServiceDied 与写线程有竞态窗口），对死 binder 写会
-            // 抛 ServiceException 走 catch，日志变噪音。见 App.allServices 注释。
-            val services = App.liveServices()
-            if (services.isEmpty()) {
-                Logger.w("AlaMobileTool", "No live service bound, config written to mailbox/local only")
-            }
-            for (service in services) {
-                // frameworkName 取不到 = binder 已死（libxposed 的 getter 只在
-                // RemoteException 时抛 ServiceException，没有"返回空"分支）。
-                // 兜底文案必须写明这一点，否则日志里的"?"会被误读成"未知框架"。
-                val fw = try { service.frameworkName } catch (_: Throwable) { "dead-binder" }
-                try {
-                    service.getRemotePreferences(App.PREF_GROUP)
-                        .edit()
-                        .putString(App.KEY_CONFIG_JSON, json)
-                        .apply()
-                    Logger.i("AlaMobileTool", "Config written via remote preferences ($fw)")
-                } catch (e: Throwable) {
-                    Logger.w("AlaMobileTool", "Remote preferences write failed ($fw), falling back", e)
-                }
-            }
-        } catch (e: Throwable) {
-            Logger.w("AlaMobileTool", "Remote preferences write failed, falling back", e)
-        }
-
-        // 2. 写模块 filesDir 作持久化备份（模块进程天然可写，service 不可用时兜底）。
+        // 1. 写模块 filesDir 作持久化备份（供 ConfigProvider 直读与模块内回显）。
         try {
             val file = File(context.filesDir, FILE_NAME)
             file.writeText(json)
@@ -1188,12 +1127,7 @@ object ModConfig {
             Logger.e("AlaMobileTool", "ModConfig.write to filesDir failed", e)
         }
 
-        // 3. 发定向广播给所有目标游戏包，让游戏进程 ConfigReceiver 写自己目录
-        //    （externalFilesDir）。Remote Preferences 路线下，广播的价值是"游戏运行时
-        //    即时更新"——service 异步绑定可能延迟，广播立即推送让 overlay 马上重建。
-        //    setPackage 定向派发，不查 PackageManager 可见性，绕过 Android 11+ 包可见性限制。
-        //    游戏没运行时广播丢失不再造成问题：下次启动 readFromTargetProcess 走
-        //    Remote Preferences 读 daemon 的最新权威值。
+        // 2. 发定向广播给所有目标游戏包，让游戏进程 ConfigReceiver 即时合并并重建 Overlay。
         for (pkg in GAME_PACKAGES) {
             try {
                 val intent = Intent(ConfigReceiver.ACTION_CONFIG_UPDATE)
@@ -1283,23 +1217,14 @@ object ModConfig {
         // 旧 JSON 无 saved_at = 0（最旧）。position 字段永远从本地合并
         // （position 由游戏进程拖拽持有，不走 ConfigActivity 写路径）。
 
-        fun fetchRemote(): String? = try {
-            val reader = remoteConfigReader
-            val content = reader?.invoke()
-            Logger.i(
-                TAG,
-                "readFromTargetProcess: remote prefs ${if (content != null) "ok len=${content.length}" else "null (key not in daemon db)"}"
-            )
-            content
-        } catch (e: Throwable) {
-            Logger.w(TAG, "readFromTargetProcess: remote prefs failed", e)
-            null
-        }
-
         fun fetchProvider(): String? = try {
-            val uri = android.net.Uri.parse("content://tools.alamobile.mod.config")
-            val result = context.contentResolver.call(uri, "read_config", null, null)
-            val json = result?.getString("json")
+            val result = context.contentResolver.call(
+                ConfigProvider.uri(),
+                ConfigProvider.READ_METHOD,
+                null,
+                null
+            )
+            val json = result?.getString(ConfigProvider.KEY_JSON)
             if (json != null && json.isNotEmpty()) {
                 Logger.i(TAG, "readFromTargetProcess: ConfigProvider ok, len=${json.length}")
                 json
@@ -1308,7 +1233,7 @@ object ModConfig {
                 null
             }
         } catch (e: Throwable) {
-            Logger.i(TAG, "readFromTargetProcess: ConfigProvider not reachable (expected in LSPosed mode): ${e.message?.take(80)}")
+            Logger.w(TAG, "readFromTargetProcess: ConfigProvider not reachable: ${e.message?.take(80)}")
             null
         }
 
@@ -1349,39 +1274,15 @@ object ModConfig {
             0L
         }
 
-        val remoteJson = fetchRemote()
         val providerJson = fetchProvider()
         val mailboxJson = fetchMailbox()
         val localJson = fetchLocal()
 
-        // 最新者胜出（并列时按 remote > provider > local：remote 在 LSPosed 下
-        // 经 daemon 双写，传播路径最短）。
-        //
-        // ⚠️ null 源必须**先排除**再比 ts：savedAt(null) 返回 0（哨兵"最旧"），
-        // 若不排除，remoteJson==null 且另两源也无 saved_at（旧格式 JSON，均算出 0）
-        // 时，首条 `0>=0 && 0>=0` 恒真 → bestJson=null → 走"三源全空用默认"分支，
-        // **明明读到的 865 字节配置被丢弃**（2026-09-12 实机：ConfigProvider ok
-        // len=865 的下一行就是 "No config ... using defaults"）。判据是"有没有
-        // 这条通道的数据"（null），不是"数据多旧"（0）——两个语义不能混进同一数轴。
-        val remoteTs = savedAt(remoteJson)
         val providerTs = savedAt(providerJson)
         val mailboxTs = savedAt(mailboxJson)
         val localTsRaw = savedAt(localJson)
 
-        // ⚠️ local 的 saved_at 上限钳制（2026-10-28）：local 是模块侧配置的
-        // **下游副本**——[ConfigReceiver] 写入时直接拷贝模块 [write] 带下来的
-        // saved_at，所以它的 ts **不可能超过上游**（remote/provider/mailbox）。
-        // 超过 ⇒ 一定是被「拖拽刷新 saved_at」的历史 bug（2026-10-04 ~ 2026-10-28
-        // 的 `saveOverlayPosition`）顶高的：那次写入只改了 position，其余字段
-        // 仍是旧的，却把整份文件标成了最新。
-        //
-        // 不钳制的话，**存量用户升级后依然会踩**——污染值已经落进他们的本地文件，
-        // 修 `saveOverlayPosition` 只对未来的写入生效。钳到 0（哨兵"最旧"）让
-        // 它被淘汰，下一轮全量写入（用户改任一开关）自然恢复。
-        //
-        // 不变量正常成立时（上游存在且 local 未超前）这条判据恒假，零副作用。
-        // 上游全为 0 时（三个源都没有 saved_at）不钳——那种情况下无从判断谁超前。
-        val upstreamTs = maxOf(remoteTs, providerTs, mailboxTs)
+        val upstreamTs = maxOf(providerTs, mailboxTs)
         val localTs = if (upstreamTs > 0L && localTsRaw > upstreamTs) {
             Logger.w(
                 TAG,
@@ -1392,7 +1293,6 @@ object ModConfig {
         } else localTsRaw
 
         val bestJson = when {
-            remoteJson != null && remoteTs >= providerTs && remoteTs >= mailboxTs && remoteTs >= localTs -> remoteJson
             providerJson != null && providerTs >= mailboxTs && providerTs >= localTs -> providerJson
             mailboxJson != null && mailboxTs >= localTs -> mailboxJson
             else -> localJson
@@ -1400,17 +1300,16 @@ object ModConfig {
 
         if (bestJson != null) {
             val winner = when (bestJson) {
-                remoteJson -> "remote prefs"
                 providerJson -> "ConfigProvider"
                 mailboxJson -> "mailbox"
                 else -> "local file"
-            } + " (ts: remote=$remoteTs provider=$providerTs mailbox=$mailboxTs local=$localTs)"
+            } + " (ts: provider=$providerTs mailbox=$mailboxTs local=$localTs)"
             val settings = fromJson(mergePositionFromLocalPublic(bestJson, localJson))
             Logger.i(TAG, "Config via freshness arbitration, winner=$winner pedalMode=${settings.pedalMode}")
             return settings
         }
 
-        Logger.i(TAG, "No config (remote+provider+local all empty), using defaults")
+        Logger.i(TAG, "No config (provider+mailbox+local all empty), using defaults")
         return defaultSettings()
     }
 

@@ -76,7 +76,7 @@ object ForceUpdateGate {
      * NPatch），没必要让他先分辨自己是哪种。
      */
     private const val TOAST_TEXT_NPATCH =
-        "NPatch 版本不匹配，功能失效，请到 QQ 群下载最新 NPatch！"
+        "共存版安装包框架不匹配，功能失效，请到 QQ 群下载最新共存版！"
     private const val TOAST_TEXT_BOTH =
         "共存版与模块版本不匹配，功能失效，请到 QQ 群更新共存版和模块！"
     private const val TOAST_TEXT_NOT_LOGIN =
@@ -219,13 +219,8 @@ object ForceUpdateGate {
             return
         }
 
-        // ①b NPatch 门控（2026-10-24，用户定案）：非 root 用户的 NPatch 环境必须
-        //     与共存包配套（框架版本 == 850 且管理器版本 == 850）。
-        //     ⚠️ **只对 NPatch 框架生效**——LSPosed（root）与未知框架一律放行
-        //     （root 用户不用 NPatch，没有版本可言；未知框架不误伤）。
-        //     ⚠️ 判据是 `frameworkVersionCode`（框架自报的注入版本），不是
-        //     `frameworkVersion`（846/850 上它硬编码返回 "v1.0.7"，不可用）。
-        //     ⚠️ 幂等：evaluate 会被 200ms 轮询重推，用独立标记避免重复查包。
+        // ①b 内置 NPatch 框架门控（2026-12-02 单轨化）：必须是定制内置 NPatch 875，
+        //     且携带 PROP_BUILTIN_EXTERNAL 标记。非配套包一律拦截 + 提示更新共存版。
         if (!npatchChecked.compareAndSet(false, true)) {
             if (npatchMismatch.get()) {
                 verdictDone.set(true)
@@ -235,27 +230,14 @@ object ForceUpdateGate {
             when (val verdict = tools.alamobile.mod.util.evaluateNPatchGate(context)) {
                 is tools.alamobile.mod.util.NPatchVerdict.VersionMismatch -> {
                     npatchMismatch.set(true)
-                    // 框架失配 ⇒ 功能全禁，登录门控退出竞争（更新优先于登录）。
                     notLoggedIn.set(true)
                     AlaMobileModule.logX(
                         android.util.Log.WARN, TAG,
-                        "NPatch version MISMATCH → zero hooks, " +
+                        "Builtin NPatch framework MISMATCH → zero hooks, " +
+                            "kind=${verdict.frameworkKind}, " +
                             "framework=${verdict.frameworkCode}, " +
-                            "manager=${verdict.managerCode}, " +
+                            "builtin=${verdict.isBuiltinExternal}, " +
                             "required=${tools.alamobile.mod.util.SUPPORTED_NPATCH_VERSION_CODE}, " +
-                            "toast loop started"
-                    )
-                    startToastLoop(context)
-                    verdictDone.set(true)
-                    return
-                }
-                tools.alamobile.mod.util.NPatchVerdict.ManagerMissing -> {
-                    npatchMismatch.set(true)
-                    notLoggedIn.set(true)
-                    AlaMobileModule.logX(
-                        android.util.Log.WARN, TAG,
-                        "NPatch manager NOT INSTALLED → zero hooks, " +
-                            "framework=${tools.alamobile.mod.util.currentFrameworkVersionCode()}, " +
                             "toast loop started"
                     )
                     startToastLoop(context)

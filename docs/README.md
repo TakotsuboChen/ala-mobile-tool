@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-10-26
+> 状态：**活跃** · 最后编纂：2026-12-02
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -194,6 +194,7 @@
 | [`design/ABS_LEVEL_DESIGN.md`](design/ABS_LEVEL_DESIGN.md) | 活跃 | ABS 档位调节设计（v2） |
 | [`design/TC_LEVEL_DESIGN.md`](design/TC_LEVEL_DESIGN.md) | 活跃 | TC 档位调节设计 |
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
+| [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨已实测上线）：`8.1.0 Fix 1` 内置定制 Loader（`NPatch 875`）+ `Takotsubo.jks` 原签名覆盖、删 NPatch 胶囊与 LSPosed 适配、强验 `CN=AlaMobileTool` 外部模块（含 `.dev`）+ `<queries>` 直通 `ConfigProvider` |
 
 ### 归档（`archive/`）
 

@@ -127,7 +127,7 @@ object PaddockClient {
             // 清成空 token（实机 21:41:03：Mailbox write OK(60B) 之后游戏进程
             // 写 12B 空 token，信箱"存在即权威"→ 误判已登出，零 hook + 循环
             // Toast）。游戏进程只做 loadAuth 读侧，写侧统一归模块 App。
-            if (remoteTokenReader != null) return
+            if (isGameProcess(ctx)) return
             val prefs = ctx.getSharedPreferences(INSTALL_PREFS, Context.MODE_PRIVATE)
             if (prefs.getBoolean(KEY_AUTH_WIPE_DONE, false)) return
             // 无条件全渠道清（不只看本地文件）：残留 token 可能只在 daemon
@@ -180,64 +180,30 @@ object PaddockClient {
         } catch (e: Throwable) {
             Logger.log(Log.WARN, TAG, "loadAuth failed: ${e.message}")
         }
-        // 本地文件没有 token（或读取失败）→ 从 daemon Remote Preferences 恢复。
-        // 根因修复：模块进程与游戏进程的 externalFilesDir 是两个目录（Android 11+
-        // scoped storage 互不可见），本地文件只在写它的进程可见；daemon 常驻且
-        // 两进程都能访问，是 token 的权威存储。游戏进程经 remoteTokenReader 读。
-        if (authToken.isNullOrBlank()) {
-            val reader = remoteTokenReader
-            if (reader == null) {
-                Logger.log(Log.WARN, TAG, "loadAuth: no remote reader injected (module process expected)")
-            } else {
-                try {
-                    authToken = reader()?.takeIf { it.isNotEmpty() }
-                    if (authToken != null) {
-                        Logger.log(Log.INFO, TAG, "auth restored from remote prefs")
-                    } else {
-                        Logger.log(Log.WARN, TAG, "loadAuth: remote token empty/missing")
-                    }
-                } catch (e: Throwable) {
-                    Logger.log(Log.WARN, TAG, "remote token read failed: ${e.message}")
-                }
-            }
-        }
-        // 第三级回落（NPatch 本地模式专用）：Remote Preferences 在 NPatch 下是
-        // 空壳——loader 的 requestRemotePreferences 返回 Bundle.EMPTY，模块 App
-        // 经管理器 binder 写入的 NPatchRemoteStore 与游戏进程本地 fallback store
-        // 是两个物理文件（用户 A/B 日志实证：41 次重试全 null）。config 有
-        // ConfigProvider 兜底，token 此前没有——补上同款通道：游戏进程 call
-        // content://tools.alamobile.mod.config 的 read_token，Provider 自动拉起
-        // 模块进程读它 filesDir 里的 auth 文件（saveAuth 本地文件路径）。
-        if (authToken.isNullOrBlank() && remoteTokenReader != null) {
-            // remoteTokenReader 非空 = 游戏进程（模块进程自己直读本地文件无需此路）
+        // 游戏进程内经 ConfigProvider → 跨包信箱 → 门控缓存 恢复登录态。
+        if (authToken.isNullOrBlank() && isGameProcess(appContext)) {
             try {
-                val uri = android.net.Uri.parse("content://${tools.alamobile.mod.config.ConfigProvider.AUTHORITY}")
-                val result = appContext?.contentResolver?.call(uri, tools.alamobile.mod.config.ConfigProvider.READ_TOKEN_METHOD, null, null)
-                val t = result?.getString(tools.alamobile.mod.config.ConfigProvider.KEY_TOKEN)?.takeIf { it.isNotEmpty() }
+                val result = appContext?.contentResolver?.call(
+                    tools.alamobile.mod.config.ConfigProvider.uri(),
+                    tools.alamobile.mod.config.ConfigProvider.READ_TOKEN_METHOD,
+                    null,
+                    null
+                )
+                val t = result?.getString(tools.alamobile.mod.config.ConfigProvider.KEY_TOKEN)
+                    ?.takeIf { it.isNotEmpty() }
                 if (t != null) {
                     authToken = t
-                    Logger.log(Log.INFO, TAG, "auth restored via ConfigProvider (NPatch local mode)")
+                    Logger.log(Log.INFO, TAG, "auth restored via ConfigProvider")
                 } else {
-                    Logger.log(Log.WARN, TAG, "loadAuth: ConfigProvider token null (not logged in on module app, or provider unreachable)")
+                    Logger.log(Log.WARN, TAG, "loadAuth: ConfigProvider token null (not logged in on module app)")
                 }
             } catch (e: Throwable) {
                 Logger.log(Log.WARN, TAG, "ConfigProvider token read failed: ${e.message?.take(80)}")
             }
         }
-        // ── 第五级：跨包"信箱"（2026-09-12，游戏进程专用）──
-        // 模块 App 持 AFA 写 `/sdcard/Android/media/<游戏包>/paddock_auth.json`；
-        // 游戏进程同 uid 直读**自己包**該文件（零权限、不经 AMS、不依赖模块存活）。
-        // 这是唯一在三重约束（模块不运行 / ColorOS 关关联启动 / 游戏 stopped state）
-        // 下仍可达的登录态通道。
-        //
-        // ⚠️ **信箱文件"存在即权威"**：存在且有 token = 已登录；存在但无/空 token
-        // = 已登出。模块 App 登出时**写空 token 而非删文件**——这样"登录过又登出"
-        // （文件存在、token 空）与"从未登录"（文件不存在）可区分，前者必须否决
-        // 门控缓存（防反向分裂：模块已登出、游戏凭陈旧缓存误放行——用户红线）。
-        // 信箱不存在时回落到后续通道（含门控缓存）。
         val ctx0 = appContext
         var mailboxAuthoritative = false
-        if (remoteTokenReader != null && ctx0 != null) {
+        if (isGameProcess(ctx0) && ctx0 != null) {
             val raw = CrossPkgMailbox.read(ctx0.packageName, CrossPkgMailbox.AUTH_FILE)
             if (raw != null) {
                 mailboxAuthoritative = true
@@ -255,30 +221,24 @@ object PaddockClient {
         }
         if (mailboxAuthoritative) return
 
-        // 第四级回落（2026-09-11，登录门控强保证）：门控 token 缓存。游戏进程
-        // 身份下读模块进程 auth 文件的所有通道都可能被包可见性拦死（"Unknown
-        // authority"，实机两例——尤其模块 App 被 force-stop 后系统直接隐藏它），
-        // 但游戏进程对**自己包名**的内部 prefs 读写 100% 可达——只要本进程曾
-        // 成功恢复过 token（[cacheGameToken]），后续启动就以缓存兜底，绝不误锁。
-        // 失效规则（防反向分裂）：模块进程显式登出/新装清态 → 信箱写空 token
-        // 成为权威（上方已 return），缓存不会把已登出状态捞回来；token 服务端
-        // 失效 → fetchMe needRelogin → clearAuth。
-        if (authToken.isNullOrBlank() && remoteTokenReader != null) {
+        if (authToken.isNullOrBlank() && isGameProcess(appContext)) {
             val cached = try {
                 appContext?.getSharedPreferences(GATE_CACHE_PREFS, Context.MODE_PRIVATE)
                     ?.getString(GATE_CACHE_KEY, null)?.takeIf { it.isNotEmpty() }
             } catch (_: Throwable) { null }
             if (cached != null) {
                 authToken = cached
-                Logger.log(Log.INFO, TAG, "auth restored from gate token cache (all channels blocked)")
+                Logger.log(Log.INFO, TAG, "auth restored from gate token cache")
             }
         }
-        // 游戏进程任何通道恢复成功 → 写门控缓存（下次启动哪怕全通道被拦也能兜底）。
         val restored = authToken
-        if (restored != null && remoteTokenReader != null) {
+        if (restored != null && isGameProcess(appContext)) {
             cacheGameToken(restored)
         }
     }
+
+    private fun isGameProcess(ctx: Context?): Boolean =
+        ctx != null && ctx.packageName != BuildConfig.APPLICATION_ID
 
     /**
      * 游戏进程专用：任何通道成功恢复 token 后调用（[loadAuth] 末尾统一调），
@@ -309,19 +269,12 @@ object PaddockClient {
         val ctx = appContext ?: return
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             // 游戏进程只写自己包那一份（避免游戏进程越权写另一个游戏包）。
-            if (remoteTokenReader != null && pkg != ctx.packageName) continue
+            if (isGameProcess(ctx) && pkg != ctx.packageName) continue
             CrossPkgMailbox.write(pkg, CrossPkgMailbox.AUTH_FILE, content)
         }
     }
 
-    /**
-     * 游戏进程注入的 daemon token 读取器（与 ModConfig.remoteConfigReader 同模式）。
-     * AlaMobileModule.onPackageReady 里赋值 = getRemotePreferences(PREF_GROUP).getString(KEY_PADDOCK_TOKEN)。
-     * 模块进程不注入（null）——它本地文件直读。
-     */
-    @Volatile var remoteTokenReader: (() -> String?)? = null
-
-    /** 登录成功后持久化 token（模块进程写：本地 + 全部 service 双写；游戏进程恢复用 daemon） */
+    /** 登录成功后持久化 token（模块进程写：本地 + 跨包信箱） */
     fun saveAuth(token: String) {
         authToken = token
         try {
@@ -330,82 +283,14 @@ object PaddockClient {
         } catch (e: Throwable) {
             Logger.log(Log.WARN, TAG, "saveAuth failed: ${e.message}")
         }
-        // 跨包信箱写入（2026-09-12）：模块 App 持 AFA 时把 token 写进游戏 media 目录，
-        // 游戏进程冷启动同 uid 直读——唯一在"模块不运行 + ColorOS 关关联启动"下可达的
-        // 登录态通道。未授 AFA 时静默失败（write 返回 false），后续通道照常兜底。
-        // 写的是"有 token"版本，与 clearAuth 的"空 token"版本构成权威存在性信号。
         writeAuthMailbox(JSONObject().put("token", token).toString())
-        // 写入**全部** service（LSPosed lspd + NPatch 管理器 store 是两个物理存储，
-        // 游戏进程经 NPatch loader 读管理器 store——只写一个就会出现"登录了但
-        // 游戏读到另一个 store 里的残留旧 token"（2026-09-10 实证：上传 401 根因）。
-        // service 未绑定时主动尝试 NPatch 绑定兜底（NPatch 无 daemon 异步推送，
-        // 登录页是 bindNpatchRemoteService 在模块进程里最晚的触发时机）。仍失败
-        // 才降级"只写本地"（onServiceBind flush 兜底补写）。
-        try {
-            var ctx = appContext
-            if (App.xposedService == null && ctx != null) {
-                try { App.bindNpatchRemoteService(ctx) } catch (_: Throwable) {}
-            }
-            // liveServices() 而非 allServices.toList()：后者可能含已死 binder，
-            // 对死 binder 写会抛 ServiceException，日志噪音且无实际写入。
-            val services = App.liveServices()
-            if (services.isEmpty()) {
-                Logger.log(Log.WARN, TAG, "saveAuth: no live service bound, token saved locally only (will flush on service bind)")
-            }
-            for (service in services) {
-                try {
-                    service.getRemotePreferences(App.PREF_GROUP)
-                        .edit()
-                        .putString(App.KEY_PADDOCK_TOKEN, token)
-                        .apply()
-                    val fw = try { service.frameworkName } catch (_: Throwable) { "dead-binder" }
-                    Logger.log(Log.INFO, TAG, "token saved to remote prefs ($fw)")
-                } catch (e: Throwable) {
-                    Logger.log(Log.WARN, TAG, "remote token save failed: ${e.message}")
-                }
-            }
-        } catch (e: Throwable) {
-            Logger.log(Log.WARN, TAG, "remote token save failed: ${e.message}")
-        }
     }
 
     fun clearAuth() {
         authToken = null
         authFile().delete()
-        // 跨包信箱写**空 token**（非删文件）——2026-09-12 反向红线修复的关键：
-        // "存在但 token 空" = 权威的"已登出"信号，游戏进程见之即否决门控缓存。
-        // 若改成删文件，则与"从未登录"不可区分，游戏会回落门控缓存把旧 token
-        // 捞回来 → 模块已登出、游戏仍放行（用户红线）。写空还额外规避了"模块
-        // App 无 AFA 时删除失败但写入也可能失败"的不对称风险（两者同一路径）。
         writeAuthMailbox(JSONObject().put("token", "").toString())
-        // 门控 token 缓存同清（**仅当调用方是游戏进程时有效**）：模块 App 登出时
-        // clearGateCache 清的是模块进程自己的 prefs，够不到游戏进程的缓存——
-        // 那一路由"信箱写空 token"在游戏启动时权威否决（见 loadAuth 第五级）。
         clearGateCache()
-        // 同步清**全部** service：退出登录必须两侧（lspd + NPatch store）都清，
-        // 否则游戏进程还能从没清的那个 store 读到残留 token。
-        //
-        // ⚠️ 用 putString("") 空串覆盖而非 remove()：实测（2026-09-12:11，双框架）
-        // remove 的 delete diff 在 LSPosed daemon 和 NPatch 管理器两侧**都不生效**
-        //（日志打成功、db 里行还在），putString 却一直可靠（登录写入均成功）。
-        // 读侧 loadAuth / remoteTokenReader 全部 takeIf { isNotEmpty() }——空串
-        // 天然等于"无 token"，与 remove 等效。
-        val services = App.liveServices()
-        if (services.isEmpty()) {
-            Logger.log(Log.WARN, TAG, "clearAuth: no live service bound, daemon stores NOT cleared (stale token may persist)!")
-        }
-        for (service in services) {
-            try {
-                service.getRemotePreferences(App.PREF_GROUP)
-                    .edit()
-                    .putString(App.KEY_PADDOCK_TOKEN, "")
-                    .apply()
-                val fw = try { service.frameworkName } catch (_: Throwable) { "dead-binder" }
-                Logger.log(Log.INFO, TAG, "token blanked in remote prefs ($fw)")
-            } catch (e: Throwable) {
-                Logger.log(Log.WARN, TAG, "remote token blank failed: ${e.message}")
-            }
-        }
     }
 
     fun hasToken(): Boolean = !authToken.isNullOrBlank()
@@ -438,9 +323,8 @@ object PaddockClient {
         val ctx = appContext ?: return false
         // ① ConfigProvider：null=通道不可达（区别于"可达但未登录"=false）
         val viaProvider: Boolean? = try {
-            val uri = android.net.Uri.parse("content://${tools.alamobile.mod.config.ConfigProvider.AUTHORITY}")
             val result = ctx.contentResolver.call(
-                uri,
+                tools.alamobile.mod.config.ConfigProvider.uri(),
                 tools.alamobile.mod.config.ConfigProvider.READ_TOKEN_METHOD, null, null
             )
             result?.getString(tools.alamobile.mod.config.ConfigProvider.KEY_TOKEN)?.isNotEmpty() == true

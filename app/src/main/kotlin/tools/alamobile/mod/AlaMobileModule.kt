@@ -137,11 +137,16 @@ class AlaMobileModule : XposedModule() {
         try {
             val fwName = frameworkName
             val fwCode = frameworkVersionCode
-            tools.alamobile.mod.util.recordFramework(fwName, fwCode)
-            logX(Log.INFO, TAG, "framework: name=$fwName versionCode=$fwCode")
+            val fwProps = frameworkProperties
+            tools.alamobile.mod.util.recordFramework(fwName, fwCode, fwProps)
+            logX(Log.INFO, TAG, "framework: name=$fwName versionCode=$fwCode props=$fwProps")
         } catch (e: Throwable) {
-            tools.alamobile.mod.util.recordFramework(null, -1L)
-            logX(Log.WARN, TAG, "framework info unavailable (fail-open): ${e.message}")
+            tools.alamobile.mod.util.recordFramework(null, -1L, 0L)
+            logX(Log.WARN, TAG, "framework info unavailable: ${e.message}")
+        }
+        try {
+            NativeBridge.moduleApkPathHint = moduleApplicationInfo.sourceDir
+        } catch (_: Throwable) {
         }
         // ⚠️ 日志初始化必须先于一切门控 return（2026-10-06 修复）：门控激活时
         // 各路径在 Logger.init 之前 return，导致"被拦截"这一最需诊断的场景
@@ -380,46 +385,8 @@ class AlaMobileModule : XposedModule() {
             return
         }
 
-        // 注入 Remote Preferences reader：readFromTargetProcess 经此回调读 LSPosed
-        // daemon SQLite 里的权威配置 JSON。getRemotePreferences 是 XposedModule 基类方法
-        // （libxposed API 102），经 Binder 路由到 daemon（常驻），不依赖游戏进程是否
-        // 在运行——根治"游戏没运行→广播丢失→下次启动读旧值"的 M11 首次滞后。
-        // 必须在 onPackageReady 早期注入，这样后面的 readFromTargetProcess 调用就能用上。
-        // key 不存在或异常返回 null，readFromTargetProcess 会回退本地 externalFilesDir。
-        ModConfig.remoteConfigReader = {
-            try {
-                val prefs = getRemotePreferences(tools.alamobile.mod.App.PREF_GROUP)
-                val json = prefs.getString(tools.alamobile.mod.App.KEY_CONFIG_JSON, null)
-                if (json != null) {
-                    logX(Log.INFO, TAG, "getRemotePreferences ok, len=${json.length}")
-                } else {
-                    logX(Log.WARN, TAG, "getRemotePreferences: key not found in daemon db")
-                }
-                json
-            } catch (e: Throwable) {
-                logX(Log.WARN, TAG, "getRemotePreferences failed: ${e.message}")
-                null
-            }
-        }
-        // 围场 token reader（同 remoteConfigReader 模式）：daemon 里的登录态。
-        // 根因修复：模块进程与游戏进程 externalFilesDir 是两个目录（scoped storage
-        // 互不可见），本地 auth 文件只在写它的进程可见——daemon 才是跨进程权威通道。
-        PaddockClient.remoteTokenReader = {
-            try {
-                val t = getRemotePreferences(tools.alamobile.mod.App.PREF_GROUP)
-                    .getString(tools.alamobile.mod.App.KEY_PADDOCK_TOKEN, null)
-                logX(Log.INFO, TAG, "remote token read: ${if (t == null) "null (key missing)" else "len=${t.length}"}")
-                t
-            } catch (e: Throwable) {
-                logX(Log.WARN, TAG, "remote token read failed: ${e.message}")
-                null
-            }
-        }
-        // 围场登录门控（2026-09-10）：remoteTokenReader 已注入（三级回落就绪），
-        // 更新失配（①②）均未激活时在此判定未登录 → 零 hook + 循环 Toast。
+        // 围场登录门控：更新失配均未激活时，通过 ConfigProvider + 信箱 + 门控缓存判定登录态。
         // 必须在 15s 主路径前定案——否则未登录时 hook 照装（违反零 Hook 红线）。
-        // PaddockClient.init 在游戏进程可能未跑过（模块进程 App.onCreate 才跑），
-        // 先补 init（loadAuth 三级回落含 ConfigProvider，本地读无网络）再判定。
         try {
             val cfgForLogin = context?.let { ModConfig.readFromTargetProcess(it) }
             PaddockClient.init(

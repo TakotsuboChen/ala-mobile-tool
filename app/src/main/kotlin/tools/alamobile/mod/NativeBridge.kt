@@ -12,7 +12,16 @@ object NativeBridge {
 
     private const val TAG = "AlaMobileTool"
     private const val LIB_NAME = "ala-core"
-    private const val MODULE_PKG = "tools.alamobile.mod"
+    private val MODULE_PKG: String get() = BuildConfig.APPLICATION_ID
+
+    /**
+     * 模块 APK 路径提示（由 `AlaMobileModule.onModuleLoaded` 通过
+     * `XposedModule.getModuleApplicationInfo().sourceDir` 注入）。
+     * 兜底 `context == null` 且 ClassLoader 为内存 ByteBufferDexClassLoader 的场景。
+     */
+    @Volatile
+    @JvmStatic
+    var moduleApkPathHint: String? = null
 
     /**
      * Whether the native library is available for JNI calls in the current ClassLoader.
@@ -60,21 +69,14 @@ object NativeBridge {
         try {
             Logger.i(TAG, "forceLoad: extracting libala-core.so for classloader: ${NativeBridge::class.java.classLoader}")
 
-            // 优先用 Context 拿模块 APK 路径（最可靠）。
-            // Context 不可用时（NPatch 早期 onPackageReady context=null），
-            // 从 ClassLoader 反射拿 APK 路径——NPatch 用 PathClassLoader 加载模块，
-            // 其 dex path 含模块 APK 绝对路径。
-            val apkPath = if (context != null) {
-                context.packageManager.getApplicationInfo(MODULE_PKG, 0).sourceDir
-            } else {
-                findModuleApkPathFromClassLoader() ?: run {
-                    Logger.e(TAG, "forceLoad: cannot find module APK path (context=null and ClassLoader reflection failed)")
-                    return
-                }
+            val apkPath = resolveModuleApkPath(context) ?: run {
+                Logger.e(TAG, "forceLoad: cannot find module APK path (context=${context != null})")
+                return
             }
             Logger.i(TAG, "forceLoad: module APK path = $apkPath")
 
-            val tempLib = File(context?.cacheDir ?: File(System.getProperty("java.io.tmpdir", "/data/local/tmp")),
+            val tmpDir = System.getProperty("java.io.tmpdir", "/data/local/tmp") ?: "/data/local/tmp"
+            val tempLib = File(context?.cacheDir ?: File(tmpDir),
                 "libala-core-${System.currentTimeMillis()}.so")
             ZipFile(apkPath).use { zip ->
                 val entry = zip.getEntry("lib/arm64-v8a/lib${LIB_NAME}.so")
@@ -111,9 +113,8 @@ object NativeBridge {
      * zip 查找落空——M23 真机"静音不播放"根因），必须拿 APK 绝对路径后自己解压。
      * 这与 forceLoad 提取 libala-core.so 是同一思路（M19 已实机验证）。
      *
-     * 优先级：Context.getApplicationInfo（LSPosed 注入场景部分可用）→ ClassLoader
-     * 反射（NPatch/LSPosed 的 PathClassLoader dexElements[].path 含模块 APK 绝对
-     * 路径）→ 类 codeSource location（最后兜底，Android 上可能为 null）。
+     * 优先级：Context.getApplicationInfo → [moduleApkPathHint]（XposedModule 注入）
+     * → ClassLoader 反射 → 类 codeSource location。
      */
     @JvmStatic
     fun resolveModuleApkPath(context: Context?): String? {
@@ -121,9 +122,10 @@ object NativeBridge {
             try {
                 return context.packageManager.getApplicationInfo(MODULE_PKG, 0).sourceDir
             } catch (_: Throwable) {
-                // Android 11+ 包可见性：游戏进程常查不到模块包，fallthrough 到反射
+                // 包可见性或早于 PackageManager 就绪时回落到 hint/反射
             }
         }
+        moduleApkPathHint?.takeIf { File(it).isFile }?.let { return it }
         findModuleApkPathFromClassLoader()?.let { return it }
         return try {
             val location = NativeBridge::class.java.protectionDomain?.codeSource?.location

@@ -34,7 +34,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,15 +60,10 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import tools.alamobile.mod.BuildConfig
 import tools.alamobile.mod.EulaManager
-import tools.alamobile.mod.App
-import tools.alamobile.mod.ConnectionState
 import tools.alamobile.mod.LsposedStatus
 import tools.alamobile.mod.ui.EulaDialog
 import tools.alamobile.mod.ui.LoginGateCoordinator
@@ -82,25 +76,22 @@ import tools.alamobile.mod.update.UpdateInfo
 import tools.alamobile.mod.update.UpdatePreferences
 import tools.alamobile.mod.util.COEXISTENCE_PKG
 import tools.alamobile.mod.util.GameVersionStatus
-import tools.alamobile.mod.util.NPatchManagerStatus
+import tools.alamobile.mod.util.SUPPORTED_COEX_FIX
+import tools.alamobile.mod.util.SUPPORTED_VERSION_NAME
 import tools.alamobile.mod.util.checkGameVersion
-import tools.alamobile.mod.util.checkNPatchManagerStatus
 import tools.alamobile.mod.util.openExternalUrl
 import tools.alamobile.mod.util.MODULE_QQ_GROUP_CODE
 import tools.alamobile.mod.util.MODULE_QQ_GROUP_FALLBACK_URL
 import tools.alamobile.mod.util.openQqGroup
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.MiuixPopupHost
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -153,14 +144,8 @@ fun OverviewPagerMiuix(
 
     // ── 游戏版本检测状态 ──
     // 每次启动 ConfigActivity 都自动检测共存版安装情况与版本适配。
-    // 官版已停止维护（2026-10-18），不再检测。
     // null 表示检测中（胶囊不显示，避免闪烁）。
     var coexistenceStatus by remember { mutableStateOf<GameVersionStatus?>(null) }
-
-    // ── NPatch 管理器检测状态（2026-10-25）──
-    // 与游戏包版本**正交**：游戏包 Fix 2 却配着旧 NPatch 是真实存在的组合，
-    // 合成一个胶囊就丢失了"哪个组件有问题"。null 同上（检测中不显示）。
-    var npatchStatus by remember { mutableStateOf<NPatchManagerStatus?>(null) }
 
     // 启动时自动检查更新 + 清理旧 APK
     LaunchedEffect(Unit) {
@@ -170,10 +155,6 @@ fun OverviewPagerMiuix(
         // 游戏版本检测（IO 线程，PackageManager 查询）
         coexistenceStatus = withContext(Dispatchers.IO) {
             checkGameVersion(context, COEXISTENCE_PKG)
-        }
-        // NPatch 管理器检测（独立维度，同 IO 线程）
-        npatchStatus = withContext(Dispatchers.IO) {
-            checkNPatchManagerStatus(context)
         }
 
         // 更新检查不在此处跑：EULA 首次未同意时本 LaunchedEffect 跑完即死，若把
@@ -219,19 +200,8 @@ fun OverviewPagerMiuix(
                         title = "Ala Mobile Tool",
                         scrollBehavior = scrollBehavior,
                     )
-                    // 游戏版本检测胶囊行：叠加在 TopAppBar 之上，位于大标题上方空白处，左端对齐。
-                    // 两个胶囊并排：游戏包 / NPatch 管理器（两个独立维度，各自显示状态）。
-                    // 显示条件 = 任一检测完成（避免闪烁）；单个未完成时 NPatchCapsule 自己 return。
-                    // 动态计算 top offset：
-                    //   可用空间 = CollapsedHeight(52dp) - 胶囊高度
-                    //   topOffset = 状态栏高度 + 可用空间 / 2
-                    // 读取设备实际状态栏高度，适配所有设备。
-                    //
-                    // 收缩/恢复动画用 Animatable 做非对称过渡，避免与小标题 spring 动画重叠：
-                    //   下滑（fraction > 0）：snapTo(0) 即时隐藏，不给小标题重叠的机会。
-                    //   上滑恢复（fraction == 0）：延迟 350ms 等小标题 spring 完全淡出后 animateTo(1)。
-                    //     fraction 持续变化时 delay 被反复取消，直到 fraction 停在 0 后 delay 才等完。
-                    if (coexistenceStatus != null || npatchStatus != null) {
+                    // 游戏版本检测胶囊：叠加在 TopAppBar 之上，位于大标题上方空白处，左端对齐。
+                    if (coexistenceStatus != null) {
                         val fraction = scrollBehavior.state.collapsedFraction
                         val capsuleAlpha = remember { Animatable(1f) }
                         LaunchedEffect(fraction) {
@@ -261,16 +231,10 @@ fun OverviewPagerMiuix(
                         ) {
                             coexistenceStatus?.let {
                                 VersionCapsule(
-                                    // 文案用短名「Ala Mobile」而非「Ala Mobile Pro」：
-                                    // 胶囊行在窄屏上总宽约 316dp（8.0.6 Fix 3 已适配态），
-                                    // 320dp 屏几乎贴边、更窄的设备会溢出裁掉右侧 NPatch 胶囊。
-                                    // 去掉 "Pro" 省约 15dp，配合右端 12dp padding 可覆盖 320dp 屏。
-                                    // 应用全名仍在 README / 安装说明里，这里只是空间受限的显示。
                                     label = "Ala Mobile",
                                     status = it
                                 )
                             }
-                            NPatchCapsule(status = npatchStatus)
                         }
                     }
                 }
@@ -341,7 +305,7 @@ fun OverviewPagerMiuix(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ActivationCard(eulaAccepted = eulaAccepted)
+                        ActivationCard()
                         DeviceInfoCard()
                         LinksCard(
                             onCheckUpdate = {
@@ -464,91 +428,16 @@ private fun resultLabel(r: UpdateCheckResult): String = when (r) {
 }
 
 @Composable
-private fun ActivationCard(eulaAccepted: Boolean) {
+private fun ActivationCard() {
     val context = LocalContext.current
-    // 照搬 KernelSU HomeScreen：初始状态用 null（不阻塞），LaunchedEffect 里异步加载。
-    // evaluate() 是纯同步快速检测（文件存在性检查），首次组合时在 IO 线程执行。
     var status by remember { mutableStateOf<LsposedStatus.Status?>(null) }
-    // NPatch 管理器是否已安装。未安装时不允许弹 Non-root 确认弹窗，
-    // 点击卡片改为 Toast 提示"未检测到 LSPosed 或 NPatch 框架"。
-    var npatchInstalled by remember { mutableStateOf(false) }
-    var showNonRootDialog by remember { mutableStateOf(false) }
-    // OverlayDialog 的 show 驱动退出动画：关闭时先把 dialogVisible 翻 false 触发动画，
-    // onDismissFinished 回调里再清 showNonRootDialog（真正移除 composable）+ 执行副作用。
-    var dialogVisible by remember { mutableStateOf(false) }
-    // 区分关闭原因，onDismissFinished 里据此执行不同副作用。
-    var pendingAction by remember { mutableStateOf<() -> Unit>({ }) }
     val isDark = isSystemInDarkTheme()
 
-    // 首次检测 + 弹窗：顺序执行，用 connectionState 等待 service 稳定（2s），
-    // 替代原来的 evaluate(awaitService=true) 3s 轮询。npatchInstalled 在弹窗前已设置，无竞态。
-    //
-    // **运行时单次持久化**：detectOnce 非 INACTIVE（LSPOSED/NONROOT）立即写缓存固定；
-    // INACTIVE 不写缓存，留给下面 LaunchedEffect(connectionState) 事件驱动补刷新
-    //（service 可能晚到，补上 LSPOSED 后写缓存固定）。5s 超时 forceSettle 兜底。
-    // 缓存写入后（isDetectionDone=true）本次会话状态完全固定，直到下次冷启动。
     LaunchedEffect(Unit) {
-        // NPatch 管理器安装检测（IO 线程，PackageManager 查询）。
-        npatchInstalled = withContext(Dispatchers.IO) {
-            LsposedStatus.isNpatchInstalled(context)
-        }
-        // 等 connectionState 稳定（Connecting → Connected/Disconnected），最多 2s。
-        // 参照 AdClose AppRepository: withTimeoutOrNull { connectionState.first { !is Connecting } }。
-        withTimeoutOrNull(2000L) {
-            App.connectionState.first { it !is ConnectionState.Connecting }
-        }
-        // detectOnce：非 INACTIVE 立即写缓存固定；INACTIVE 不写，等事件驱动补刷新。
-        val evaluated = withContext(Dispatchers.IO) { LsposedStatus.detectOnce(context) }
-        status = evaluated
-        // 弹窗条件与原逻辑一致：INACTIVE + EULA 已同意 + NPatch 已安装。
-        if (evaluated == LsposedStatus.Status.INACTIVE && eulaAccepted && npatchInstalled) {
-            showNonRootDialog = true
-            dialogVisible = true
-            LoginGateCoordinator.activationPending = true
-        }
-        // 超时兜底：2s 等待 + 3s = 5s 总窗口后，如果还没写缓存（INACTIVE 等事件驱动
-        // 但 service 一直没绑上），强制固定为 INACTIVE，避免状态一直不固定。
-        delay(3000)
-        if (!LsposedStatus.isDetectionDone()) {
-            LsposedStatus.forceSettle(context)
-        }
+        status = withContext(Dispatchers.IO) { LsposedStatus.evaluate(context) }
     }
 
-    // 事件驱动：service 后到时补刷新 status + 弹窗。
-    // isDetectionDone 守护：缓存已写入（LSPOSED/NONROOT/超时 INACTIVE）后跳过，
-    // 状态固定不再变——这是"运行时单次持久化"的核心。
-    // 缓存未写入时（首次检测 INACTIVE，service 可能晚到），事件驱动补刷新：
-    // service 绑上 → detectOnce → LSPOSED → 写缓存固定 + 关弹窗。
-    val connectionState by App.connectionState.collectAsState()
-    LaunchedEffect(connectionState) {
-        if (LsposedStatus.isDetectionDone()) return@LaunchedEffect
-        when (val state = connectionState) {
-            is ConnectionState.Connected -> {
-                val evaluated = withContext(Dispatchers.IO) { LsposedStatus.detectOnce(context) }
-                status = evaluated
-                if (evaluated == LsposedStatus.Status.LSPOSED) {
-                    showNonRootDialog = false
-                    dialogVisible = false
-                    LoginGateCoordinator.activationPending = false
-                }
-            }
-            is ConnectionState.Disconnected -> { }
-            is ConnectionState.Connecting -> { }
-        }
-    }
-
-    // EULA 同意后补弹：eulaAccepted 从 false→true 时若仍 INACTIVE，触发弹窗。
-    // 用会话缓存的 status 判断（冷启动检测结果，本次会话固定）。
-    LaunchedEffect(eulaAccepted) {
-        if (eulaAccepted && status == LsposedStatus.Status.INACTIVE && npatchInstalled) {
-            showNonRootDialog = true
-            dialogVisible = true
-            LoginGateCoordinator.activationPending = true
-        }
-    }
-
-    // status 为 null 时显示加载态，避免 null 检查导致的颜色闪烁。
-    val activated = status != null && status != LsposedStatus.Status.INACTIVE
+    val activated = status == LsposedStatus.Status.NONROOT
     val cardColor = if (activated) {
         if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4)
     } else {
@@ -560,9 +449,9 @@ private fun ActivationCard(eulaAccepted: Boolean) {
     val titleText = if (status == null) "检测中..." else if (activated) "已激活" else "未激活"
     val descText = when (status) {
         null -> "正在检测模块激活状态"
-        LsposedStatus.Status.LSPOSED -> "模块已通过 LSPosed 加载"
         LsposedStatus.Status.NONROOT -> "模块已通过 NPatch 免 Root 框架加载"
-        LsposedStatus.Status.INACTIVE -> "点击确认是否使用了免 Root 框架"
+        LsposedStatus.Status.INACTIVE ->
+            "请先安装内置免配置版游戏（$SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX）"
     }
 
     Card(
@@ -572,16 +461,11 @@ private fun ActivationCard(eulaAccepted: Boolean) {
         colors = CardDefaults.defaultColors(color = cardColor),
         onClick = {
             if (status == LsposedStatus.Status.INACTIVE) {
-                if (npatchInstalled) {
-                    showNonRootDialog = true
-                    dialogVisible = true
-                } else {
-                    android.widget.Toast.makeText(
-                        context,
-                        "未检测到 LSPosed 或 NPatch 框架，请确认是否已安装",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
+                android.widget.Toast.makeText(
+                    context,
+                    "请先安装最新版内置免配置游戏（Ala Mobile Pro $SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX）",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
         },
         showIndication = true,
@@ -621,75 +505,6 @@ private fun ActivationCard(eulaAccepted: Boolean) {
             }
         }
     }
-
-    if (showNonRootDialog) {
-        NonRootConfirmDialog(
-            show = dialogVisible,
-            onConfirm = {
-                // 先把 visible 翻 false 触发退出动画，动画结束后 onDismissFinished 执行真正逻辑
-                pendingAction = {
-                    LsposedStatus.confirmNonRoot(context)
-                    // confirmNonRoot 已写会话缓存 NONROOT，evaluate 读缓存立即生效。
-                    // 本次会话状态固定为 NONROOT，下次冷启动检测到 LSPosed 再覆盖。
-                    status = LsposedStatus.evaluate(context)
-                }
-                // 确认（=用户已处理）：立即解除登录门控阻塞，不必等退出动画。
-                dialogVisible = false
-                LoginGateCoordinator.activationPending = false
-            },
-            onDismiss = {
-                pendingAction = { }
-                dialogVisible = false
-                LoginGateCoordinator.activationPending = false
-            },
-            onDismissFinished = {
-                showNonRootDialog = false
-                pendingAction()
-            }
-        )
-    }
-}
-
-@Composable
-private fun NonRootConfirmDialog(
-    show: Boolean,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-    onDismissFinished: () -> Unit
-) {
-    OverlayDialog(
-        show = show,
-        title = "NPatch 作用域确认",
-        onDismissRequest = onDismiss,
-        onDismissFinished = onDismissFinished,
-        content = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // 正文左对齐，与 EulaDialog 的条款正文排版一致。
-                Text(
-                    text = "您是否已经在 NPatch 管理器中对游戏开启了本模块的作用域？",
-                    fontSize = 14.sp
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TextButton(
-                        text = "否",
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(20.dp))
-                    TextButton(
-                        text = "是",
-                        onClick = onConfirm,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.textButtonColorsPrimary()
-                    )
-                }
-            }
-        }
-    )
 }
 
 @Composable

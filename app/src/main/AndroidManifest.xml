@@ -19,15 +19,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!--
-        NPatch 配置同步：模块进程（ConfigActivity）通过 ContentResolver.call
-        调 content://top.nkbe.npatch.remote 拿可写 IXposedService binder，
-        把配置写进 NPatch 管理器的 NPatchRemoteStore；游戏进程的
-        getRemotePreferences() 经 ManagerRemoteServiceBridge 读同一份。
-        Android 11+ 包可见性要求显式声明 queries 才能 resolve 到 NPatch 的
-        ContentProvider（模块没有也不该申请 QUERY_ALL_PACKAGES）。
+        跨包可见性：模块进程需要读取共存版游戏（com.Takotsubo.AlamobileFormula）
+        的包信息与内置 NPatch metadata（Android 11+ 包可见性约束）。
     -->
     <queries>
-        <package android:name="top.nkbe.npatch" />
         <package android:name="com.Takotsubo.AlamobileFormula" />
         <!--
             头像选图需要自行汇总候选 App（见 AvatarScreen.kt 的 ChooserImageContract）：
@@ -87,7 +82,7 @@
         -->
         <provider
             android:name=".config.ConfigProvider"
-            android:authorities="tools.alamobile.mod.config"
+            android:authorities="${applicationId}.config"
             android:exported="true" />
 
         <!--

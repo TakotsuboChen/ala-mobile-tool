@@ -1,7 +1,8 @@
 # 跨进程数据通道调研（模块进程 → 游戏进程）
 
-> 状态：**活跃** · 最后编纂：2026-10-28
+> 状态：**活跃** · 最后编纂：2026-12-02
 > 一句话结论：模块进程 → 游戏进程的跨进程通道裁决：`Android/media` 跨包文件是唯一在三重约束下仍可达的通道，Remote Preferences 的 `remove()` 在 LSPosed 与 NPatch 两侧都不生效。**`saved_at` 只代表「最后一次全量配置写入」——局部写（position）刷新它会让陈旧配置赢得仲裁（§10a）。**
+> ⚠️ **单轨演化注记（2026-12-02，`1.0.6 Alpha 1` / `8.1.0 Fix 1` 起）**：游戏内置免管理器 NPatch 淘汰了 `top.nkbe.npatch` 与 LSPosed 后，下文 §4–§6 中的 Remote Preferences / `XposedService` 写入通道已从模块代码移除；游戏端通过 `<queries>` 直通 `${applicationId}.config`（`ConfigProvider`）+ `Android/media` 信箱与定向广播，无需再经过外部管理器中转（详见 [`BUILTIN_NPATCH_DESIGN.md`](../design/BUILTIN_NPATCH_DESIGN.md)）。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 

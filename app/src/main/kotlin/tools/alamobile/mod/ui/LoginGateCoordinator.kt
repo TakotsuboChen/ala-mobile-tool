@@ -39,13 +39,10 @@ object LoginGateCoordinator {
     /** 强制更新弹窗待处理（更新优先于登录，挡住门控）。 */
     var updateBlocking: Boolean by mutableStateOf(false)
 
-    /** NPatch 激活确认弹窗展示中（激活询问优先于登录，挡住门控）。 */
-    var activationPending: Boolean by mutableStateOf(false)
-
     /**
      * 登录门控是否可激活（锁围场页 + 弹窗）。
      * @param loggedIn 围场登录态（PaddockViewModel.uiState.loggedIn）。
      */
     fun canGate(loggedIn: Boolean): Boolean =
-        !loggedIn && eulaDone && updateCheckDone && !updateBlocking && !activationPending
+        !loggedIn && eulaDone && updateCheckDone && !updateBlocking
 }

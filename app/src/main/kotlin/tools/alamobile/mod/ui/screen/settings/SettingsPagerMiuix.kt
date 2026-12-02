@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Update
@@ -50,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.EulaManager
-import tools.alamobile.mod.LsposedStatus
 import tools.alamobile.mod.ui.EulaDialog
 import tools.alamobile.mod.update.UpdatePreferences
 import tools.alamobile.mod.util.LogExporter
@@ -291,24 +289,8 @@ fun SettingsPagerMiuix(
                             }
                         }
 
-                        // ── 组 3: 激活 / 协议 ──
+                        // ── 组 3: 协议 ──
                         Card(modifier = Modifier.fillMaxWidth()) {
-                            ArrowPreference(
-                                title = "清除激活标记",
-                                summary = "删除 LSPosed / Non-root 激活状态缓存",
-                                startAction = {
-                                    Icon(
-                                        Icons.Rounded.Delete,
-                                        modifier = Modifier.padding(end = 6.dp),
-                                        contentDescription = null,
-                                        tint = colorScheme.onBackground
-                                    )
-                                },
-                                onClick = {
-                                    LsposedStatus.clearAll(context)
-                                    Toast.makeText(context, "已清除激活标记", Toast.LENGTH_SHORT).show()
-                                }
-                            )
                             ArrowPreference(
                                 title = "用户协议",
                                 summary = "重新查看并确认用户协议",

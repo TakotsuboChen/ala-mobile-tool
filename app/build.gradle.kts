@@ -98,8 +98,8 @@ android {
         applicationId = "tools.alamobile.mod"
         minSdk = 26
         targetSdk = 35
-        versionCode = 105300
-        versionName = "1.0.5"
+        versionCode = 106110
+        versionName = "1.0.6 Alpha 1"
 
         // 构建指纹（见文件头注释）。日志环境块据此打出"这个包是什么时候、
         // 从哪个提交构建的"——版本号复用期间这是唯一的构建时间判据。
@@ -245,9 +245,8 @@ android {
 }
 
 dependencies {
-    // Xposed
+    // Xposed（游戏进程由内置 NPatch Loader 注入 libxposed API 102）
     compileOnly(libs.libxposed.api)
-    implementation(libs.libxposed.service)
 
     // Compose (BOM 统一版本)
     implementation(platform(libs.androidx.compose.bom))

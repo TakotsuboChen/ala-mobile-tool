@@ -1,7 +1,8 @@
 # NPatch 缓存问题导致的启动闪退 — 调查记录
 
-> 状态：**活跃** · 最后编纂：2026-11-03
+> 状态：**活跃** · 最后编纂：2026-12-02
 > 一句话结论：NPatch 五个症状各异、根因不同的启动问题（Bug A 缓存损坏 / B 缓存可写 / C 服务未就绪 / D R8 折叠 / **E 作用域未勾选**），排查前先对号入座——A/B 崩溃都在模块加载之前，与模块本身无关。
+> ⚠️ **架构变更注记（2026-12-02，`1.0.6 Alpha 1` / `8.1.0 Fix 1` 起）**：自全面单轨化切换到游戏内置免管理器 `NPatch 875`（`useManager=false, builtinExternalModule=true`）后，**Bug C（外置管理器未保活）与 Bug E（作用域未勾选）已从结构上淘汰**（见 [`BUILTIN_NPATCH_DESIGN.md`](../design/BUILTIN_NPATCH_DESIGN.md)）；但 `code_cache/<hash>.apk` 解包路径仍存在，Bug A/B 的诊断指纹作为长期资产保留。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 

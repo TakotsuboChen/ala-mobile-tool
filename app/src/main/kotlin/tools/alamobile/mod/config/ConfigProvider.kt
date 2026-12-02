@@ -23,7 +23,7 @@ import java.io.File
 class ConfigProvider : ContentProvider() {
 
     companion object {
-        const val AUTHORITY = "tools.alamobile.mod.config"
+        val AUTHORITY: String = "${tools.alamobile.mod.BuildConfig.APPLICATION_ID}.config"
         const val READ_METHOD = "read_config"
         const val READ_TOKEN_METHOD = "read_token"
         const val KEY_JSON = "json"
