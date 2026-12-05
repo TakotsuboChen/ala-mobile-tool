@@ -19,6 +19,7 @@
 #include "hud_hide_hook.h"
 #include "lap_hook.h"
 #include "crash_hook.h"
+#include "livery_hook.h"
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -895,4 +896,52 @@ Java_tools_alamobile_mod_NativeBridge_queryKerbHaptic(JNIEnv *env, jclass clazz,
     jfloat rbuf = rate;
     (*env)->SetFloatArrayRegion(env, outLevel, 0, 1, &lbuf);
     (*env)->SetFloatArrayRegion(env, outRate, 0, 1, &rbuf);
+}
+
+// 涂装注入与导出防护 hooks 安装（游戏进程早期安装，覆盖主菜单与赛道加载）。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
+                                                   jlong get_livery, jlong load_set_livery,
+                                                   jlong load_custom_helmet, jlong load_custom_suit,
+                                                   jlong pp_get_int1, jlong pp_get_int2,
+                                                   jlong pp_has_key, jlong export_livery,
+                                                   jstring media_dir) {
+    (void) clazz;
+    const char *dir = (media_dir != NULL) ? (*env)->GetStringUTFChars(env, media_dir, NULL) : NULL;
+    livery_hook_config_t cfg = {
+        .customized_liveries_get_livery_offset = (uintptr_t) get_livery,
+        .save_load_load_set_livery_offset = (uintptr_t) load_set_livery,
+        .save_load_load_custom_helmet_offset = (uintptr_t) load_custom_helmet,
+        .save_load_load_custom_suit_offset = (uintptr_t) load_custom_suit,
+        .player_prefs_get_int1_offset = (uintptr_t) pp_get_int1,
+        .player_prefs_get_int2_offset = (uintptr_t) pp_get_int2,
+        .player_prefs_has_key_offset = (uintptr_t) pp_has_key,
+        .import_export_export_livery_offset = (uintptr_t) export_livery,
+        .media_dir = dir,
+    };
+    jboolean ok = livery_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+    if (dir != NULL) {
+        (*env)->ReleaseStringUTFChars(env, media_dir, dir);
+    }
+    return ok;
+}
+
+// 更新涂装读取基准目录（例如 Context 就绪后刷新为真实 external media 路径）。
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setLiveryMediaDir(JNIEnv *env, jclass clazz, jstring media_dir) {
+    (void) clazz;
+    if (media_dir == NULL) return;
+    const char *dir = (*env)->GetStringUTFChars(env, media_dir, NULL);
+    if (dir != NULL) {
+        livery_set_media_dir(dir);
+        (*env)->ReleaseStringUTFChars(env, media_dir, dir);
+    }
+}
+
+// 强制立即重读 active_equipped.json 与 trial_override.json。
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_reloadLiveries(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    livery_reload_configs();
 }

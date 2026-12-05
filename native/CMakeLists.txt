@@ -36,6 +36,8 @@ add_library(
     src/dlc_guard_hook.c
     src/fps_unlock_hook.c
     src/crash_hook.c
+    src/aliv_crypto.c
+    src/livery_hook.c
 )
 
 find_library(log-lib log)

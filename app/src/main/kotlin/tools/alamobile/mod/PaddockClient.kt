@@ -398,6 +398,11 @@ object PaddockClient {
         /** 服务端下发的版本化头像 URL（?v=）；旧版服务端无此字段为空串 */
         val avatarUrl: String = "",
         val totalPoints: Long = 0,
+        val isLiveryModerator: Boolean = false,
+        val modPendingSubmissions: Int = 0,
+        val modPendingFeedbacks: Int = 0,
+        val activeClaimedSubmissionId: String = "",
+        val activeClaimExpiresAtMs: Long = 0L,
     )
 
     fun fetchMe(): MeResult {
@@ -418,6 +423,11 @@ object PaddockClient {
                         hasAvatar = j.optBoolean("has_avatar"),
                         avatarUrl = avatarUrl,
                         totalPoints = j.optLong("total_points"),
+                        isLiveryModerator = j.optBoolean("is_livery_moderator", false),
+                        modPendingSubmissions = j.optInt("mod_pending_submissions", 0),
+                        modPendingFeedbacks = j.optInt("mod_pending_feedbacks", 0),
+                        activeClaimedSubmissionId = if (j.isNull("active_claimed_submission_id")) "" else j.optString("active_claimed_submission_id", ""),
+                        activeClaimExpiresAtMs = if (j.isNull("active_claim_expires_at_ms")) 0L else j.optLong("active_claim_expires_at_ms", 0L),
                     )
                 }
                 code == 401 -> MeResult(ok = false, needRelogin = true)
@@ -434,6 +444,10 @@ object PaddockClient {
 
     /** 当前内存 token（flush 兜底用），不读文件。 */
     fun peekAuthToken(): String? = authToken
+
+    fun currentServerBase(): String = serverBase
+
+    fun peekContext(): Context? = appContext
 
     /**
      * 模块 App 侧：把已恢复的登录态补写回跨包信箱（[App.onServiceBind] 兜底调用）。

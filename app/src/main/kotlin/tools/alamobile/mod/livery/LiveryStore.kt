@@ -1,0 +1,1232 @@
+package tools.alamobile.mod.livery
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.util.LruCache
+import androidx.core.content.edit
+import androidx.core.graphics.scale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import tools.alamobile.mod.config.CrossPkgMailbox
+import tools.alamobile.mod.util.Logger
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
+/**
+ * 涂装本地索引、已下载包缓存、装配槽位表、审核员临时试用槽与 PNG 本地格式校验。
+ *
+ * 磁盘存储安全模型（防入门玩机党 / Root 查文件提取）：
+ * - 下载的所有高清涂装文件均为 `ALIV1`（AES-256-GCM 密文容器 `.aliv`），
+ *   保存在 `/sdcard/Android/media/com.Takotsubo.AlamobileFormula/liveries/blobs/<itemId>.aliv`。
+ * - 磁盘上绝不落地任何明文 `.png` / `.tga` / `.jpg` 原图。
+ * - 游戏进程 `libala-core.so` 直接读取 `trial_override.json`（优先）与 `active_equipped.json`，
+ *   在内存中完成 AES-GCM 解密并通过 Unity `Texture2D` / `ImageConversion.LoadImage` 注入。
+ */
+data class LiveryBadgeCounts(
+    val downloadedCount: Int = 0,
+    val downloadUpdates: Int = 0,
+    val uploadAlerts: Int = 0,
+    val feedbackAlerts: Int = 0,
+    val modPending: Int = 0,
+    val modPendingSubmissions: Int = 0,
+    val modPendingFeedbacks: Int = 0,
+) {
+    val totalMine: Int get() = downloadUpdates + uploadAlerts + feedbackAlerts + modPending
+}
+
+object LiveryStore {
+    private const val TAG = "LiveryStore"
+    private const val PREFS_NAME = "livery_prefs"
+    private const val KEY_GUIDE_ACCEPTED_VER = "guide_accepted_ver"
+    private const val KEY_SEEN_VIOLATION_TOKENS = "seen_violation_tokens"
+    private const val KEY_SEEN_FEEDBACK_TOKENS = "seen_feedback_tokens"
+    private const val KEY_SEEN_BAN_TOKEN = "seen_ban_token"
+    private const val DOWNLOADS_FILE = "livery_downloads.json"
+    private const val EQUIPPED_FILE = "livery_equipped.json"
+
+    private const val MAILBOX_ACTIVE_JSON = "liveries/active_equipped.json"
+    private const val MAILBOX_TRIAL_JSON = "liveries/trial_override.json"
+
+    private val lock = Any()
+    private val _badges = MutableStateFlow(LiveryBadgeCounts())
+    val badges: StateFlow<LiveryBadgeCounts> = _badges.asStateFlow()
+
+    private var lastSubmissions: List<MySubmissionInfo> = emptyList()
+    private var lastFeedbacks: List<MyFeedbackInfo> = emptyList()
+    private var lastPermissions: LiveryPermissions = LiveryPermissions()
+    private var cachedModQueue: List<ModSubmissionInfo> = emptyList()
+    private val localPreviewCache = object : LruCache<String, Bitmap>(32) {
+        override fun sizeOf(key: String, value: Bitmap): Int = 1
+    }
+
+    fun hasAcceptedGuide(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt(KEY_GUIDE_ACCEPTED_VER, 0) >= LiveryConstants.LIVERY_GUIDE_VERSION
+    }
+
+    fun markGuideAccepted(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putInt(KEY_GUIDE_ACCEPTED_VER, LiveryConstants.LIVERY_GUIDE_VERSION)
+        }
+    }
+
+    // ── 红点角标状态与已读持久化（下载更新 / 打回待编辑 / 违规删除与处罚）──
+
+    private fun violationEventToken(sub: MySubmissionInfo): String =
+        "${sub.id}:${sub.reviewedAt ?: sub.updatedAt}"
+
+    private fun banEventToken(perms: LiveryPermissions): String? =
+        if (perms.banStatus != "active") {
+            "${perms.banStatus}|${perms.banUntil.orEmpty()}|${perms.banReason}"
+        } else {
+            null
+        }
+
+    private fun loadSeenViolationTokensLocked(context: Context): HashSet<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return HashSet(prefs.getStringSet(KEY_SEEN_VIOLATION_TOKENS, emptySet()) ?: emptySet())
+    }
+
+    private fun loadSeenBanTokenLocked(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_SEEN_BAN_TOKEN, "") ?: ""
+    }
+
+    private fun loadSeenFeedbackTokensLocked(context: Context): HashSet<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return HashSet(prefs.getStringSet(KEY_SEEN_FEEDBACK_TOKENS, emptySet()) ?: emptySet())
+    }
+
+    private fun feedbackEventToken(fb: MyFeedbackInfo): String =
+        "${fb.id}:${fb.status}:${fb.handledAt ?: fb.updatedAt}"
+
+    fun currentPermissions(): LiveryPermissions = synchronized(lock) { lastPermissions }
+
+    fun refreshDownloadBadgeFromLocal(context: Context) {
+        val list = loadDownloads(context)
+        val updates = list.count { it.remoteVersion > it.downloadedVersion }
+        _badges.update { it.copy(downloadedCount = list.size, downloadUpdates = updates) }
+    }
+
+    private fun computeUploadAlertsLocked(
+        context: Context,
+        submissions: List<MySubmissionInfo>,
+        permissions: LiveryPermissions,
+    ): Int {
+        val rejectedCount = submissions.count { it.status == "rejected_editable" }
+        val seenViolations = loadSeenViolationTokensLocked(context)
+        val unseenViolations = submissions.filter {
+            it.status == "deleted_violation" && violationEventToken(it) !in seenViolations
+        }
+        val unseenViolationCount = unseenViolations.size
+        val hasUnseenPenalizedViolation = unseenViolations.any { it.penaltyKind != "none" }
+        val banToken = banEventToken(permissions)
+        val unseenBanCount = if (banToken != null) {
+            if (banToken != loadSeenBanTokenLocked(context) && !hasUnseenPenalizedViolation) 1 else 0
+        } else {
+            if (loadSeenBanTokenLocked(context).isNotEmpty()) {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                    putString(KEY_SEEN_BAN_TOKEN, "")
+                }
+            }
+            0
+        }
+        return rejectedCount + unseenViolationCount + unseenBanCount
+    }
+
+    fun updateModPendingFromCatalog(subsCount: Int, feedbacksCount: Int, totalCount: Int? = null) {
+        val subs = subsCount.coerceAtLeast(0)
+        val fbs = feedbacksCount.coerceAtLeast(0)
+        val tot = (totalCount ?: (subs + fbs)).coerceAtLeast(0)
+        _badges.update {
+            it.copy(
+                modPending = tot,
+                modPendingSubmissions = subs,
+                modPendingFeedbacks = fbs,
+            )
+        }
+    }
+
+    fun updateModPendingBadge(count: Int) {
+        val safe = count.coerceAtLeast(0)
+        _badges.update { it.copy(modPending = safe) }
+    }
+
+    fun updateModPendingFromQueue(queue: List<ModSubmissionInfo>) {
+        val subs = queue.count { it.status == "pending" }
+        _badges.update {
+            it.copy(
+                modPendingSubmissions = subs,
+                modPending = subs + it.modPendingFeedbacks,
+            )
+        }
+    }
+
+    fun clearModeratorBadges() {
+        _badges.update {
+            it.copy(
+                modPending = 0,
+                modPendingSubmissions = 0,
+                modPendingFeedbacks = 0,
+            )
+        }
+    }
+
+    fun updateModPendingFeedbacksFromQueue(feedbacks: List<ModFeedbackInfo>) {
+        val fbs = feedbacks.count { it.status == "pending" }
+        _badges.update {
+            it.copy(
+                modPendingFeedbacks = fbs,
+                modPending = it.modPendingSubmissions + fbs,
+            )
+        }
+    }
+
+    fun cacheModQueue(queue: List<ModSubmissionInfo>) = synchronized(lock) {
+        cachedModQueue = queue.toList()
+    }
+
+    fun findCachedModSubmission(id: String): ModSubmissionInfo? = synchronized(lock) {
+        cachedModQueue.firstOrNull { it.id == id }
+    }
+
+    fun updateUploadBadge(
+        context: Context,
+        submissions: List<MySubmissionInfo>? = null,
+        permissions: LiveryPermissions? = null,
+    ) = synchronized(lock) {
+        if (submissions != null) lastSubmissions = submissions
+        if (permissions != null) lastPermissions = permissions
+        val alerts = computeUploadAlertsLocked(context, lastSubmissions, lastPermissions)
+        _badges.update {
+            if (permissions != null && !permissions.isModerator) {
+                it.copy(
+                    uploadAlerts = alerts,
+                    modPending = 0,
+                    modPendingSubmissions = 0,
+                    modPendingFeedbacks = 0,
+                )
+            } else {
+                it.copy(uploadAlerts = alerts)
+            }
+        }
+    }
+
+    fun updateFeedbackBadge(
+        context: Context,
+        sentFeedbacks: List<MyFeedbackInfo>,
+        receivedFeedbacks: List<MyFeedbackInfo> = emptyList(),
+    ) = synchronized(lock) {
+        lastFeedbacks = sentFeedbacks
+        val seen = loadSeenFeedbackTokensLocked(context)
+        val sentTerminal = setOf(
+            "resolved",
+            "rejected",
+            "invalid_punished",
+            "forwarded_to_author",
+            "author_resolved",
+            "author_rejected",
+            "author_punished",
+        )
+        val unseenSent = sentFeedbacks.count {
+            it.status in sentTerminal && feedbackEventToken(it) !in seen
+        }
+        val pendingReceived = receivedFeedbacks.count { it.status == "forwarded_to_author" }
+        _badges.update { it.copy(feedbackAlerts = unseenSent + pendingReceived) }
+    }
+
+    fun markFeedbackNoticesSeen(
+        context: Context,
+        sentFeedbacks: List<MyFeedbackInfo>,
+        receivedFeedbacks: List<MyFeedbackInfo> = emptyList(),
+    ) = synchronized(lock) {
+        lastFeedbacks = sentFeedbacks
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val sentTerminal = setOf(
+            "resolved",
+            "rejected",
+            "invalid_punished",
+            "forwarded_to_author",
+            "author_resolved",
+            "author_rejected",
+            "author_punished",
+        )
+        val currentTokens = sentFeedbacks.asSequence()
+            .filter { it.status in sentTerminal }
+            .map { feedbackEventToken(it) }
+            .toList()
+        if (currentTokens.isNotEmpty()) {
+            val existing = loadSeenFeedbackTokensLocked(context)
+            val maxTotal = maxOf(200, currentTokens.size)
+            val keepOld = existing
+                .filter { it !in currentTokens }
+                .takeLast((maxTotal - currentTokens.size).coerceAtLeast(0))
+            val merged = LinkedHashSet<String>(keepOld.size + currentTokens.size).apply {
+                addAll(keepOld)
+                addAll(currentTokens)
+            }
+            prefs.edit { putStringSet(KEY_SEEN_FEEDBACK_TOKENS, merged) }
+        }
+        val pendingReceived = receivedFeedbacks.count { it.status == "forwarded_to_author" }
+        _badges.update { it.copy(feedbackAlerts = pendingReceived) }
+    }
+
+    fun markUploadNoticesSeen(
+        context: Context,
+        submissions: List<MySubmissionInfo>? = null,
+        permissions: LiveryPermissions? = null,
+    ) = synchronized(lock) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (submissions != null) {
+            lastSubmissions = submissions
+            val currentViolationTokens = submissions
+                .asSequence()
+                .filter { it.status == "deleted_violation" }
+                .map { violationEventToken(it) }
+                .toList()
+            if (currentViolationTokens.isNotEmpty()) {
+                val existing = loadSeenViolationTokensLocked(context)
+                val maxTotal = maxOf(200, currentViolationTokens.size)
+                val keepOld = existing
+                    .filter { it !in currentViolationTokens }
+                    .takeLast((maxTotal - currentViolationTokens.size).coerceAtLeast(0))
+                val merged = LinkedHashSet<String>(keepOld.size + currentViolationTokens.size).apply {
+                    addAll(keepOld)
+                    addAll(currentViolationTokens)
+                }
+                prefs.edit { putStringSet(KEY_SEEN_VIOLATION_TOKENS, merged) }
+            }
+        }
+        if (permissions != null) {
+            lastPermissions = permissions
+            prefs.edit { putString(KEY_SEEN_BAN_TOKEN, banEventToken(permissions) ?: "") }
+        }
+        val alerts = computeUploadAlertsLocked(context, lastSubmissions, lastPermissions)
+        _badges.update {
+            if (permissions != null && !permissions.isModerator) {
+                it.copy(
+                    uploadAlerts = alerts,
+                    modPending = 0,
+                    modPendingSubmissions = 0,
+                    modPendingFeedbacks = 0,
+                )
+            } else {
+                it.copy(uploadAlerts = alerts)
+            }
+        }
+    }
+
+    // ── 本地 PNG 校验与自动规范（魔数 + 1:1 比例 + 1024/2048 归一化 + ≤2MB 分级压缩）──
+
+    data class LocalPngCheckResult(
+        val bytes: ByteArray?,
+        val width: Int = 0,
+        val height: Int = 0,
+        val previewBitmap: Bitmap? = null,
+        val optimizationSummary: String? = null,
+        val error: String? = null,
+    )
+
+    fun readAndValidateLocalPng(
+        context: Context,
+        uri: Uri,
+        @Suppress("UNUSED_PARAMETER") slotType: String = "",
+    ): LocalPngCheckResult {
+        val processed = LiveryPngProcessor.processUri(context, uri)
+        return LocalPngCheckResult(
+            bytes = processed.bytes,
+            width = processed.width,
+            height = processed.height,
+            previewBitmap = processed.previewBitmap,
+            optimizationSummary = processed.optimizationSummary,
+            error = processed.error,
+        )
+    }
+
+    // ── 原创作品证明截图本地读取与 256×256 缩略图生成（支持 PNG / JPEG / WebP，上限 10MB）──
+
+    data class LocalProofCheckResult(
+        val bytes: ByteArray?,
+        val mimeType: String = "image/jpeg",
+        val fileName: String = "proof.jpg",
+        val previewBitmap: Bitmap? = null,
+        val error: String? = null,
+    )
+
+    fun readAndValidateProofImage(context: Context, uri: Uri): LocalProofCheckResult {
+        val maxProofBytes = 10 * 1024 * 1024
+        val bytes = try {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: Throwable) {
+            return LocalProofCheckResult(null, error = "无法读取所选截图: ${e.message}")
+        } ?: return LocalProofCheckResult(null, error = "无法打开所选截图")
+
+        if (bytes.size < 24) {
+            return LocalProofCheckResult(null, error = "截图文件过小或损坏")
+        }
+        if (bytes.size > maxProofBytes) {
+            return LocalProofCheckResult(null, error = "单张工程截图体积超过 10MB 上限")
+        }
+
+        val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        val isJpg = bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        val isWebp = bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) {
+            return LocalProofCheckResult(null, error = "仅支持 PNG / JPEG / WebP 截图文件")
+        }
+
+        val mime = when {
+            isPng -> "image/png"
+            isJpg -> "image/jpeg"
+            isWebp -> "image/webp"
+            else -> "image/jpeg"
+        }
+        val fName = when {
+            isPng -> "proof.png"
+            isWebp -> "proof.webp"
+            else -> "proof.jpg"
+        }
+
+        var sample = 1
+        while (maxOf(w, h) / (sample * 2) >= 256) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return LocalProofCheckResult(null, error = "截图像素解码失败")
+
+        val side = minOf(decoded.width, decoded.height)
+        val x0 = (decoded.width - side) / 2
+        val y0 = (decoded.height - side) / 2
+        val square = Bitmap.createBitmap(decoded, x0, y0, side, side)
+        val thumb = if (square.width != 256 || square.height != 256) {
+            square.scale(256, 256, true)
+        } else {
+            square
+        }
+        if (square !== decoded && square !== thumb) square.recycle()
+        if (decoded !== thumb) decoded.recycle()
+
+        return LocalProofCheckResult(
+            bytes = bytes,
+            mimeType = mime,
+            fileName = fName,
+            previewBitmap = thumb,
+        )
+    }
+
+    // ── .aliv 密文写盘与 SHA256 验证 ──
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun writeProductionBlob(itemId: String, encryptedBytes: ByteArray): String? {
+        val relPath = "liveries/blobs/$itemId.aliv"
+        var allOk = true
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            if (!CrossPkgMailbox.writeBytes(pkg, relPath, encryptedBytes)) {
+                allOk = false
+            }
+        }
+        return if (allOk) relPath else null
+    }
+
+    fun deleteUnusedBlobIfUnreferenced(context: Context, relPath: String, skipPackId: String? = null) {
+        if (relPath.isBlank()) return
+        val downloads = loadDownloads(context)
+        val stillUsedInDownload = downloads.any { p ->
+            p.packId != skipPackId && p.items.any { it.blobRelPath == relPath }
+        }
+        val stillEquipped = loadEquippedMap(context).values.any { !it.isLocal && it.blobRelPath == relPath }
+        if (!stillUsedInDownload && !stillEquipped) {
+            for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                CrossPkgMailbox.clear(pkg, relPath)
+            }
+        }
+    }
+
+    // ── 已下载套装索引 ──
+
+    fun loadDownloads(context: Context): List<DownloadedPackRecord> = synchronized(lock) {
+        val f = File(context.filesDir, DOWNLOADS_FILE)
+        if (!f.isFile) return emptyList()
+        return try {
+            val arr = JSONArray(f.readText())
+            (0 until arr.length()).mapNotNull { idx -> parseDownloadedPack(arr.optJSONObject(idx)) }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "loadDownloads failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    fun upsertDownloadedPack(context: Context, record: DownloadedPackRecord) = synchronized(lock) {
+        val existing = loadDownloads(context).toMutableList()
+        val idx = existing.indexOfFirst { it.packId == record.packId }
+        if (idx >= 0) existing[idx] = record else existing.add(0, record)
+        saveDownloadsLocked(context, existing)
+
+        // Sync any currently equipped slots pointing to items inside this pack.
+        val equipped = loadEquippedMap(context).toMutableMap()
+        var eqChanged = false
+        for (it in record.items) {
+            val key = LiveryConstants.slotKey(it.era, it.teamId, it.slotType)
+            val cur = equipped[key]
+            if (cur != null && !cur.isLocal && (cur.itemId == it.itemId || (cur.packId == record.packId && cur.slotType == it.slotType && cur.teamId == it.teamId))) {
+                equipped[key] = EquippedSlotRecord(
+                    era = it.era,
+                    teamId = it.teamId,
+                    slotType = it.slotType,
+                    carOrDriverId = it.carOrDriverId,
+                    paintMetallic = it.paintMetallic,
+                    finishMatte = it.finishMatte,
+                    itemId = it.itemId,
+                    packId = record.packId,
+                    packTitle = record.title,
+                    itemVersion = it.itemVersion,
+                    blobRelPath = it.blobRelPath,
+                    previewUrl = it.previewUrl,
+                )
+                eqChanged = true
+            }
+        }
+        if (eqChanged) {
+            saveEquippedMapLocked(context, equipped)
+        }
+        val updates = existing.count { it.remoteVersion > it.downloadedVersion }
+        _badges.update { it.copy(downloadedCount = existing.size, downloadUpdates = updates) }
+    }
+
+    fun updateRemoteVersions(context: Context, remoteByPack: Map<String, Pair<Long, String>>) = synchronized(lock) {
+        val list = loadDownloads(context).toMutableList()
+        var changed = false
+        for (i in list.indices) {
+            val info = remoteByPack[list[i].packId]
+            if (info != null) {
+                if (list[i].remoteVersion != info.first || list[i].title != info.second) {
+                    list[i] = list[i].copy(remoteVersion = info.first, title = info.second)
+                    changed = true
+                }
+            }
+        }
+        if (changed) saveDownloadsLocked(context, list)
+        val updates = list.count { it.remoteVersion > it.downloadedVersion }
+        _badges.update { it.copy(downloadedCount = list.size, downloadUpdates = updates) }
+    }
+
+    fun removeDownloadedPack(context: Context, packId: String, alsoUnequip: Boolean) = synchronized(lock) {
+        val list = loadDownloads(context).toMutableList()
+        val removed = list.firstOrNull { it.packId == packId }
+        list.removeAll { it.packId == packId }
+        saveDownloadsLocked(context, list)
+
+        if (alsoUnequip) {
+            val equipped = loadEquippedMap(context).toMutableMap()
+            val keysToRemove = equipped.filterValues { !it.isLocal && it.packId == packId }.keys.toList()
+            if (keysToRemove.isNotEmpty()) {
+                keysToRemove.forEach { equipped.remove(it) }
+                saveEquippedMapLocked(context, equipped)
+            }
+        }
+        removed?.items?.forEach { deleteUnusedBlobIfUnreferenced(context, it.blobRelPath, packId) }
+        val updates = list.count { it.remoteVersion > it.downloadedVersion }
+        _badges.update { it.copy(downloadedCount = list.size, downloadUpdates = updates) }
+    }
+
+    fun findDownloadedItemsForSlot(context: Context, era: Int, teamId: Int, slotType: String): List<DownloadedSlotRecord> =
+        loadDownloads(context).flatMap { it.items }.filter {
+            it.era == era && it.teamId == teamId && it.slotType == slotType
+        }
+
+    // ── 本地图片装配、256×256 预览缓存与清理 ──
+
+    fun peekLocalPreview(filePath: String): Bitmap? =
+        if (filePath.isBlank()) null else localPreviewCache.get(filePath)
+
+    fun loadLocalPreview(filePath: String): Bitmap? {
+        if (filePath.isBlank()) return null
+        localPreviewCache.get(filePath)?.let { return it }
+        val f = File(filePath)
+        if (!f.isFile) return null
+        return try {
+            BitmapFactory.decodeFile(f.absolutePath)?.also { bmp ->
+                localPreviewCache.put(filePath, bmp)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun deleteLocalSlotArtifacts(rec: EquippedSlotRecord?) {
+        if (rec == null || !rec.isLocal) return
+        if (rec.blobRelPath.startsWith("liveries/local/")) {
+            for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                CrossPkgMailbox.clear(pkg, rec.blobRelPath)
+            }
+        }
+        if (rec.previewUrl.isNotBlank()) {
+            localPreviewCache.remove(rec.previewUrl)
+            try {
+                val f = File(rec.previewUrl)
+                if (f.exists()) f.delete()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun resolveUriFileName(context: Context, uri: Uri): String {
+        if (uri.scheme == "content") {
+            try {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)?.trim().orEmpty()
+                            if (name.isNotBlank()) return name
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val segment = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.trim().orEmpty()
+        return segment.ifBlank { "本地图片" }
+    }
+
+    /**
+     * 为指定槽位直接装配本地图片（不做尺寸/比例/大小/格式门槛校验；非 PNG/JPEG 格式自动转码 PNG 以便游戏 LoadImage）。
+     * @return null 表示成功；非 null 为面向用户的错误提示。
+     */
+    fun equipLocalSlot(
+        context: Context,
+        era: Int,
+        teamId: Int,
+        slotType: String,
+        uri: Uri,
+    ): String? {
+        val rawBytes = try {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "equipLocalSlot openInputStream failed: ${e.message}")
+            null
+        }
+        if (rawBytes == null || rawBytes.isEmpty()) {
+            return "无法读取所选图片"
+        }
+
+        val fileName = resolveUriFileName(context, uri)
+        val isPng = rawBytes.size >= 8 &&
+            rawBytes[0] == 0x89.toByte() && rawBytes[1] == 0x50.toByte() &&
+            rawBytes[2] == 0x4E.toByte() && rawBytes[3] == 0x47.toByte() &&
+            rawBytes[4] == 0x0D.toByte() && rawBytes[5] == 0x0A.toByte() &&
+            rawBytes[6] == 0x1A.toByte() && rawBytes[7] == 0x0A.toByte()
+        val isJpg = rawBytes.size >= 3 &&
+            rawBytes[0] == 0xFF.toByte() && rawBytes[1] == 0xD8.toByte() && rawBytes[2] == 0xFF.toByte()
+
+        val finalBytes: ByteArray
+        val ext: String
+        if (isPng) {
+            finalBytes = rawBytes
+            ext = "png"
+        } else if (isJpg) {
+            finalBytes = rawBytes
+            ext = "jpg"
+        } else {
+            val decoded = try {
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                    ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        ImageDecoder.decodeBitmap(
+                            ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
+                        ) { decoder, _, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        }
+                    } else {
+                        null
+                    }
+            } catch (_: Throwable) {
+                null
+            } ?: return "无法解析所选图片"
+
+            finalBytes = try {
+                ByteArrayOutputStream().use { baos ->
+                    if (!decoded.compress(Bitmap.CompressFormat.PNG, 100, baos)) {
+                        return "无法解析所选图片"
+                    }
+                    baos.toByteArray()
+                }
+            } finally {
+                decoded.recycle()
+            }
+            ext = "png"
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(finalBytes, 0, finalBytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) {
+            return "无法解析所选图片"
+        }
+
+        var sample = 1
+        while (minOf(w, h) / (sample * 2) >= 256 || maxOf(w, h) / sample > 4096) {
+            sample *= 2
+        }
+        val sampled = BitmapFactory.decodeByteArray(
+            finalBytes,
+            0,
+            finalBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return "无法解析所选图片"
+
+        val side = minOf(sampled.width, sampled.height).coerceAtLeast(1)
+        val x0 = ((sampled.width - side) / 2).coerceAtLeast(0)
+        val y0 = ((sampled.height - side) / 2).coerceAtLeast(0)
+        val square = Bitmap.createBitmap(sampled, x0, y0, side, side)
+        val thumb = if (square.width != 256 || square.height != 256) {
+            square.scale(256, 256, true)
+        } else {
+            square
+        }
+        if (square !== sampled && square !== thumb) square.recycle()
+        if (sampled !== thumb) sampled.recycle()
+
+        val previewBytes = ByteArrayOutputStream().use { baos ->
+            if (!thumb.compress(Bitmap.CompressFormat.PNG, 100, baos)) {
+                thumb.recycle()
+                return "生成本地缩略图失败"
+            }
+            baos.toByteArray()
+        }
+
+        val stamp = System.currentTimeMillis()
+        val previewDir = File(context.filesDir, "livery_local_previews").also { if (!it.isDirectory) it.mkdirs() }
+        val previewFile = File(previewDir, "${era}_${teamId}_${slotType}_$stamp.png")
+        try {
+            val tmp = File(previewDir, "${previewFile.name}.tmp")
+            tmp.writeBytes(previewBytes)
+            if (!tmp.renameTo(previewFile)) {
+                previewFile.writeBytes(previewBytes)
+                tmp.delete()
+            }
+        } catch (_: Throwable) {
+            thumb.recycle()
+            return "保存本地缩略图失败"
+        }
+
+        val relPath = "liveries/local/${era}_${teamId}_${slotType}_$stamp.$ext"
+        var writeOk = true
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            if (!CrossPkgMailbox.writeBytes(pkg, relPath, finalBytes)) {
+                writeOk = false
+            }
+        }
+        if (!writeOk) {
+            for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                CrossPkgMailbox.clear(pkg, relPath)
+            }
+            previewFile.delete()
+            thumb.recycle()
+            return "写入游戏目录失败，请确认所有文件访问权限"
+        }
+
+        synchronized(lock) {
+            val map = loadEquippedMap(context).toMutableMap()
+            val key = LiveryConstants.slotKey(era, teamId, slotType)
+            val prev = map[key]
+            map[key] = EquippedSlotRecord(
+                era = era,
+                teamId = teamId,
+                slotType = slotType,
+                carOrDriverId = LiveryConstants.carOrDriverId(teamId, slotType),
+                paintMetallic = 0,
+                finishMatte = 0,
+                itemId = "local_${era}_${teamId}_${slotType}_$stamp",
+                packId = "",
+                packTitle = "（本地）$fileName",
+                itemVersion = stamp,
+                blobRelPath = relPath,
+                previewUrl = previewFile.absolutePath,
+                isLocal = true,
+                localFileName = fileName,
+            )
+            if (!saveEquippedMapLocked(context, map)) {
+                for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                    CrossPkgMailbox.clear(pkg, relPath)
+                }
+                previewFile.delete()
+                thumb.recycle()
+                return "写入游戏目录失败，请确认所有文件访问权限"
+            }
+            localPreviewCache.put(previewFile.absolutePath, thumb)
+            if (prev != null && prev.isLocal && prev.blobRelPath != relPath) {
+                deleteLocalSlotArtifacts(prev)
+            }
+        }
+        return null
+    }
+
+    // ── 当前装配槽位（已下载市场涂装或本地图片）──
+
+    fun loadEquippedMap(context: Context): Map<String, EquippedSlotRecord> = synchronized(lock) {
+        val f = File(context.filesDir, EQUIPPED_FILE)
+        if (!f.isFile) return emptyMap()
+        return try {
+            val arr = JSONArray(f.readText())
+            val map = LinkedHashMap<String, EquippedSlotRecord>()
+            for (i in 0 until arr.length()) {
+                val rec = parseEquipped(arr.optJSONObject(i)) ?: continue
+                map[LiveryConstants.slotKey(rec.era, rec.teamId, rec.slotType)] = rec
+            }
+            map
+        } catch (e: Throwable) {
+            Logger.w(TAG, "loadEquippedMap failed: ${e.message}")
+            emptyMap()
+        }
+    }
+
+    fun equipSlot(context: Context, slot: DownloadedSlotRecord): Boolean = synchronized(lock) {
+        val map = loadEquippedMap(context).toMutableMap()
+        val key = LiveryConstants.slotKey(slot.era, slot.teamId, slot.slotType)
+        val prev = map[key]
+        map[key] = EquippedSlotRecord(
+            era = slot.era,
+            teamId = slot.teamId,
+            slotType = slot.slotType,
+            carOrDriverId = slot.carOrDriverId,
+            paintMetallic = slot.paintMetallic,
+            finishMatte = slot.finishMatte,
+            itemId = slot.itemId,
+            packId = slot.packId,
+            packTitle = slot.packTitle,
+            itemVersion = slot.itemVersion,
+            blobRelPath = slot.blobRelPath,
+            previewUrl = slot.previewUrl,
+        )
+        val ok = saveEquippedMapLocked(context, map)
+        if (ok && prev != null && prev.isLocal) {
+            deleteLocalSlotArtifacts(prev)
+        }
+        ok
+    }
+
+    fun clearSlot(context: Context, era: Int, teamId: Int, slotType: String): Boolean = synchronized(lock) {
+        val map = loadEquippedMap(context).toMutableMap()
+        val prev = map.remove(LiveryConstants.slotKey(era, teamId, slotType))
+        val ok = saveEquippedMapLocked(context, map)
+        if (ok && prev != null && prev.isLocal) {
+            deleteLocalSlotArtifacts(prev)
+        }
+        ok
+    }
+
+    fun applyDownloadedPackToAllSlots(context: Context, pack: DownloadedPackRecord): Int = synchronized(lock) {
+        val map = loadEquippedMap(context).toMutableMap()
+        val replacedLocals = ArrayList<EquippedSlotRecord>()
+        var applied = 0
+        for (slot in pack.items) {
+            val key = LiveryConstants.slotKey(slot.era, slot.teamId, slot.slotType)
+            val prev = map[key]
+            if (prev != null && prev.isLocal) {
+                replacedLocals.add(prev)
+            }
+            map[key] = EquippedSlotRecord(
+                era = slot.era,
+                teamId = slot.teamId,
+                slotType = slot.slotType,
+                carOrDriverId = slot.carOrDriverId,
+                paintMetallic = slot.paintMetallic,
+                finishMatte = slot.finishMatte,
+                itemId = slot.itemId,
+                packId = pack.packId,
+                packTitle = pack.title,
+                itemVersion = slot.itemVersion,
+                blobRelPath = slot.blobRelPath,
+                previewUrl = slot.previewUrl,
+            )
+            applied++
+        }
+        if (saveEquippedMapLocked(context, map)) {
+            replacedLocals.forEach { deleteLocalSlotArtifacts(it) }
+        }
+        applied
+    }
+
+    // ── 审核员「临时试用槽」（不触碰个人装配表，支持 1 小时过期与内容寻址增量复用）──
+
+    data class TrialSlotEntry(
+        val slotKey: String,
+        val era: Int,
+        val teamId: Int,
+        val slotType: String,
+        val carOrDriverId: Int,
+        val paintMetallic: Int,
+        val finishMatte: Int,
+        val blobRelPath: String,
+    )
+
+    data class TrialOverrideInfo(
+        val submissionId: String,
+        val title: String,
+        val expiresAtMs: Long,
+        val updatedAtMs: Long,
+        val blobRelPaths: List<String>,
+    )
+
+    fun trialBlobRelPathBySha(sha256: String): String {
+        val clean = sha256.trim().lowercase()
+        val key = if (clean.length >= 16) clean.substring(0, 16) else clean.ifBlank { "unknown" }
+        return "liveries/trial_blobs/$key.aliv"
+    }
+
+    fun hasValidTrialBlob(relPath: String, expectedSize: Int): Boolean {
+        if (relPath.isBlank() || expectedSize <= 0) return false
+        return CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+            CrossPkgMailbox.fileLength(pkg, relPath) == expectedSize.toLong()
+        }
+    }
+
+    fun installTrialOverride(
+        submissionId: String,
+        title: String,
+        entries: List<TrialSlotEntry>,
+        expiresAtMs: Long = 0L,
+    ): Boolean {
+        val nowMs = System.currentTimeMillis()
+        val effectiveExp = if (expiresAtMs > 0L) expiresAtMs else nowMs + 60L * 60L * 1000L
+        val arr = JSONArray()
+        for (e in entries) {
+            arr.put(
+                JSONObject().apply {
+                    put("era", e.era)
+                    put("team_id", e.teamId)
+                    put("slot_type", e.slotType)
+                    put("car_or_driver_id", e.carOrDriverId)
+                    put("paint_metallic", e.paintMetallic)
+                    put("finish_matte", e.finishMatte)
+                    put("blob_rel", e.blobRelPath)
+                }
+            )
+        }
+        val payload = JSONObject().apply {
+            put("submission_id", submissionId)
+            put("title", title)
+            put("expires_at_ms", effectiveExp)
+            put("updated_at", nowMs)
+            put("items", arr)
+        }.toString()
+
+        var ok = true
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            if (!CrossPkgMailbox.writeAtomic(pkg, MAILBOX_TRIAL_JSON, payload)) ok = false
+        }
+        pruneUnreferencedTrialBlobs(entries.map { it.blobRelPath }.toSet())
+        return ok
+    }
+
+    fun writeTrialBlob(submissionId: String, slotKeySafe: String, encryptedBytes: ByteArray): String? {
+        val relPath = "liveries/trial_blobs/${submissionId}_$slotKeySafe.aliv"
+        return writeTrialBlobAtRel(relPath, encryptedBytes)
+    }
+
+    fun writeTrialBlobAtRel(relPath: String, encryptedBytes: ByteArray): String? {
+        var ok = true
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            if (!CrossPkgMailbox.writeBytes(pkg, relPath, encryptedBytes)) ok = false
+        }
+        return if (ok) relPath else null
+    }
+
+    fun readActiveTrialInfo(): TrialOverrideInfo? {
+        val pkg = CrossPkgMailbox.GAME_PACKAGES.firstOrNull() ?: return null
+        val txt = CrossPkgMailbox.read(pkg, MAILBOX_TRIAL_JSON) ?: return null
+        return try {
+            val obj = JSONObject(txt)
+            val sid = if (obj.isNull("submission_id")) "" else obj.optString("submission_id", "")
+            if (sid.isBlank()) return null
+            val title = if (obj.isNull("title")) "" else obj.optString("title", "")
+            val expMs = if (obj.isNull("expires_at_ms")) 0L else obj.optLong("expires_at_ms", 0L)
+            val updMs = if (obj.isNull("updated_at")) 0L else obj.optLong("updated_at", 0L)
+            val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+            val rels = ArrayList<String>(itemsArr.length())
+            for (i in 0 until itemsArr.length()) {
+                val it = itemsArr.optJSONObject(i) ?: continue
+                val rel = if (it.isNull("blob_rel")) "" else it.optString("blob_rel", "")
+                if (rel.isNotBlank()) rels.add(rel)
+            }
+            TrialOverrideInfo(
+                submissionId = sid,
+                title = title,
+                expiresAtMs = expMs,
+                updatedAtMs = updMs,
+                blobRelPaths = rels,
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun readActiveTrialSummary(): Pair<String, String>? {
+        val info = readActiveTrialInfo() ?: return null
+        return info.submissionId to info.title
+    }
+
+    fun purgeExpiredTrialIfLocalExpired() {
+        val info = readActiveTrialInfo()
+        if (info == null) {
+            pruneUnreferencedTrialBlobs(emptySet())
+            return
+        }
+        val now = System.currentTimeMillis()
+        val expired = if (info.expiresAtMs > 0L) {
+            now >= info.expiresAtMs
+        } else {
+            info.updatedAtMs > 0L && (now - info.updatedAtMs) >= 60L * 60L * 1000L
+        }
+        if (expired) {
+            Logger.i(TAG, "Local trial override expired (sub=${info.submissionId}), clearing trial slot")
+            clearTrialOverride()
+        }
+    }
+
+    fun reconcileTrialOverride(
+        isModerator: Boolean,
+        activeClaimedSubId: String,
+        activeClaimExpiresAtMs: Long = 0L,
+    ) {
+        purgeExpiredTrialIfLocalExpired()
+        val info = readActiveTrialInfo() ?: return
+        val now = System.currentTimeMillis()
+        val invalid = !isModerator ||
+            activeClaimedSubId.isBlank() ||
+            activeClaimedSubId != info.submissionId ||
+            (activeClaimExpiresAtMs > 0L && now >= activeClaimExpiresAtMs)
+        if (invalid) {
+            Logger.i(
+                TAG,
+                "Reconcile trial override cleared (localSub=${info.submissionId}, remoteClaim=$activeClaimedSubId, isMod=$isModerator)",
+            )
+            clearTrialOverride()
+        } else {
+            pruneUnreferencedTrialBlobs(info.blobRelPaths.toSet())
+        }
+    }
+
+    fun pruneUnreferencedTrialBlobs(referencedRelPaths: Set<String>? = null) {
+        val refs = referencedRelPaths ?: readActiveTrialInfo()?.blobRelPaths?.toSet().orEmpty()
+        val keepNames = refs.map { it.substringAfterLast('/') }.filter { it.isNotBlank() }.toSet()
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            val files = CrossPkgMailbox.listSubdirFiles(pkg, "liveries/trial_blobs")
+            for (name in files) {
+                if (name.endsWith(".tmp")) continue
+                if (name !in keepNames) {
+                    CrossPkgMailbox.clear(pkg, "liveries/trial_blobs/$name")
+                }
+            }
+        }
+    }
+
+    fun clearTrialOverride() {
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            CrossPkgMailbox.clear(pkg, MAILBOX_TRIAL_JSON)
+            CrossPkgMailbox.clearSubdir(pkg, "liveries/trial_blobs")
+        }
+    }
+
+    // ── 持久化与 JSON 编解码 ──
+
+    private fun saveDownloadsLocked(context: Context, list: List<DownloadedPackRecord>) {
+        val arr = JSONArray()
+        for (p in list) {
+            val itemsArr = JSONArray()
+            for (it in p.items) {
+                itemsArr.put(
+                    JSONObject().apply {
+                        put("item_id", it.itemId)
+                        put("pack_id", it.packId)
+                        put("pack_title", it.packTitle)
+                        put("era", it.era)
+                        put("team_id", it.teamId)
+                        put("team_name", it.teamName)
+                        put("slot_type", it.slotType)
+                        put("car_or_driver_id", it.carOrDriverId)
+                        put("paint_metallic", it.paintMetallic)
+                        put("finish_matte", it.finishMatte)
+                        put("canonical_name", it.canonicalName)
+                        put("blob_rel_path", it.blobRelPath)
+                        put("blob_sha256", it.blobSha256)
+                        put("blob_size", it.blobSize)
+                        put("item_version", it.itemVersion)
+                        put("author_username", it.authorUsername)
+                        put("preview_url", it.previewUrl)
+                    }
+                )
+            }
+            arr.put(
+                JSONObject().apply {
+                    put("pack_id", p.packId)
+                    put("title", p.title)
+                    put("category", p.category)
+                    put("pack_kind", p.packKind)
+                    if (p.era != null) put("era", p.era) else put("era", JSONObject.NULL)
+                    if (p.seasonYear != null) put("season_year", p.seasonYear) else put("season_year", JSONObject.NULL)
+                    put("cover_url", p.coverUrl)
+                    put("downloaded_version", p.downloadedVersion)
+                    put("remote_version", p.remoteVersion)
+                    put("downloaded_at_ms", p.downloadedAtMs)
+                    put("items", itemsArr)
+                }
+            )
+        }
+        writeAtomicLocal(File(context.filesDir, DOWNLOADS_FILE), arr.toString())
+    }
+
+    private fun saveEquippedMapLocked(context: Context, map: Map<String, EquippedSlotRecord>): Boolean {
+        val arr = JSONArray()
+        val mailboxArr = JSONArray()
+        for (rec in map.values) {
+            arr.put(
+                JSONObject().apply {
+                    put("era", rec.era)
+                    put("team_id", rec.teamId)
+                    put("slot_type", rec.slotType)
+                    put("car_or_driver_id", rec.carOrDriverId)
+                    put("paint_metallic", rec.paintMetallic)
+                    put("finish_matte", rec.finishMatte)
+                    put("item_id", rec.itemId)
+                    put("pack_id", rec.packId)
+                    put("pack_title", rec.packTitle)
+                    put("item_version", rec.itemVersion)
+                    put("blob_rel_path", rec.blobRelPath)
+                    put("preview_url", rec.previewUrl)
+                    put("is_local", rec.isLocal)
+                    put("local_file_name", rec.localFileName)
+                }
+            )
+            mailboxArr.put(
+                JSONObject().apply {
+                    put("era", rec.era)
+                    put("team_id", rec.teamId)
+                    put("slot_type", rec.slotType)
+                    put("car_or_driver_id", rec.carOrDriverId)
+                    put("paint_metallic", rec.paintMetallic)
+                    put("finish_matte", rec.finishMatte)
+                    put("blob_rel", rec.blobRelPath)
+                }
+            )
+        }
+        writeAtomicLocal(File(context.filesDir, EQUIPPED_FILE), arr.toString())
+
+        val mailboxPayload = JSONObject().apply {
+            put("updated_at", System.currentTimeMillis())
+            put("items", mailboxArr)
+        }.toString()
+        var syncOk = true
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            if (!CrossPkgMailbox.writeAtomic(pkg, MAILBOX_ACTIVE_JSON, mailboxPayload)) {
+                syncOk = false
+            }
+        }
+        return syncOk
+    }
+
+    private fun writeAtomicLocal(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        tmp.writeText(content)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            tmp.delete()
+        }
+    }
+
+    private fun parseDownloadedPack(obj: JSONObject?): DownloadedPackRecord? {
+        if (obj == null) return null
+        val packId = obj.optString("pack_id", "")
+        if (packId.isBlank()) return null
+        val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+        val items = (0 until itemsArr.length()).mapNotNull { i ->
+            val it = itemsArr.optJSONObject(i) ?: return@mapNotNull null
+            DownloadedSlotRecord(
+                itemId = it.optString("item_id", ""),
+                packId = packId,
+                packTitle = it.optString("pack_title", obj.optString("title", "")),
+                era = it.optInt("era", 0),
+                teamId = it.optInt("team_id", 0),
+                teamName = it.optString("team_name", ""),
+                slotType = it.optString("slot_type", ""),
+                carOrDriverId = it.optInt("car_or_driver_id", 0),
+                paintMetallic = it.optInt("paint_metallic", 0),
+                finishMatte = it.optInt("finish_matte", 0),
+                canonicalName = it.optString("canonical_name", ""),
+                blobRelPath = it.optString("blob_rel_path", ""),
+                blobSha256 = it.optString("blob_sha256", ""),
+                blobSize = it.optInt("blob_size", 0),
+                itemVersion = it.optLong("item_version", 1L),
+                authorUsername = it.optString("author_username", ""),
+                previewUrl = it.optString("preview_url", ""),
+            )
+        }
+        return DownloadedPackRecord(
+            packId = packId,
+            title = obj.optString("title", ""),
+            category = obj.optString("category", ""),
+            packKind = obj.optString("pack_kind", ""),
+            era = if (obj.isNull("era")) null else obj.optInt("era"),
+            seasonYear = if (obj.isNull("season_year")) null else obj.optInt("season_year"),
+            coverUrl = obj.optString("cover_url", ""),
+            downloadedVersion = obj.optLong("downloaded_version", 1L),
+            remoteVersion = obj.optLong("remote_version", obj.optLong("downloaded_version", 1L)),
+            downloadedAtMs = obj.optLong("downloaded_at_ms", 0L),
+            items = items,
+        )
+    }
+
+    private fun parseEquipped(obj: JSONObject?): EquippedSlotRecord? {
+        if (obj == null) return null
+        fun optCleanString(key: String): String = if (obj.isNull(key)) "" else obj.optString(key, "")
+        val itemId = optCleanString("item_id")
+        if (itemId.isBlank()) return null
+        return EquippedSlotRecord(
+            era = obj.optInt("era", 0),
+            teamId = obj.optInt("team_id", 0),
+            slotType = optCleanString("slot_type"),
+            carOrDriverId = obj.optInt("car_or_driver_id", 0),
+            paintMetallic = obj.optInt("paint_metallic", 0),
+            finishMatte = obj.optInt("finish_matte", 0),
+            itemId = itemId,
+            packId = optCleanString("pack_id"),
+            packTitle = optCleanString("pack_title"),
+            itemVersion = obj.optLong("item_version", 1L),
+            blobRelPath = optCleanString("blob_rel_path"),
+            previewUrl = optCleanString("preview_url"),
+            isLocal = obj.optBoolean("is_local", false),
+            localFileName = optCleanString("local_file_name"),
+        )
+    }
+}

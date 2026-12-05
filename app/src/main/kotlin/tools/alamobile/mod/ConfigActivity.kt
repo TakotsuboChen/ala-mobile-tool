@@ -228,6 +228,46 @@ class ConfigActivity : ComponentActivity() {
                                 entry<Route.ConfigureCurves> {
                                     tools.alamobile.mod.ui.screen.configure.ConfigureCurvesPager(0.dp)
                                 }
+                                entry<Route.Livery> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryMainScreen()
+                                }
+                                entry<Route.LiveryDetail> { key ->
+                                    tools.alamobile.mod.ui.screen.livery.LiveryDetailScreen(key.packId)
+                                }
+                                entry<Route.LiveryEdit> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryEditScreen()
+                                }
+                                entry<Route.LiveryEditEra> { key ->
+                                    tools.alamobile.mod.ui.screen.livery.LiveryEditEraScreen(key.era)
+                                }
+                                entry<Route.LiveryDownloads> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryDownloadsScreen()
+                                }
+                                entry<Route.LiveryUpload> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryUploadScreen()
+                                }
+                                entry<Route.LiveryUploadComposer> { key ->
+                                    tools.alamobile.mod.ui.screen.livery.LiveryUploadComposerScreen(
+                                        prefillSubmissionId = key.prefillSubmissionId,
+                                        prefillTargetPackId = key.prefillTargetPackId,
+                                        prefillCategory = key.prefillCategory,
+                                        prefillEra = key.prefillEra,
+                                        prefillYear = key.prefillYear,
+                                        prefillGpId = key.prefillGpId,
+                                    )
+                                }
+                                entry<Route.LiveryUploadPreview> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryUploadPreviewScreen()
+                                }
+                                entry<Route.LiveryMyFeedbacks> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryMyFeedbacksScreen()
+                                }
+                                entry<Route.LiveryModeration> {
+                                    tools.alamobile.mod.ui.screen.livery.LiveryModerationScreen()
+                                }
+                                entry<Route.LiveryModerationDetail> { key ->
+                                    tools.alamobile.mod.ui.screen.livery.LiveryModerationDetailScreen(key.submissionId)
+                                }
                                 entry<Route.ConfigureMisc> {
                                     tools.alamobile.mod.ui.screen.configure.ConfigureMiscPager(0.dp)
                                 }

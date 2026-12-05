@@ -598,6 +598,30 @@ class AlaMobileModule : XposedModule() {
             logX(Log.ERROR, TAG, "Early fps-unlock hooks failed: ${e.message}")
         }
 
+        // 涂装注入与导出防护：主菜单车模展示和赛道初始化都在早期加载贴图，必须在早期路径装上 hook。
+        try {
+            if (!NativeBridge.isAvailable) {
+                NativeBridge.forceLoad(getAppContext())
+            }
+            if (NativeBridge.isAvailable) {
+                val ctxEarly = getAppContext()
+                val mediaDir = if (ctxEarly != null) {
+                    Logger.gameMediaDir(ctxEarly).absolutePath
+                } else {
+                    java.io.File(
+                        android.os.Environment.getExternalStorageDirectory(),
+                        "Android/media/${param.packageName}"
+                    ).absolutePath
+                }
+                val liveryReady = NativeBridge.initLiveriesSafe(mediaDir)
+                logX(Log.INFO, TAG, "Early livery hooks installed (ready=$liveryReady, dir=$mediaDir)")
+            } else {
+                logX(Log.ERROR, TAG, "Early livery hooks: NativeBridge not available after forceLoad")
+            }
+        } catch (e: Throwable) {
+            logX(Log.ERROR, TAG, "Early livery hooks failed: ${e.message}")
+        }
+
         // IntroSoundPlayer 也在早期初始化——开场在 ~2s 触发，轮询要尽快开始。
         val earlyCtx = getAppContext()
         if (enableV10Sound && earlyCtx != null) {
@@ -905,6 +929,17 @@ class AlaMobileModule : XposedModule() {
                         logX(Log.INFO, TAG, "initHudHide ready=$hudReady")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "initHudHide failed: ${e.message}")
+                    }
+                    // 涂装路径兜底刷新：确保 Context 就绪后同步真实 external media 目录，并覆盖早期未装配成功的窗口。
+                    if (ctx != null) {
+                        try {
+                            val mediaDir = Logger.gameMediaDir(ctx).absolutePath
+                            NativeBridge.initLiveriesSafe(mediaDir)
+                            NativeBridge.refreshLiveriesSafe(mediaDir)
+                            logX(Log.INFO, TAG, "Livery mediaDir synced: $mediaDir")
+                        } catch (e: Throwable) {
+                            logX(Log.WARN, TAG, "Livery mediaDir sync failed: ${e.message}")
+                        }
                     }
                     // 计时赛有效圈速监听（log-only）：LLV.Awake 捕赛道名 +
                     // HandleSectorsTimes 圈段事件 → 会话最快有效圈写入日志。

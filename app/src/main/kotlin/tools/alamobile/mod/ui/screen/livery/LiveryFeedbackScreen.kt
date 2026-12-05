@@ -1,0 +1,520 @@
+package tools.alamobile.mod.ui.screen.livery
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tools.alamobile.mod.livery.LiveryClient
+import tools.alamobile.mod.livery.LiveryStore
+import tools.alamobile.mod.livery.MyFeedbackInfo
+import tools.alamobile.mod.ui.navigation3.LocalNavigator
+import tools.alamobile.mod.ui.navigation3.Route
+import tools.alamobile.mod.ui.theme.LocalEnableBlur
+import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.rememberBlurBackdrop
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.NavigationBar
+import top.yukonga.miuix.kmp.basic.NavigationBarItem
+import top.yukonga.miuix.kmp.basic.PullToRefresh
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+@Composable
+fun LiveryMyFeedbacksScreen() {
+    val navigator = LocalNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+
+    var sentFeedbacks by remember { mutableStateOf<List<MyFeedbackInfo>>(emptyList()) }
+    var receivedFeedbacks by remember { mutableStateOf<List<MyFeedbackInfo>>(emptyList()) }
+    var banStatus by remember { mutableStateOf("active") }
+    var banMessage by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var authorTarget by remember { mutableStateOf<MyFeedbackInfo?>(null) }
+    var authorDialogMounted by remember { mutableStateOf(false) }
+    var authorDialogShow by remember { mutableStateOf(false) }
+    var authorStatus by remember { mutableStateOf("author_resolved") }
+    var authorReply by remember { mutableStateOf("") }
+    var authorBusy by remember { mutableStateOf(false) }
+
+    suspend fun reloadFeedbacks(showSpinner: Boolean = true) {
+        if (showSpinner && sentFeedbacks.isEmpty() && receivedFeedbacks.isEmpty()) loading = true
+        errorMsg = null
+        val res = withContext(Dispatchers.IO) { LiveryClient.fetchMyFeedbacks() }
+        loading = false
+        when (res) {
+            is LiveryClient.Result.Ok -> {
+                sentFeedbacks = res.data.sentItems
+                receivedFeedbacks = res.data.receivedItems
+                banStatus = res.data.feedbackBanStatus
+                banMessage = res.data.feedbackBanMessage
+                withContext(Dispatchers.IO) {
+                    LiveryStore.markFeedbackNoticesSeen(context, res.data.sentItems, res.data.receivedItems)
+                }
+            }
+            is LiveryClient.Result.Err -> errorMsg = res.message
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        reloadFeedbacks(showSpinner = true)
+    }
+
+    Scaffold(
+        topBar = {
+            BlurredBar(backdrop) {
+                TopAppBar(
+                    title = "反馈中心",
+                    color = barColor,
+                    scrollBehavior = scrollBehavior,
+                    navigationIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .clickable { navigator.pop() },
+                            contentDescription = "返回",
+                        )
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            val pendingReceived = receivedFeedbacks.count { it.status == "forwarded_to_author" }
+            BlurredBar(backdrop) {
+                NavigationBar(color = barColor) {
+                    NavigationBarItem(
+                        selected = pagerState.currentPage == 0,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                        icon = Icons.AutoMirrored.Rounded.Send,
+                        label = "提交的反馈",
+                    )
+                    NavigationBarItem(
+                        selected = pagerState.currentPage == 1,
+                        onClick = { scope.launch { pagerState.animateScrollToPage(1) } },
+                        icon = Icons.Rounded.Inbox,
+                        label = if (pendingReceived > 0) "收到的反馈 ($pendingReceived)" else "收到的反馈",
+                    )
+                }
+            }
+        },
+        popupHost = { },
+        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
+    ) { innerPadding ->
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+            PullToRefresh(
+                modifier = Modifier.fillMaxSize(),
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    isRefreshing = true
+                    scope.launch {
+                        try {
+                            reloadFeedbacks(showSpinner = false)
+                        } finally {
+                            isRefreshing = false
+                        }
+                    }
+                },
+                contentPadding = innerPadding,
+                refreshTexts = LIVERY_REFRESH_TEXTS,
+                topAppBarScrollBehavior = scrollBehavior,
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val list = if (page == 0) sentFeedbacks else receivedFeedbacks
+                    val showBanBanner = page == 0 && banStatus != "active" && banMessage.isNotBlank()
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .scrollEndHaptic()
+                            .overScrollVertical()
+                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = innerPadding.calculateTopPadding() + 8.dp,
+                            bottom = innerPadding.calculateBottomPadding() + 16.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        overscrollEffect = null,
+                    ) {
+                        if (showBanBanner) {
+                            item(key = "feedback_ban_banner") {
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "反馈功能受限",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colorScheme.error,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            LiveryStatusPill(
+                                                text = if (banStatus == "feedback_ban") "永久封禁" else "冷却中",
+                                                containerColor = colorScheme.error.copy(alpha = 0.16f),
+                                                contentColor = colorScheme.error,
+                                            )
+                                        }
+                                        Text(
+                                            text = banMessage,
+                                            fontSize = 13.sp,
+                                            color = colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (loading && list.isEmpty()) {
+                            item(key = "loading_$page") {
+                                Box(
+                                    modifier = if (showBanBanner) Modifier.fillMaxWidth().padding(vertical = 72.dp) else Modifier.fillParentMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    InfiniteProgressIndicator()
+                                }
+                            }
+                        } else if (errorMsg != null && list.isEmpty()) {
+                            item(key = "error_$page") {
+                                LiveryEmptyState(
+                                    message = errorMsg ?: "加载失败",
+                                    color = colorScheme.error,
+                                    modifier = if (showBanBanner) Modifier.fillMaxWidth().padding(vertical = 72.dp) else Modifier.fillParentMaxSize(),
+                                )
+                            }
+                        } else if (list.isEmpty()) {
+                            item(key = "empty_$page") {
+                                LiveryEmptyState(
+                                    message = if (page == 0) "暂无提交的问题反馈记录" else "暂未收到用户和审核的反馈",
+                                    modifier = if (showBanBanner) Modifier.fillMaxWidth().padding(vertical = 72.dp) else Modifier.fillParentMaxSize(),
+                                )
+                            }
+                        } else {
+                            items(list, key = { "${page}_${it.id}" }) { fb ->
+                                FeedbackCenterCard(
+                                    fb = fb,
+                                    isReceivedTab = page == 1,
+                                    onOpenPack = { packId -> navigator.push(Route.LiveryDetail(packId)) },
+                                    onAuthorHandle = { actionStatus ->
+                                        authorTarget = fb
+                                        authorStatus = actionStatus
+                                        authorReply = ""
+                                        authorDialogMounted = true
+                                        authorDialogShow = true
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (authorDialogMounted && authorTarget != null) {
+        val target = authorTarget!!
+        val isResolve = authorStatus == "author_resolved"
+        OverlayDialog(
+            show = authorDialogShow,
+            onDismissRequest = { if (!authorBusy) authorDialogShow = false },
+            onDismissFinished = { authorDialogMounted = false },
+            content = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (isResolve) "核实并已处理" else "不予受理反馈",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = if (isResolve) "可附带处理答复告知审核员与反馈人：" else "请说明不予受理该反馈的原因：",
+                        fontSize = 13.5.sp,
+                        color = colorScheme.onSurface,
+                    )
+                    TextField(
+                        value = authorReply,
+                        onValueChange = { authorReply = it },
+                        label = if (isResolve) "处理答复（可选）" else "不予受理原因（必填）",
+                        singleLine = false,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(
+                            text = "取消",
+                            enabled = !authorBusy,
+                            onClick = { authorDialogShow = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        TextButton(
+                            text = if (authorBusy) "提交中…" else "确认提交",
+                            enabled = !authorBusy && (isResolve || authorReply.trim().isNotEmpty()),
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val effectiveReply = authorReply.trim().ifBlank { "已核实并处理" }
+                                scope.launch {
+                                    authorBusy = true
+                                    try {
+                                        val r = withContext(Dispatchers.IO) {
+                                            LiveryClient.handleAuthorFeedback(target.id, authorStatus, effectiveReply)
+                                        }
+                                        when (r) {
+                                            is LiveryClient.Result.Ok -> {
+                                                authorDialogShow = false
+                                                Toast.makeText(context, "已回复处理结果", Toast.LENGTH_SHORT).show()
+                                                reloadFeedbacks(showSpinner = false)
+                                            }
+                                            is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                        }
+                                    } finally {
+                                        authorBusy = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FeedbackCenterCard(
+    fb: MyFeedbackInfo,
+    isReceivedTab: Boolean,
+    onOpenPack: (String) -> Unit,
+    onAuthorHandle: (status: String) -> Unit,
+) {
+    val errorCol = colorScheme.error
+    val primaryCol = colorScheme.primary
+    val (statusLabel, pillBg, pillFg) = remember(fb.status, errorCol, primaryCol) {
+        when (fb.status) {
+            "resolved" -> Triple("核实并已处理", Color(0xFF1B8A4E).copy(alpha = 0.16f), Color(0xFF1B8A4E))
+            "rejected" -> Triple("不予受理", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
+            "invalid_punished" -> Triple("已处罚反馈人", errorCol.copy(alpha = 0.16f), errorCol)
+            "forwarded_to_author" -> Triple("已反馈给作者", primaryCol.copy(alpha = 0.14f), primaryCol)
+            "author_resolved" -> Triple("作者已核实处理", Color(0xFF1B8A4E).copy(alpha = 0.16f), Color(0xFF1B8A4E))
+            "author_rejected" -> Triple("作者不予受理", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
+            "author_punished" -> Triple("已处罚作者", errorCol.copy(alpha = 0.16f), errorCol)
+            else -> Triple("待核查", primaryCol.copy(alpha = 0.14f), primaryCol)
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (!fb.packId.isNullOrBlank()) {
+                    Modifier.clickable { onOpenPack(fb.packId) }
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = fb.packTitle.ifBlank { "已下架涂装" },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                LiveryStatusPill(statusLabel, pillBg, pillFg)
+            }
+            Text(
+                text = "提交时间：${fb.createdAt}",
+                fontSize = 12.5.sp,
+                color = colorScheme.onSurfaceVariantSummary,
+            )
+            if (isReceivedTab) {
+                if (fb.source == "moderator") {
+                    Text(
+                        text = "审核员直接反馈：${fb.content}",
+                        fontSize = 13.sp,
+                        color = colorScheme.primary,
+                    )
+                } else {
+                    Text(
+                        text = "用户反馈内容：${fb.content}",
+                        fontSize = 13.sp,
+                        color = colorScheme.onSurface,
+                    )
+                    if (fb.handleNote.isNotBlank()) {
+                        Text(
+                            text = "审核员说明：${fb.handleNote}",
+                            fontSize = 13.sp,
+                            color = colorScheme.primary,
+                        )
+                    }
+                }
+                if (fb.authorReply.isNotBlank()) {
+                    Text(
+                        text = "我的答复：${fb.authorReply}",
+                        fontSize = 12.5.sp,
+                        color = colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                if (fb.status == "forwarded_to_author") {
+                    Spacer(Modifier.height(2.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            text = "不予受理",
+                            modifier = Modifier.weight(1f),
+                            onClick = { onAuthorHandle("author_rejected") },
+                        )
+                        TextButton(
+                            text = "核实并已处理",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                            onClick = { onAuthorHandle("author_resolved") },
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "反馈内容：${fb.content}",
+                    fontSize = 13.sp,
+                    color = colorScheme.onSurface,
+                )
+                if (fb.handleNote.isNotBlank()) {
+                    val noteText = when (fb.status) {
+                        "rejected" -> "不予受理原因：${fb.handleNote}"
+                        "invalid_punished" -> "处罚说明：${fb.handleNote}"
+                        "forwarded_to_author" -> "审核员转交说明：${fb.handleNote}"
+                        "author_punished" -> "作者违规处罚原因：${fb.handleNote}"
+                        else -> "处理说明：${fb.handleNote}"
+                    }
+                    val noteColor = when (fb.status) {
+                        "rejected" -> Color(0xFFD97706)
+                        "invalid_punished", "author_punished" -> colorScheme.error
+                        else -> colorScheme.onSurfaceVariantSummary
+                    }
+                    Text(
+                        text = noteText,
+                        fontSize = 12.5.sp,
+                        color = noteColor,
+                    )
+                }
+                if (fb.authorReply.isNotBlank()) {
+                    Text(
+                        text = "原作者答复：${fb.authorReply}",
+                        fontSize = 12.5.sp,
+                        color = colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                if ((fb.status == "invalid_punished" || fb.status == "author_punished") && fb.penaltyKind != "none") {
+                    val penaltyDesc = when (fb.penaltyKind) {
+                        "feedback_cooldown" -> "处罚：反馈冷却 ${fb.penaltyDays} 天"
+                        "feedback_ban" -> "处罚：永久封禁反馈功能"
+                        "cooldown" -> "处罚：涂装冷却 ${fb.penaltyDays} 天"
+                        "livery_ban" -> "处罚：永久封禁涂装功能"
+                        "paddock_ban" -> "处罚：全站封号"
+                        else -> ""
+                    }
+                    if (penaltyDesc.isNotBlank()) {
+                        Text(
+                            text = penaltyDesc,
+                            fontSize = 12.5.sp,
+                            color = colorScheme.error,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

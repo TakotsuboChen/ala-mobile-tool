@@ -49,3 +49,6 @@ Thumbs.db
 # Windows NTFS download-mark metadata (WSL mount artifacts)
 *:Zone.Identifier
 hs_err_pid*.log
+
+# Beta announcement draft (for test group only, not committed)
+/docs/BETA_ANNOUNCEMENT.md

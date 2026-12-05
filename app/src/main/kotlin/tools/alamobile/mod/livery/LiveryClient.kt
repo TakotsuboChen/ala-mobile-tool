@@ -1,0 +1,1504 @@
+package tools.alamobile.mod.livery
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.core.content.edit
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import tools.alamobile.mod.PaddockClient
+import tools.alamobile.mod.config.CrossPkgMailbox
+import tools.alamobile.mod.util.Logger
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * 涂装系统服务端 HTTP 客户端（OkHttp + PaddockClient 登录态）。
+ * 所有网络方法为阻塞 IO，调用方须在 `Dispatchers.IO` 执行。
+ */
+object LiveryClient {
+    private const val TAG = "LiveryClient"
+    private const val PREVIEW_DISK_MAX_BYTES = 100L * 1024 * 1024
+    private const val PROOF_DISK_MAX_BYTES = 64L * 1024 * 1024
+    private const val MARKET_SWR_TTL_MS = 60_000L
+    private const val CATALOG_CACHE_PREFS = "livery_catalog_cache"
+    private const val KEY_SEASONS_ETAG = "seasons_etag"
+    private const val KEY_SEASONS_JSON = "seasons_json"
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val previewMemCache = object : LruCache<String, Bitmap>(160) {
+        override fun sizeOf(key: String, value: Bitmap): Int = 1
+    }
+
+    private val proofFullMemCache = object : LruCache<String, Bitmap>(24) {
+        override fun sizeOf(key: String, value: Bitmap): Int = 1
+    }
+
+    private data class CachedPackDetail(val etag: String, val fetchedAtMs: Long, val detail: PackDetailResponse)
+    private data class CachedHomeMarket(val fetchedAtMs: Long, val page: MarketPage)
+
+    private val packDetailMemCache = object : LruCache<String, CachedPackDetail>(40) {
+        override fun sizeOf(key: String, value: CachedPackDetail): Int = 1
+    }
+
+    private val inFlightPreviews = ConcurrentHashMap<String, CompletableFuture<Bitmap?>>()
+    private val marketCacheLock = Any()
+    @Volatile
+    private var cachedHomeMarket: CachedHomeMarket? = null
+    private val modQueueLock = Any()
+    private var cachedModQueueETag: String = ""
+    private var cachedModQueueList: List<ModSubmissionInfo>? = null
+
+    @Volatile
+    private var legacyPreviewDirCleaned = false
+
+    sealed class Result<out T> {
+        data class Ok<T>(val data: T) : Result<T>()
+        data class Err(val message: String, val code: Int = 0) : Result<Nothing>()
+    }
+
+    private fun baseUrl(): String = PaddockClient.currentServerBase().trimEnd('/')
+
+    private fun token(): String? = PaddockClient.peekAuthToken()?.takeIf { it.isNotBlank() }
+
+    private fun jsonErr(code: Int, raw: String): String {
+        return try {
+            val obj = JSONObject(raw)
+            if (!obj.isNull("error")) obj.optString("error", "HTTP $code")
+            else if (!obj.isNull("message")) obj.optString("message", "HTTP $code")
+            else "HTTP $code"
+        } catch (_: Throwable) {
+            "HTTP $code"
+        }
+    }
+
+    private fun jsonGet(pathAndQuery: String): Result<JSONObject> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl()}$pathAndQuery")
+                .header("Authorization", "Bearer $tok")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Result.Err(jsonErr(resp.code, raw), resp.code)
+                } else {
+                    Result.Ok(JSONObject(raw))
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "GET $pathAndQuery failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    private fun jsonPost(path: String, body: JSONObject): Result<JSONObject> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val rb = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("${baseUrl()}$path")
+                .header("Authorization", "Bearer $tok")
+                .post(rb)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Result.Err(jsonErr(resp.code, raw), resp.code)
+                } else {
+                    Result.Ok(if (raw.isBlank()) JSONObject() else JSONObject(raw))
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "POST $path failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    private fun jsonPatch(path: String, body: JSONObject): Result<Unit> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val rb = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("${baseUrl()}$path")
+                .header("Authorization", "Bearer $tok")
+                .patch(rb)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Result.Err(jsonErr(resp.code, resp.body?.string().orEmpty()), resp.code)
+                } else {
+                    Result.Ok(Unit)
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "PATCH $path failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    private fun jsonDelete(path: String): Result<Unit> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl()}$path")
+                .header("Authorization", "Bearer $tok")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Result.Err(jsonErr(resp.code, resp.body?.string().orEmpty()), resp.code)
+                } else {
+                    Result.Ok(Unit)
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "DELETE $path failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    private fun downloadBinary(urlOrPath: String, withAuth: Boolean): ByteArray? {
+        val fullUrl = if (urlOrPath.startsWith("http")) urlOrPath else "${baseUrl()}$urlOrPath"
+        val b = Request.Builder().url(fullUrl).get()
+        if (withAuth) {
+            val tok = token() ?: return null
+            b.header("Authorization", "Bearer $tok")
+        }
+        return try {
+            client.newCall(b.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.bytes()
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
+            null
+        }
+    }
+
+    // ── 预览图与证明图缓存（SHA-256 磁盘命名 + 原始字节落盘 + 并发去重，覆盖公开与鉴权 256×256 缩略图）──
+
+    private fun sha256String(raw: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun peekPreviewCache(url: String): Bitmap? = if (url.isBlank()) null else previewMemCache.get(url)
+
+    fun seedPreviewCache(context: Context, url: String, bitmap: Bitmap) {
+        if (url.isBlank()) return
+        previewMemCache.put(url, bitmap)
+        try {
+            val dir = File(context.cacheDir, "livery_previews_256").also { if (!it.isDirectory) it.mkdirs() }
+            val name = sha256String(url) + ".jpg"
+            val diskFile = File(dir, name)
+            val tmp = File(dir, "$name.tmp")
+            val bytes = ByteArrayOutputStream().use { baos ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+                baos.toByteArray()
+            }
+            tmp.outputStream().use { it.write(bytes) }
+            if (!tmp.renameTo(diskFile)) {
+                diskFile.writeBytes(bytes)
+                tmp.delete()
+            }
+            trimDiskCache(dir, PREVIEW_DISK_MAX_BYTES)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun fetchPreviewBitmap(context: Context, rawUrl: String, requiresAuth: Boolean = false): Bitmap? {
+        if (rawUrl.isBlank() || (!rawUrl.startsWith("http") && !rawUrl.startsWith("/"))) return null
+        previewMemCache.get(rawUrl)?.let { return it }
+
+        val mine = CompletableFuture<Bitmap?>()
+        val inFlight = inFlightPreviews.putIfAbsent(rawUrl, mine)
+        if (inFlight != null) {
+            return try {
+                inFlight.get()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        var result: Bitmap? = null
+        try {
+            if (!legacyPreviewDirCleaned) {
+                legacyPreviewDirCleaned = true
+                try {
+                    File(context.cacheDir, "livery_previews").takeIf { it.exists() }?.deleteRecursively()
+                } catch (_: Throwable) {
+                }
+            }
+            val dir = File(context.cacheDir, "livery_previews_256").also { if (!it.isDirectory) it.mkdirs() }
+            val cacheName = sha256String(rawUrl) + ".jpg"
+            val diskFile = File(dir, cacheName)
+            if (diskFile.isFile) {
+                val diskOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(diskFile.absolutePath, diskOpts)
+                var diskSample = 1
+                while (diskOpts.outWidth / (diskSample * 2) >= 256) diskSample *= 2
+                BitmapFactory.decodeFile(
+                    diskFile.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = diskSample },
+                )?.let { cachedBmp ->
+                    diskFile.setLastModified(System.currentTimeMillis())
+                    previewMemCache.put(rawUrl, cachedBmp)
+                    result = cachedBmp
+                    return cachedBmp
+                }
+                diskFile.delete()
+            }
+
+            val bytes = downloadBinary(rawUrl, withAuth = requiresAuth) ?: return null
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= 256) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return null
+
+            // 直接把服务器下发的原始字节写入磁盘（不经二次 JPEG 压缩失真），公开与鉴权 256 图均适用。
+            try {
+                val tmp = File(dir, "$cacheName.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(diskFile)) {
+                    diskFile.writeBytes(bytes)
+                    tmp.delete()
+                }
+                trimDiskCache(dir, PREVIEW_DISK_MAX_BYTES)
+            } catch (_: Throwable) {
+            }
+            previewMemCache.put(rawUrl, bmp)
+            result = bmp
+            return bmp
+        } finally {
+            mine.complete(result)
+            inFlightPreviews.remove(rawUrl, mine)
+        }
+    }
+
+    fun fetchFullProofBitmap(
+        rawUrl: String,
+        context: Context? = PaddockClient.peekContext(),
+    ): Bitmap? {
+        if (rawUrl.isBlank() || (!rawUrl.startsWith("http") && !rawUrl.startsWith("/"))) return null
+        proofFullMemCache.get(rawUrl)?.let { return it }
+
+        val dir = context?.let { File(it.cacheDir, "livery_proofs_full").also { d -> if (!d.isDirectory) d.mkdirs() } }
+        val cacheName = sha256String(rawUrl) + ".bin"
+        val diskFile = dir?.let { File(it, cacheName) }
+        val diskBytes = if (diskFile != null && diskFile.isFile) {
+            try {
+                diskFile.readBytes().also { diskFile.setLastModified(System.currentTimeMillis()) }
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+
+        val bytes = diskBytes ?: (downloadBinary(rawUrl, withAuth = true) ?: return null)
+        if (diskBytes == null && diskFile != null) {
+            try {
+                val tmp = File(dir, "$cacheName.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(diskFile)) {
+                    diskFile.writeBytes(bytes)
+                    tmp.delete()
+                }
+                trimDiskCache(dir, PROOF_DISK_MAX_BYTES)
+            } catch (_: Throwable) {
+            }
+        }
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 1600) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        proofFullMemCache.put(rawUrl, bmp)
+        return bmp
+    }
+
+    private fun trimDiskCache(dir: File, maxBytes: Long) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        for (f in files.sortedBy { it.lastModified() }) {
+            total -= f.length()
+            f.delete()
+            if (total <= maxBytes * 8 / 10) break
+        }
+    }
+
+    // ── 目录 / 权限 / 市场 / 详情 ──
+
+    private fun parseSeasonsJsonArray(seasonsArr: JSONArray): List<CatalogSeason> =
+        (0 until seasonsArr.length()).mapNotNull { i ->
+            val sObj = seasonsArr.optJSONObject(i) ?: return@mapNotNull null
+            val year = sObj.optInt("year", 0)
+            val gpsArr = sObj.optJSONArray("gps") ?: JSONArray()
+            val gps = (0 until gpsArr.length()).mapNotNull { j ->
+                val gObj = gpsArr.optJSONObject(j) ?: return@mapNotNull null
+                val slug = gObj.optString("gp_slug", "")
+                val rawName = gObj.optString("gp_name", "")
+                val gpName = LiveryConstants.formatGpNameSpacing(
+                    if (slug == "preseason" && rawName == "季前测试 / 季前发布") "季前涂装" else rawName
+                )
+                CatalogGP(
+                    id = gObj.optInt("id", 0),
+                    seasonYear = gObj.optInt("season_year", year),
+                    roundOrder = gObj.optInt("round_order", 0),
+                    gpSlug = slug,
+                    gpName = gpName,
+                )
+            }
+            CatalogSeason(year = year, gps = gps)
+        }
+
+    fun fetchCatalog(context: Context? = PaddockClient.peekContext()): Result<LiveryCatalogResponse> {
+        val prefs = context?.getSharedPreferences(CATALOG_CACHE_PREFS, Context.MODE_PRIVATE)
+        val cachedETag = prefs?.getString(KEY_SEASONS_ETAG, "").orEmpty()
+        val cachedSeasonsRaw = prefs?.getString(KEY_SEASONS_JSON, "").orEmpty()
+        val query = if (cachedETag.isNotBlank() && cachedSeasonsRaw.isNotBlank()) {
+            "/v1/liveries/catalog?seasons_etag=${java.net.URLEncoder.encode(cachedETag, "UTF-8")}"
+        } else {
+            "/v1/liveries/catalog"
+        }
+        return when (val r = jsonGet(query)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val obj = r.data
+                val unchanged = obj.optBoolean("seasons_unchanged", false)
+                val newETag = if (obj.isNull("seasons_etag")) "" else obj.optString("seasons_etag", "")
+                val seasons = if (unchanged && cachedSeasonsRaw.isNotBlank()) {
+                    try {
+                        parseSeasonsJsonArray(JSONArray(cachedSeasonsRaw)).ifEmpty { LiveryConstants.BUILTIN_SEASONS }
+                    } catch (_: Throwable) {
+                        LiveryConstants.BUILTIN_SEASONS
+                    }
+                } else {
+                    val seasonsArr = obj.optJSONArray("seasons") ?: JSONArray()
+                    if (prefs != null && newETag.isNotBlank() && seasonsArr.length() > 0) {
+                        prefs.edit {
+                            putString(KEY_SEASONS_ETAG, newETag)
+                            putString(KEY_SEASONS_JSON, seasonsArr.toString())
+                        }
+                    }
+                    parseSeasonsJsonArray(seasonsArr).ifEmpty { LiveryConstants.BUILTIN_SEASONS }
+                }
+
+                val pObj = obj.optJSONObject("permissions") ?: JSONObject()
+                val perms = LiveryPermissions(
+                    isModerator = pObj.optBoolean("is_moderator", false),
+                    modPendingCount = pObj.optInt("mod_pending_count", 0),
+                    modPendingSubmissions = pObj.optInt("mod_pending_submissions", 0),
+                    modPendingFeedbacks = pObj.optInt("mod_pending_feedbacks", 0),
+                    activeClaimedSubmissionId = if (pObj.isNull("active_claimed_submission_id")) "" else pObj.optString("active_claimed_submission_id", ""),
+                    activeClaimExpiresAtMs = if (pObj.isNull("active_claim_expires_at_ms")) 0L else pObj.optLong("active_claim_expires_at_ms", 0L),
+                    banStatus = pObj.optString("ban_status", "active"),
+                    remainingSec = pObj.optLong("remaining_sec", 0L),
+                    banUntil = if (pObj.isNull("ban_until")) null else pObj.optString("ban_until", ""),
+                    banReason = if (pObj.isNull("ban_reason")) "" else pObj.optString("ban_reason", ""),
+                    banMessage = if (pObj.isNull("ban_message")) "" else pObj.optString("ban_message", ""),
+                    feedbackBanStatus = pObj.optString("feedback_ban_status", "active"),
+                    feedbackRemainingSec = pObj.optLong("feedback_remaining_sec", 0L),
+                    feedbackBanUntil = if (pObj.isNull("feedback_ban_until")) null else pObj.optString("feedback_ban_until", ""),
+                    feedbackBanReason = if (pObj.isNull("feedback_ban_reason")) "" else pObj.optString("feedback_ban_reason", ""),
+                    feedbackBanMessage = if (pObj.isNull("feedback_ban_message")) "" else pObj.optString("feedback_ban_message", ""),
+                )
+                Result.Ok(LiveryCatalogResponse(seasons = seasons, permissions = perms))
+            }
+        }
+    }
+
+    data class MarketPage(val total: Int, val items: List<MarketPackSummary>)
+
+    fun invalidateMarketCache() {
+        cachedHomeMarket = null
+    }
+
+    fun fetchMarket(
+        query: String,
+        sort: String,
+        type: String,
+        era: String,
+        offset: Int,
+        limit: Int = 20,
+        forceRefresh: Boolean = false,
+    ): Result<MarketPage> {
+        val isHomeDefault = query.isBlank() && sort == "downloads" && type == "all" && era == "all" && offset == 0 && limit == 20
+        if (isHomeDefault && !forceRefresh) {
+            val cached = cachedHomeMarket
+            if (cached != null && System.currentTimeMillis() - cached.fetchedAtMs < MARKET_SWR_TTL_MS) {
+                return Result.Ok(cached.page)
+            }
+        }
+        val urlBuilder = "${baseUrl()}/v1/liveries/market".toHttpUrlOrNull()?.newBuilder()
+            ?: return Result.Err("服务器地址无效")
+        if (query.isNotBlank()) urlBuilder.addQueryParameter("q", query.trim())
+        urlBuilder.addQueryParameter("sort", sort)
+        urlBuilder.addQueryParameter("type", type)
+        urlBuilder.addQueryParameter("era", era)
+        urlBuilder.addQueryParameter("offset", offset.toString())
+        urlBuilder.addQueryParameter("limit", limit.toString())
+
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("Authorization", "Bearer $tok")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
+                val root = JSONObject(raw)
+                val total = root.optInt("total", 0)
+                val arr = root.optJSONArray("items") ?: JSONArray()
+                val list = (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val erasArr = o.optJSONArray("eras") ?: JSONArray()
+                    val eras = (0 until erasArr.length()).map { erasArr.optInt(it) }
+                    MarketPackSummary(
+                        id = o.optString("id", ""),
+                        category = o.optString("category", ""),
+                        packKind = o.optString("pack_kind", ""),
+                        isOriginal = o.optBoolean("is_original", false),
+                        era = if (o.isNull("era")) null else o.optInt("era"),
+                        seasonYear = if (o.isNull("season_year")) null else o.optInt("season_year"),
+                        gpId = if (o.isNull("gp_id")) null else o.optInt("gp_id"),
+                        gpName = if (o.isNull("gp_name")) "" else o.optString("gp_name", ""),
+                        title = o.optString("title", ""),
+                        coverUrl = o.optString("cover_url", ""),
+                        bundleVersion = o.optLong("bundle_version", 1L),
+                        downloadCount = o.optLong("download_count", 0L),
+                        ownerUserId = o.optString("owner_user_id", ""),
+                        ownerUsername = o.optString("owner_username", ""),
+                        updatedAt = o.optString("updated_at", ""),
+                        itemCount = o.optInt("item_count", 0),
+                        hasLivery = o.optBoolean("has_livery", false),
+                        hasSuit = o.optBoolean("has_suit", false),
+                        hasHelmet = o.optBoolean("has_helmet", false),
+                        eras = eras,
+                    )
+                }
+                val page = MarketPage(total = total, items = list)
+                if (isHomeDefault) {
+                    synchronized(marketCacheLock) {
+                        cachedHomeMarket = CachedHomeMarket(System.currentTimeMillis(), page)
+                    }
+                }
+                Result.Ok(page)
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "fetchMarket failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    fun peekPackDetail(packId: String): PackDetailResponse? =
+        if (packId.isBlank()) null else packDetailMemCache.get(packId)?.detail
+
+    fun invalidatePackDetail(packId: String) {
+        if (packId.isNotBlank()) packDetailMemCache.remove(packId)
+    }
+
+    private fun parsePackDetailResponse(packId: String, root: JSONObject): Result<PackDetailResponse> {
+        val p = root.optJSONObject("pack") ?: return Result.Err("响应缺少 pack 字段")
+        val cArr = p.optJSONArray("contributors") ?: JSONArray()
+        val contributors = (0 until cArr.length()).mapNotNull { i -> cArr.optString(i, "").takeIf { it.isNotBlank() } }
+        val itemsArr = root.optJSONArray("items") ?: JSONArray()
+        val items = (0 until itemsArr.length()).mapNotNull { i ->
+            val o = itemsArr.optJSONObject(i) ?: return@mapNotNull null
+            LiveryItemDetail(
+                id = o.optString("id", ""),
+                era = o.optInt("era", 0),
+                eraName = o.optString("era_name", ""),
+                teamId = o.optInt("team_id", 0),
+                teamName = o.optString("team_name", ""),
+                slotType = o.optString("slot_type", ""),
+                slotLabel = o.optString("slot_label", ""),
+                carOrDriverId = o.optInt("car_or_driver_id", 0),
+                paintMetallic = o.optInt("paint_metallic", 0),
+                finishMatte = o.optInt("finish_matte", 0),
+                canonicalName = o.optString("canonical_name", ""),
+                previewUrl = o.optString("preview_url", ""),
+                blobSha256 = o.optString("blob_sha256", ""),
+                blobSize = o.optInt("blob_size", 0),
+                itemVersion = o.optLong("item_version", 1L),
+                authorUserId = o.optString("author_user_id", ""),
+                authorUsername = o.optString("author_username", ""),
+                updatedAt = o.optString("updated_at", ""),
+            )
+        }
+        return Result.Ok(
+            PackDetailResponse(
+                id = p.optString("id", packId),
+                category = p.optString("category", ""),
+                packKind = p.optString("pack_kind", ""),
+                isOriginal = p.optBoolean("is_original", false),
+                era = if (p.isNull("era")) null else p.optInt("era"),
+                seasonYear = if (p.isNull("season_year")) null else p.optInt("season_year"),
+                gpId = if (p.isNull("gp_id")) null else p.optInt("gp_id"),
+                gpName = if (p.isNull("gp_name")) "" else p.optString("gp_name", ""),
+                title = p.optString("title", ""),
+                description = if (p.isNull("description")) "" else p.optString("description", ""),
+                coverUrl = p.optString("cover_url", ""),
+                bundleVersion = p.optLong("bundle_version", 1L),
+                downloadCount = p.optLong("download_count", 0L),
+                ownerUserId = p.optString("owner_user_id", ""),
+                ownerUsername = p.optString("owner_username", ""),
+                contributors = contributors,
+                updatedAt = p.optString("updated_at", ""),
+                myDownloadedVersion = p.optLong("my_downloaded_version", 0L),
+                hasUpdate = p.optBoolean("has_update", false),
+                canOwnerEdit = p.optBoolean("can_owner_edit", false),
+                canCollaborate = p.optBoolean("can_collaborate", false),
+                isModerator = p.optBoolean("is_moderator", false),
+                hasPendingUpdate = p.optBoolean("has_pending_update", false),
+                items = items,
+            )
+        )
+    }
+
+    fun fetchPackDetail(packId: String, forceRefresh: Boolean = false): Result<PackDetailResponse> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        val cached = if (forceRefresh) null else packDetailMemCache.get(packId)
+        return try {
+            val reqB = Request.Builder()
+                .url("${baseUrl()}/v1/liveries/packs/$packId")
+                .header("Authorization", "Bearer $tok")
+            if (cached != null && cached.etag.isNotBlank()) {
+                reqB.header("If-None-Match", cached.etag)
+            }
+            client.newCall(reqB.get().build()).execute().use { resp ->
+                if (resp.code == 304 && cached != null) {
+                    packDetailMemCache.put(packId, cached.copy(fetchedAtMs = System.currentTimeMillis()))
+                    return Result.Ok(cached.detail)
+                }
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return Result.Err(jsonErr(resp.code, raw), resp.code)
+                }
+                val parsed = parsePackDetailResponse(packId, JSONObject(raw))
+                if (parsed is Result.Ok) {
+                    val etag = resp.header("ETag").orEmpty()
+                    packDetailMemCache.put(packId, CachedPackDetail(etag, System.currentTimeMillis(), parsed.data))
+                }
+                parsed
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "fetchPackDetail failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    data class DownloadPackOutcome(
+        val record: DownloadedPackRecord,
+        val downloadedCount: Int,
+        val reusedCount: Int,
+    )
+
+    /** 下载整个涂装包或同步更新到本地密文信箱 (.aliv)，按 (blob_sha256, blob_size) 增量复用已有未变更密文。 */
+    fun downloadPackToLocalWithOutcome(
+        context: Context,
+        packId: String,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<DownloadPackOutcome> {
+        val prevPacks = LiveryStore.loadDownloads(context)
+        val oldPack = prevPacks.firstOrNull { it.packId == packId }
+        val localBlobIndex = HashMap<Pair<String, Int>, String>()
+        for (p in prevPacks) {
+            for (slot in p.items) {
+                val sha = slot.blobSha256.trim().lowercase()
+                if (sha.isBlank() || slot.blobSize <= 0 || slot.blobRelPath.isBlank()) continue
+                val key = sha to slot.blobSize
+                if (!localBlobIndex.containsKey(key) &&
+                    CrossPkgMailbox.GAME_PACKAGES.all { pkg -> CrossPkgMailbox.fileLength(pkg, slot.blobRelPath) == slot.blobSize.toLong() }
+                ) {
+                    localBlobIndex[key] = slot.blobRelPath
+                }
+            }
+        }
+
+        val manifestRes = jsonPost("/v1/liveries/packs/$packId/download", JSONObject())
+        if (manifestRes is Result.Err) return manifestRes
+        val root = (manifestRes as Result.Ok).data
+
+        val title = root.optString("title", "")
+        val category = root.optString("category", "")
+        val packKind = root.optString("pack_kind", "")
+        val era = if (root.isNull("era")) null else root.optInt("era")
+        val year = if (root.isNull("season_year")) null else root.optInt("season_year")
+        val coverUrl = root.optString("cover_url", "")
+        val bundleVer = root.optLong("bundle_version", 1L)
+        val arr = root.optJSONArray("items") ?: JSONArray()
+        val total = arr.length()
+        if (total == 0) return Result.Err("该涂装包暂无可用文件")
+
+        val downloadedItems = ArrayList<DownloadedSlotRecord>(total)
+        var reusedCount = 0
+        var downloadedCount = 0
+        for (i in 0 until total) {
+            onProgress(i, total)
+            val o = arr.optJSONObject(i) ?: continue
+            val itemId = o.optString("id", "")
+            val blobUrl = o.optString("blob_url", "")
+            val expectedSha = o.optString("blob_sha256", "").trim().lowercase()
+            val expectedSize = o.optInt("blob_size", 0)
+            val targetRelPath = "liveries/blobs/$itemId.aliv"
+
+            var relPath: String? = null
+            var finalSize = expectedSize
+            if (expectedSha.isNotBlank() && expectedSize > 0) {
+                // 优先看目标路径自身是否已是同 SHA 同大小；否则从任意已下载同内容文件本地复制。
+                val samePlaceOk = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                    CrossPkgMailbox.fileLength(pkg, targetRelPath) == expectedSize.toLong()
+                } && oldPack?.items?.any {
+                    it.blobRelPath == targetRelPath &&
+                        it.blobSha256.equals(expectedSha, ignoreCase = true) &&
+                        it.blobSize == expectedSize
+                } == true
+
+                if (samePlaceOk) {
+                    relPath = targetRelPath
+                    reusedCount++
+                } else {
+                    val srcRel = localBlobIndex[expectedSha to expectedSize]
+                    if (srcRel != null) {
+                        val copiedAll = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                            CrossPkgMailbox.copyLocal(pkg, srcRel, targetRelPath)
+                        }
+                        if (copiedAll) {
+                            relPath = targetRelPath
+                            reusedCount++
+                        }
+                    }
+                }
+            }
+
+            if (relPath == null) {
+                val rawBlob = downloadBinary(blobUrl, withAuth = true)
+                    ?: return Result.Err("下载涂装文件失败（${o.optString("team_name")}）")
+                if (expectedSha.isNotBlank()) {
+                    val actual = LiveryStore.sha256Hex(rawBlob)
+                    if (!actual.equals(expectedSha, ignoreCase = true)) {
+                        return Result.Err("涂装文件完整性校验失败（SHA-256 不匹配）")
+                    }
+                }
+                relPath = LiveryStore.writeProductionBlob(itemId, rawBlob)
+                    ?: return Result.Err("写入本地密文信箱失败，请确认「所有文件访问」权限已开启")
+                finalSize = rawBlob.size
+                downloadedCount++
+            }
+
+            downloadedItems.add(
+                DownloadedSlotRecord(
+                    itemId = itemId,
+                    packId = packId,
+                    packTitle = title,
+                    era = o.optInt("era", 0),
+                    teamId = o.optInt("team_id", 0),
+                    teamName = o.optString("team_name", ""),
+                    slotType = o.optString("slot_type", ""),
+                    carOrDriverId = o.optInt("car_or_driver_id", 0),
+                    paintMetallic = o.optInt("paint_metallic", 0),
+                    finishMatte = o.optInt("finish_matte", 0),
+                    canonicalName = o.optString("canonical_name", ""),
+                    blobRelPath = relPath,
+                    blobSha256 = expectedSha,
+                    blobSize = finalSize,
+                    itemVersion = o.optLong("item_version", 1L),
+                    authorUsername = o.optString("author_username", ""),
+                    previewUrl = o.optString("preview_url", ""),
+                )
+            )
+        }
+        onProgress(total, total)
+
+        val rec = DownloadedPackRecord(
+            packId = packId,
+            title = title,
+            category = category,
+            packKind = packKind,
+            era = era,
+            seasonYear = year,
+            coverUrl = coverUrl,
+            downloadedVersion = bundleVer,
+            remoteVersion = bundleVer,
+            downloadedAtMs = System.currentTimeMillis(),
+            items = downloadedItems,
+        )
+        LiveryStore.upsertDownloadedPack(context, rec)
+
+        // 清理旧版本中有变动/被删减而不再引用的 .aliv 文件
+        val keepRels = downloadedItems.map { it.blobRelPath }.toSet()
+        oldPack?.items?.forEach { oldItem ->
+            if (oldItem.blobRelPath !in keepRels) {
+                LiveryStore.deleteUnusedBlobIfUnreferenced(context, oldItem.blobRelPath)
+            }
+        }
+        invalidatePackDetail(packId)
+        return Result.Ok(DownloadPackOutcome(record = rec, downloadedCount = downloadedCount, reusedCount = reusedCount))
+    }
+
+    fun downloadPackToLocal(
+        context: Context,
+        packId: String,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<DownloadedPackRecord> = when (val r = downloadPackToLocalWithOutcome(context, packId, onProgress)) {
+        is Result.Err -> r
+        is Result.Ok -> Result.Ok(r.data.record)
+    }
+
+    fun checkDownloadedUpdates(context: Context): Result<Unit> {
+        val local = LiveryStore.loadDownloads(context)
+        if (local.isEmpty()) return Result.Ok(Unit)
+        val ids = JSONArray().apply { local.forEach { put(it.packId) } }
+        return when (val r = jsonPost("/v1/liveries/downloads/check-updates", JSONObject().put("pack_ids", ids))) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val arr = r.data.optJSONArray("packs") ?: JSONArray()
+                val map = HashMap<String, Pair<Long, String>>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    map[o.optString("pack_id", "")] = o.optLong("bundle_version", 1L) to o.optString("title", "")
+                }
+                LiveryStore.updateRemoteVersions(context, map)
+                Result.Ok(Unit)
+            }
+        }
+    }
+
+    // ── 上传 / 匹配现实唯一套装 / 我的提交 ──
+
+    fun matchRealPack(category: String, year: Int, era: Int, gpId: Int?): Result<MatchRealResponse> {
+        val ub = "${baseUrl()}/v1/liveries/match-real".toHttpUrlOrNull()?.newBuilder()
+            ?: return Result.Err("服务器地址无效")
+        ub.addQueryParameter("category", category)
+        ub.addQueryParameter("year", year.toString())
+        ub.addQueryParameter("era", era.toString())
+        if (gpId != null) ub.addQueryParameter("gp_id", gpId.toString())
+
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val req = Request.Builder().url(ub.build()).header("Authorization", "Bearer $tok").get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
+                val o = JSONObject(raw)
+                val arr = o.optJSONArray("occupied_slots") ?: JSONArray()
+                val slots = LinkedHashMap<String, OccupiedSlotInfo>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    val key = s.optString("slot_key", "")
+                    if (key.isNotBlank()) {
+                        slots[key] = OccupiedSlotInfo(
+                            slotKey = key,
+                            era = s.optInt("era", 0),
+                            teamId = s.optInt("team_id", 0),
+                            slotType = s.optString("slot_type", ""),
+                            paintMetallic = s.optInt("paint_metallic", 0),
+                            finishMatte = s.optInt("finish_matte", 0),
+                            previewUrl = s.optString("preview_url", ""),
+                            itemVersion = s.optLong("item_version", 1L),
+                            authorUsername = s.optString("author_username", ""),
+                        )
+                    }
+                }
+                Result.Ok(
+                    MatchRealResponse(
+                        exists = o.optBoolean("exists", false),
+                        existingPackId = if (o.isNull("existing_pack_id")) null else o.optString("existing_pack_id", ""),
+                        title = o.optString("title", ""),
+                        expectedTitle = o.optString("expected_title", ""),
+                        bundleVersion = o.optLong("bundle_version", 1L),
+                        occupiedSlots = slots,
+                    )
+                )
+            }
+        } catch (e: Throwable) {
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    data class DraftCreateResult(val submissionId: String, val actionType: String, val targetPackId: String?, val title: String)
+
+    fun createOrUpdateDraft(
+        submissionId: String?,
+        actionType: String,
+        targetPackId: String?,
+        category: String,
+        packKind: String,
+        era: Int?,
+        seasonYear: Int?,
+        gpId: Int?,
+        title: String,
+        description: String,
+        descriptionProvided: Boolean = false,
+        reviewNote: String = "",
+        requireUpdateNote: Boolean = false,
+        isOriginal: Boolean = false,
+        deletedSlotKeys: List<String> = emptyList(),
+        flagOverrides: List<SlotFlagOverridePayload> = emptyList(),
+    ): Result<DraftCreateResult> {
+        val body = JSONObject().apply {
+            if (!submissionId.isNullOrBlank()) put("submission_id", submissionId)
+            put("action_type", actionType)
+            if (!targetPackId.isNullOrBlank()) put("target_pack_id", targetPackId)
+            put("category", category)
+            put("pack_kind", packKind)
+            if (era != null) put("era", era)
+            if (seasonYear != null) put("season_year", seasonYear)
+            if (gpId != null) put("gp_id", gpId)
+            put("title", title)
+            put("description", description)
+            put("description_provided", descriptionProvided)
+            put("review_note", reviewNote)
+            put("require_update_note", requireUpdateNote)
+            put("is_original", isOriginal)
+            if (deletedSlotKeys.isNotEmpty()) {
+                put("deleted_slot_keys", JSONArray().apply { deletedSlotKeys.forEach { put(it) } })
+            }
+            if (flagOverrides.isNotEmpty()) {
+                put(
+                    "slot_flag_overrides",
+                    JSONArray().apply {
+                        flagOverrides.forEach { fo ->
+                            put(
+                                JSONObject().apply {
+                                    put("slot_key", fo.slotKey)
+                                    put("paint_metallic", fo.paintMetallic)
+                                    put("finish_matte", fo.finishMatte)
+                                }
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions", body)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val sid = r.data.optString("submission_id", "")
+                val act = r.data.optString("action_type", actionType)
+                val tpid = if (r.data.isNull("target_pack_id")) null else r.data.optString("target_pack_id", "")
+                val metaTitle = r.data.optJSONObject("meta")?.optString("title", title) ?: title
+                Result.Ok(DraftCreateResult(sid, act, tpid, metaTitle))
+            }
+        }
+    }
+
+    fun uploadDraftSlotPng(
+        submissionId: String,
+        era: Int,
+        teamId: Int,
+        slotType: String,
+        paintMetallic: Int,
+        finishMatte: Int,
+        pngBytes: ByteArray,
+    ): Result<String> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("era", era.toString())
+                .addFormDataPart("team_id", teamId.toString())
+                .addFormDataPart("slot_type", slotType)
+                .addFormDataPart("paint_metallic", paintMetallic.toString())
+                .addFormDataPart("finish_matte", finishMatte.toString())
+                .addFormDataPart(
+                    "file",
+                    "${era}_${teamId}_$slotType.png",
+                    pngBytes.toRequestBody("image/png".toMediaType()),
+                )
+                .build()
+            val req = Request.Builder()
+                .url("${baseUrl()}/v1/liveries/submissions/$submissionId/files")
+                .header("Authorization", "Bearer $tok")
+                .post(mp)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) Result.Err(jsonErr(resp.code, raw), resp.code)
+                else Result.Ok(JSONObject(raw).optString("preview_url", ""))
+            }
+        } catch (e: Throwable) {
+            Result.Err("上传失败: ${e.message}")
+        }
+    }
+
+    fun updateDraftSlotFlags(submissionId: String, slotKey: String, paintMetallic: Int, finishMatte: Int): Result<Unit> =
+        jsonPatch(
+            "/v1/liveries/submissions/$submissionId/files/$slotKey",
+            JSONObject().put("paint_metallic", paintMetallic).put("finish_matte", finishMatte),
+        )
+
+    fun deleteDraftSlot(submissionId: String, slotKey: String): Result<Unit> =
+        jsonDelete("/v1/liveries/submissions/$submissionId/files/$slotKey")
+
+    fun submitDraft(submissionId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/submit", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
+    fun reopenSubmission(submissionId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/reopen", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
+    fun uploadProofImage(
+        submissionId: String,
+        bytes: ByteArray,
+        mimeType: String,
+        fileName: String,
+    ): Result<SubmissionProofImage> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart(
+                    "file",
+                    fileName,
+                    bytes.toRequestBody(mimeType.toMediaType()),
+                )
+                .build()
+            val req = Request.Builder()
+                .url("${baseUrl()}/v1/liveries/submissions/$submissionId/proofs")
+                .header("Authorization", "Bearer $tok")
+                .post(mp)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Result.Err(jsonErr(resp.code, raw), resp.code)
+                } else {
+                    val o = JSONObject(raw)
+                    Result.Ok(
+                        SubmissionProofImage(
+                            id = o.optString("id", ""),
+                            thumbUrl = o.optString("thumb_url", ""),
+                            fullUrl = o.optString("full_url", ""),
+                            width = o.optInt("width", 0),
+                            height = o.optInt("height", 0),
+                        )
+                    )
+                }
+            }
+        } catch (e: Throwable) {
+            Result.Err("上传证明截图失败: ${e.message}")
+        }
+    }
+
+    fun deleteProofImage(submissionId: String, proofId: String): Result<Unit> =
+        jsonDelete("/v1/liveries/submissions/$submissionId/proofs/$proofId")
+
+    fun deleteSubmission(submissionId: String): Result<Unit> =
+        jsonDelete("/v1/liveries/submissions/$submissionId")
+
+    fun beginDraftEdit(submissionId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/begin-edit", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
+    fun commitDraftEdit(submissionId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/commit-edit", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
+    fun revertDraftEdit(submissionId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/revert-edit", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
+    fun discardDraft(submissionId: String): Result<Unit> =
+        jsonDelete("/v1/liveries/submissions/$submissionId?discard=1")
+
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            if (arr.isNull(idx)) null else arr.optString(idx, "").takeIf { it.isNotBlank() }
+        }
+    }
+
+    fun fetchMySubmissions(): Result<List<MySubmissionInfo>> {
+        return when (val r = jsonGet("/v1/liveries/my/submissions")) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val arr = r.data.optJSONArray("items") ?: JSONArray()
+                val out = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val meta = o.optJSONObject("meta") ?: JSONObject()
+                    val updatedAtStr = o.optString("updated_at", "")
+                    val createdAtStr = if (o.isNull("created_at")) {
+                        updatedAtStr
+                    } else {
+                        o.optString("created_at", "").ifBlank { updatedAtStr }
+                    }
+                    val delArr = meta.optJSONArray("deleted_slot_keys")
+                    val deletedKeys = if (delArr != null) {
+                        (0 until delArr.length()).mapNotNull { j -> delArr.optString(j, "").takeIf { it.isNotBlank() } }
+                    } else {
+                        emptyList()
+                    }
+                    val flArr = meta.optJSONArray("slot_flag_overrides")
+                    val flagOverrides = if (flArr != null) {
+                        (0 until flArr.length()).mapNotNull { j ->
+                            val fo = flArr.optJSONObject(j) ?: return@mapNotNull null
+                            val sk = fo.optString("slot_key", "")
+                            if (sk.isBlank()) null else SlotFlagOverridePayload(
+                                slotKey = sk,
+                                paintMetallic = fo.optInt("paint_metallic", 0),
+                                finishMatte = fo.optInt("finish_matte", 0),
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    MySubmissionInfo(
+                        id = o.optString("id", ""),
+                        actionType = o.optString("action_type", ""),
+                        targetPackId = if (o.isNull("target_pack_id")) null else o.optString("target_pack_id", ""),
+                        status = o.optString("status", ""),
+                        category = meta.optString("category", ""),
+                        packKind = meta.optString("pack_kind", ""),
+                        isOriginal = if (o.has("is_original")) o.optBoolean("is_original", false) else meta.optBoolean("is_original", false),
+                        isLatestVersion = o.optBoolean("is_latest_version", false),
+                        era = if (meta.isNull("era")) null else meta.optInt("era"),
+                        seasonYear = if (meta.isNull("season_year")) null else meta.optInt("season_year"),
+                        gpId = if (meta.isNull("gp_id")) null else meta.optInt("gp_id"),
+                        gpName = if (meta.isNull("gp_name")) "" else meta.optString("gp_name", ""),
+                        title = meta.optString("title", ""),
+                        description = if (meta.isNull("description")) "" else meta.optString("description", ""),
+                        reviewNote = if (meta.isNull("review_note")) "" else meta.optString("review_note", ""),
+                        deletedSlotKeys = deletedKeys,
+                        flagOverrides = flagOverrides,
+                        requireUpdateNote = meta.optBoolean("require_update_note", false),
+                        itemCount = o.optInt("item_count", 0),
+                        slots = parseSlotPreviews(o.optJSONArray("slots")),
+                        previewUrls = parseStringList(o.optJSONArray("preview_urls")),
+                        proofs = parseProofImages(o.optJSONArray("proofs")),
+                        reviewReason = if (o.isNull("review_reason")) "" else o.optString("review_reason", ""),
+                        penaltyKind = o.optString("penalty_kind", "none"),
+                        penaltyDays = o.optInt("penalty_days", 0),
+                        updatedAt = updatedAtStr,
+                        reviewedAt = if (o.isNull("reviewed_at")) null else o.optString("reviewed_at", ""),
+                        createdAt = createdAtStr,
+                    )
+                }
+                Result.Ok(out)
+            }
+        }
+    }
+
+    // ── 指定审核员接口 ──
+
+    fun invalidateModQueueCache() {
+        synchronized(modQueueLock) {
+            cachedModQueueETag = ""
+            cachedModQueueList = null
+        }
+    }
+
+    private fun parseModQueueList(arr: JSONArray): List<ModSubmissionInfo> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val meta = o.optJSONObject("meta") ?: JSONObject()
+            ModSubmissionInfo(
+                id = o.optString("id", ""),
+                submitterUsername = o.optString("submitter_username", ""),
+                submitterViolations = parseStringList(o.optJSONArray("submitter_violations")),
+                actionType = o.optString("action_type", ""),
+                targetPackId = if (o.isNull("target_pack_id")) null else o.optString("target_pack_id", ""),
+                status = o.optString("status", ""),
+                category = meta.optString("category", ""),
+                packKind = meta.optString("pack_kind", ""),
+                isOriginal = if (o.has("is_original")) o.optBoolean("is_original", false) else meta.optBoolean("is_original", false),
+                era = if (meta.isNull("era")) null else meta.optInt("era"),
+                seasonYear = if (meta.isNull("season_year")) null else meta.optInt("season_year"),
+                gpName = if (meta.isNull("gp_name")) "" else meta.optString("gp_name", ""),
+                title = meta.optString("title", ""),
+                description = if (meta.isNull("description")) "" else meta.optString("description", ""),
+                reviewNote = if (meta.isNull("review_note")) "" else meta.optString("review_note", ""),
+                itemCount = o.optInt("item_count", 0),
+                slots = parseSlotPreviews(o.optJSONArray("slots")),
+                deletedSlots = parseDeletedSlots(o.optJSONArray("deleted_slots")),
+                proofs = parseProofImages(o.optJSONArray("proofs")),
+                claimedUsername = if (o.isNull("claimed_username")) "" else o.optString("claimed_username", ""),
+                claimedByMe = o.optBoolean("claimed_by_me", false),
+                claimExpiresAt = if (o.isNull("claim_expires_at")) null else o.optString("claim_expires_at", ""),
+                createdAt = o.optString("created_at", ""),
+            )
+        }
+
+    fun fetchModQueue(forceRefresh: Boolean = false): Result<List<ModSubmissionInfo>> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        val (prevETag, prevList) = synchronized(modQueueLock) { cachedModQueueETag to cachedModQueueList }
+        return try {
+            val reqB = Request.Builder()
+                .url("${baseUrl()}/v1/liveries/mod/submissions")
+                .header("Authorization", "Bearer $tok")
+            if (!forceRefresh && prevETag.isNotBlank() && prevList != null) {
+                reqB.header("If-None-Match", prevETag)
+            }
+            client.newCall(reqB.get().build()).execute().use { resp ->
+                if (resp.code == 304 && prevList != null) {
+                    return Result.Ok(prevList)
+                }
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
+                val arr = JSONObject(raw).optJSONArray("items") ?: JSONArray()
+                val list = parseModQueueList(arr)
+                val newETag = resp.header("ETag").orEmpty()
+                synchronized(modQueueLock) {
+                    cachedModQueueETag = newETag
+                    cachedModQueueList = list
+                }
+                Result.Ok(list)
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "fetchModQueue failed: ${e.message}")
+            Result.Err("网络错误: ${e.message}")
+        }
+    }
+
+    fun claimSubmission(subId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/mod/submissions/$subId/claim", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                invalidateModQueueCache()
+                Result.Ok(Unit)
+            }
+        }
+
+    fun unclaimSubmission(subId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/mod/submissions/$subId/unclaim", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                invalidateModQueueCache()
+                Result.Ok(Unit)
+            }
+        }
+
+    fun downloadTrialToSandbox(subId: String, onProgress: (Int, Int) -> Unit = { _, _ -> }): Result<String> {
+        val mRes = jsonGet("/v1/liveries/mod/submissions/$subId/trial-manifest")
+        if (mRes is Result.Err) return mRes
+        val root = (mRes as Result.Ok).data
+        val title = root.optString("title", "")
+        val expiresAtMs = if (root.isNull("claim_expires_at_ms")) 0L else root.optLong("claim_expires_at_ms", 0L)
+        val arr = root.optJSONArray("items") ?: JSONArray()
+        val total = arr.length()
+        if (total == 0) return Result.Err("该审核单没有可试用文件")
+
+        val entries = ArrayList<LiveryStore.TrialSlotEntry>(total)
+        for (i in 0 until total) {
+            onProgress(i, total)
+            val o = arr.optJSONObject(i) ?: continue
+            val slotKey = o.optString("slot_key", "")
+            val blobUrl = o.optString("trial_blob_url", "")
+            val expectedSha = if (o.isNull("blob_sha256")) "" else o.optString("blob_sha256", "")
+            val expectedSize = o.optInt("blob_size", 0)
+            val relPath = if (expectedSha.isNotBlank() && expectedSize > 0) {
+                LiveryStore.trialBlobRelPathBySha(expectedSha)
+            } else {
+                "liveries/trial_blobs/${subId}_${slotKey.replace(':', '_')}.aliv"
+            }
+
+            if (expectedSize <= 0 || !LiveryStore.hasValidTrialBlob(relPath, expectedSize)) {
+                val bytes = downloadBinary(blobUrl, withAuth = true)
+                    ?: return Result.Err("下载试用密文失败 ($slotKey)")
+                LiveryStore.writeTrialBlobAtRel(relPath, bytes)
+                    ?: return Result.Err("写入临时试用槽失败，请检查「所有文件访问」权限")
+            }
+            entries.add(
+                LiveryStore.TrialSlotEntry(
+                    slotKey = slotKey,
+                    era = o.optInt("era", 0),
+                    teamId = o.optInt("team_id", 0),
+                    slotType = o.optString("slot_type", ""),
+                    carOrDriverId = o.optInt("car_or_driver_id", 0),
+                    paintMetallic = o.optInt("paint_metallic", 0),
+                    finishMatte = o.optInt("finish_matte", 0),
+                    blobRelPath = relPath,
+                )
+            )
+        }
+        onProgress(total, total)
+        if (!LiveryStore.installTrialOverride(subId, title, entries, expiresAtMs = expiresAtMs)) {
+            return Result.Err("激活临时试用清单失败")
+        }
+        return Result.Ok(title)
+    }
+
+    fun decideSubmission(
+        subId: String,
+        decision: String,
+        reason: String,
+        penaltyKind: String = "none",
+        penaltyDays: Int = 0,
+        forceMerge: Boolean = false,
+    ): Result<Unit> {
+        val body = JSONObject().apply {
+            put("decision", decision)
+            put("reason", reason)
+            put("penalty_kind", penaltyKind)
+            put("penalty_days", penaltyDays)
+            put("force_merge", forceMerge)
+        }
+        return when (val r = jsonPost("/v1/liveries/mod/submissions/$subId/decide", body)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val activeTrial = LiveryStore.readActiveTrialSummary()
+                if (activeTrial != null && activeTrial.first == subId) {
+                    LiveryStore.clearTrialOverride()
+                }
+                invalidateModQueueCache()
+                val pid = if (r.data.isNull("pack_id")) "" else r.data.optString("pack_id", "")
+                if (pid.isNotBlank()) invalidatePackDetail(pid)
+                invalidateMarketCache()
+                Result.Ok(Unit)
+            }
+        }
+    }
+
+    fun modFeedbackAuthor(packId: String, content: String): Result<String> {
+        val body = JSONObject().put("content", content.trim())
+        return when (val r = jsonPost("/v1/liveries/mod/packs/$packId/feedback-author", body)) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(r.data.optString("id", ""))
+        }
+    }
+
+    fun modPackRuling(
+        packId: String,
+        reason: String,
+        penaltyKind: String = "cooldown",
+        penaltyDays: Int = 3,
+    ): Result<Unit> {
+        val body = JSONObject().apply {
+            put("reason", reason.trim())
+            put("penalty_kind", penaltyKind)
+            put("penalty_days", penaltyDays)
+        }
+        return when (val r = jsonPost("/v1/liveries/mod/packs/$packId/ruling", body)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                invalidatePackDetail(packId)
+                invalidateMarketCache()
+                Result.Ok(Unit)
+            }
+        }
+    }
+
+    fun submitPackFeedback(packId: String, content: String): Result<String> {
+        val body = JSONObject().put("content", content.trim())
+        return when (val r = jsonPost("/v1/liveries/packs/$packId/feedback", body)) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(r.data.optString("id", ""))
+        }
+    }
+
+    private fun parseMyFeedbackItems(arr: JSONArray): List<MyFeedbackInfo> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            MyFeedbackInfo(
+                id = o.optString("id", ""),
+                packId = if (o.isNull("pack_id")) null else o.optString("pack_id", "").takeIf { it.isNotBlank() },
+                packTitle = o.optString("pack_title", ""),
+                source = if (o.isNull("source")) "user" else o.optString("source", "user"),
+                packIsOriginal = o.optBoolean("pack_is_original", false),
+                content = o.optString("content", ""),
+                status = o.optString("status", "pending"),
+                handleNote = if (o.isNull("handle_note")) "" else o.optString("handle_note", ""),
+                handledUsername = if (o.isNull("handled_username")) "" else o.optString("handled_username", ""),
+                authorReply = if (o.isNull("author_reply")) "" else o.optString("author_reply", ""),
+                authorHandledAt = if (o.isNull("author_handled_at")) "" else o.optString("author_handled_at", ""),
+                penaltyKind = o.optString("penalty_kind", "none"),
+                penaltyDays = o.optInt("penalty_days", 0),
+                createdAt = o.optString("created_at", ""),
+                updatedAt = o.optString("updated_at", ""),
+                handledAt = if (o.isNull("handled_at")) null else o.optString("handled_at", ""),
+            )
+        }
+
+    fun fetchMyFeedbacks(): Result<MyFeedbacksPayload> {
+        return when (val r = jsonGet("/v1/liveries/my/feedbacks")) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val sentArr = r.data.optJSONArray("sent_items") ?: r.data.optJSONArray("items") ?: JSONArray()
+                val recvArr = r.data.optJSONArray("received_items") ?: JSONArray()
+                Result.Ok(
+                    MyFeedbacksPayload(
+                        feedbackBanStatus = r.data.optString("feedback_ban_status", "active"),
+                        feedbackBanMessage = if (r.data.isNull("feedback_ban_message")) "" else r.data.optString("feedback_ban_message", ""),
+                        sentItems = parseMyFeedbackItems(sentArr),
+                        receivedItems = parseMyFeedbackItems(recvArr),
+                    )
+                )
+            }
+        }
+    }
+
+    fun handleAuthorFeedback(feedbackId: String, status: String, authorReply: String): Result<Unit> {
+        val body = JSONObject().apply {
+            put("status", status)
+            put("author_reply", authorReply.trim())
+        }
+        return when (val r = jsonPost("/v1/liveries/author/feedbacks/$feedbackId/handle", body)) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+    }
+
+    fun fetchModFeedbacks(status: String = "pending"): Result<List<ModFeedbackInfo>> {
+        return when (val r = jsonGet("/v1/liveries/mod/feedbacks?status=$status")) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val arr = r.data.optJSONArray("items") ?: JSONArray()
+                val out = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    ModFeedbackInfo(
+                        id = o.optString("id", ""),
+                        packId = if (o.isNull("pack_id")) null else o.optString("pack_id", "").takeIf { it.isNotBlank() },
+                        packTitle = o.optString("pack_title", ""),
+                        packIsOriginal = o.optBoolean("pack_is_original", false),
+                        reporterId = o.optString("reporter_id", ""),
+                        reporterUsername = o.optString("reporter_username", ""),
+                        reporterViolations = parseStringList(o.optJSONArray("reporter_violations")),
+                        content = o.optString("content", ""),
+                        status = o.optString("status", "pending"),
+                        handleNote = if (o.isNull("handle_note")) "" else o.optString("handle_note", ""),
+                        handledUsername = if (o.isNull("handled_username")) "" else o.optString("handled_username", ""),
+                        penaltyKind = o.optString("penalty_kind", "none"),
+                        penaltyDays = o.optInt("penalty_days", 0),
+                        createdAt = o.optString("created_at", ""),
+                        updatedAt = o.optString("updated_at", ""),
+                        handledAt = if (o.isNull("handled_at")) null else o.optString("handled_at", ""),
+                    )
+                }
+                Result.Ok(out)
+            }
+        }
+    }
+
+    fun handleModFeedback(
+        feedbackId: String,
+        status: String,
+        handleNote: String,
+        penaltyKind: String = "none",
+        penaltyDays: Int = 0,
+        deletePack: Boolean? = null,
+    ): Result<Unit> {
+        val body = JSONObject().apply {
+            put("status", status)
+            put("handle_note", handleNote)
+            put("penalty_kind", penaltyKind)
+            put("penalty_days", penaltyDays)
+            if (deletePack != null) {
+                put("delete_pack", deletePack)
+            }
+        }
+        return when (val r = jsonPost("/v1/liveries/mod/feedbacks/$feedbackId/handle", body)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                if (status == "author_punished" && deletePack == true) {
+                    invalidateMarketCache()
+                }
+                Result.Ok(Unit)
+            }
+        }
+    }
+
+    private fun parseSlotPreviews(arr: JSONArray?): List<SubmissionSlotPreview> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            SubmissionSlotPreview(
+                slotKey = o.optString("slot_key", ""),
+                era = o.optInt("era", 0),
+                teamId = o.optInt("team_id", 0),
+                teamName = o.optString("team_name", ""),
+                slotType = o.optString("slot_type", ""),
+                slotLabel = o.optString("slot_label", ""),
+                paintMetallic = o.optInt("paint_metallic", 0),
+                finishMatte = o.optInt("finish_matte", 0),
+                width = o.optInt("width", 0),
+                height = o.optInt("height", 0),
+                previewUrl = if (o.isNull("preview_url")) "" else o.optString("preview_url", ""),
+                changeStatus = if (o.isNull("change_status")) "" else o.optString("change_status", ""),
+                authorUsername = if (o.isNull("author_username")) "" else o.optString("author_username", ""),
+                oldPreviewUrl = if (o.isNull("old_preview_url")) "" else o.optString("old_preview_url", ""),
+                oldPaintMetallic = o.optInt("old_paint_metallic", 0),
+                oldFinishMatte = o.optInt("old_finish_matte", 0),
+            )
+        }
+    }
+
+    private fun parseDeletedSlots(arr: JSONArray?): List<ModDeletedSlotInfo> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            ModDeletedSlotInfo(
+                slotKey = o.optString("slot_key", ""),
+                era = o.optInt("era", 0),
+                eraName = o.optString("era_name", ""),
+                teamId = o.optInt("team_id", 0),
+                teamName = o.optString("team_name", ""),
+                slotType = o.optString("slot_type", ""),
+                slotLabel = o.optString("slot_label", ""),
+                authorUsername = if (o.isNull("author_username")) "" else o.optString("author_username", ""),
+                previewUrl = if (o.isNull("preview_url")) "" else o.optString("preview_url", ""),
+                paintMetallic = o.optInt("paint_metallic", 0),
+                finishMatte = o.optInt("finish_matte", 0),
+            )
+        }
+    }
+
+    private fun parseProofImages(arr: JSONArray?): List<SubmissionProofImage> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id", "")
+            if (id.isBlank()) return@mapNotNull null
+            SubmissionProofImage(
+                id = id,
+                thumbUrl = o.optString("thumb_url", ""),
+                fullUrl = o.optString("full_url", ""),
+                width = o.optInt("width", 0),
+                height = o.optInt("height", 0),
+            )
+        }
+    }
+}

@@ -262,6 +262,9 @@ class ConfigReceiver : BroadcastReceiver() {
             if (tools.alamobile.mod.NativeBridge.isAvailable) {
                 tools.alamobile.mod.NativeBridge.setHidePedalsEnabled(hideGamePedals)
                 Logger.i(TAG, "ConfigReceiver: setHidePedalsEnabled=$hideGamePedals")
+                tools.alamobile.mod.NativeBridge.refreshLiveriesSafe(
+                    Logger.gameMediaDir(context).absolutePath
+                )
             }
 
             // TC/ABS 介入指示灯开关——无需 native 同步（开关只控制 Java 层

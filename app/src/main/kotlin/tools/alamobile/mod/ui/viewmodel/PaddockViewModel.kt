@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.PaddockClient
+import tools.alamobile.mod.livery.LiveryStore
 
 /**
  * 围场页状态与动作。登录/注册走 PaddockClient（阻塞 IO → Dispatchers.IO）。
@@ -52,8 +53,10 @@ class PaddockViewModel(application: android.app.Application) : AndroidViewModel(
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     init {
+        // 清理超期审核试用槽，避免 1 小时到期或残留覆盖涂装一直生效。
+        LiveryStore.purgeExpiredTrialIfLocalExpired()
         // 重进模块恢复登录态：token 在内存/daemon 里但 username/regSeq/积分只有服务端知道。
-        // 401（token 失效）→ 清登录态回到核验表单；网络问题 → 保留 token，保持基础卡片。
+        // 401（token 失效）→ 清登录态回到核验表单；网络问题 → 保持基础卡片。
         if (_uiState.value.loggedIn) {
             refresh()
         }
@@ -70,6 +73,19 @@ class PaddockViewModel(application: android.app.Application) : AndroidViewModel(
             try {
                 val me = withContext(Dispatchers.IO) { PaddockClient.fetchMe() }
                 if (me.ok) {
+                    LiveryStore.reconcileTrialOverride(
+                        isModerator = me.isLiveryModerator,
+                        activeClaimedSubId = me.activeClaimedSubmissionId,
+                        activeClaimExpiresAtMs = me.activeClaimExpiresAtMs,
+                    )
+                    if (me.isLiveryModerator) {
+                        LiveryStore.updateModPendingFromCatalog(
+                            subsCount = me.modPendingSubmissions,
+                            feedbacksCount = me.modPendingFeedbacks,
+                        )
+                    } else {
+                        LiveryStore.clearModeratorBadges()
+                    }
                     _uiState.update {
                         it.copy(
                             username = me.username,
@@ -82,6 +98,8 @@ class PaddockViewModel(application: android.app.Application) : AndroidViewModel(
                     }
                 } else if (me.needRelogin) {
                     PaddockClient.clearAuth()
+                    LiveryStore.clearModeratorBadges()
+                    LiveryStore.clearTrialOverride()
                     _uiState.update { UiState() }
                 }
                 // 补传本地待传队列：队列此前只有 uploadLap 成功一条 drain 路径，
@@ -191,6 +209,8 @@ class PaddockViewModel(application: android.app.Application) : AndroidViewModel(
 
     fun logout() {
         PaddockClient.clearAuth()
+        LiveryStore.clearModeratorBadges()
+        LiveryStore.clearTrialOverride()
         _uiState.update { UiState() }
     }
 

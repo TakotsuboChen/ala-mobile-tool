@@ -72,7 +72,7 @@ IRDSCarControllInput (this)
 | 28/29 | `williams` | `wil_26_1`/`wil_26_2` | 14 | **威廉姆斯** | **FW48** | Maillans Motorsport | AFG P26 E-Performance | gb |
 | 30/31 | `mclaren` | `mcl_26_1`/`mcl_26_2` | 15 | **迈凯伦** | **MCL40** | McBritain | AFG P26 E-Performance | gb |
 | 32/33 | `alpine` | `alp_26_1`/`alp_26_2` | 16 | **阿尔派** | **A526** | Bleu Horizon Racing | AFG P26 E-Performance | fr |
-| 34/35 | `vcarb` | `alt_26_1`/`alt_26_2` | 17 | **赛牛（红牛二队）** | **VCARB 03** | Scuderia Nova Dynamics | SGPT_H_02 V6 | it |
+| 34/35 | `vcarb` | `alt_26_1`/`alt_26_2` | 17 | **红牛二队** | **VCARB 03** | Scuderia Nova Dynamics | SGPT_H_02 V6 | it |
 | 36/37 | `audi` | `aud_26_1`/`aud_26_2` | 18 | **奥迪** | **R26** | Quantis Motorsport | Vektor e-s1 | de |
 | 38/39 | `haas` | `has_1_26`/`has_2_26` | 19 | **哈斯** | **VF-26** | IASS | Carrari Tipo 266H | us |
 | 40/41 | `cadillac` | `cad_26_1`/`cad_26_2` | 20 | **凯迪拉克** | **MAC-26** | Vanguard Performance | Carrari Tipo 266H | us |
@@ -96,7 +96,7 @@ prefab 路径实证 `ActiveAeroEra/CarsPrefabs/vcarb26_1.prefab`，
 | 8/9 | `williams` | `wil_1_23`/`wil_2_23` | 4 | **威廉姆斯** | **FW45** | Maillans | AFG Hybrid M18 | gb |
 | 10/11 | `mcLaren` | `mcl_1_23`/`mcl_2_23` | 5 | **迈凯伦** | **MCL60** | McBritain | AFG Hybrid M18 | gb |
 | 12/13 | `alpine` | `alp_1_23`/`alp_2_23` | 6 | **阿尔派** | **A523** | Focault | Focault Y34 | fr |
-| 14/15 | `alphaTauri` | `alt_1_23`/`alt_2_23` | 7 | **阿尔法托利（红牛二队）** | **AT04** | Gabbiano | Wave Hybrid Spec4 | it |
+| 14/15 | `alphaTauri` | `alt_1_23`/`alt_2_23` | 7 | **红牛二队** | **AT04** | Gabbiano | Wave Hybrid Spec4 | it |
 | 16/17 | `haas` | `has_1_23`/`has_2_23` | 8 | **哈斯** | **VF-23** | IASS | Carrari H18 | us |
 | 18/19 | `alfaromeo` | `alf_1_23`/`alf_2_23` | 9 | **阿尔法·罗密欧** | **C43** | Mauser | Carrari H18 | ch |
 

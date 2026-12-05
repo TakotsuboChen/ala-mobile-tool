@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.BorderOuter
 import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -85,6 +86,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import tools.alamobile.mod.config.ModConfig
 import tools.alamobile.mod.ui.MarkdownText
 import tools.alamobile.mod.ui.FrameRateIcon
@@ -136,6 +138,7 @@ fun ConfigurePagerMiuix(
     bottomInnerPadding: Dp,
 ) {
     val navigator = LocalNavigator.current
+    val liveryBadges by tools.alamobile.mod.livery.LiveryStore.badges.collectAsStateWithLifecycle()
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
@@ -196,6 +199,12 @@ fun ConfigurePagerMiuix(
                             onClick = { navigator.push(Route.ConfigureCurves) },
                         )
                         ConfigureHubCard(
+                            icon = Icons.Rounded.Palette,
+                            title = "涂装",
+                            badgeCount = liveryBadges.modPending,
+                            onClick = { navigator.push(Route.Livery) },
+                        )
+                        ConfigureHubCard(
                             icon = MiscIcon,
                             title = "杂项",
                             onClick = { navigator.push(Route.ConfigureMisc) },
@@ -220,6 +229,7 @@ private val CONFIGURE_HUB_CARD_MIN_HEIGHT = 72.dp
 private fun ConfigureHubCard(
     icon: ImageVector,
     title: String,
+    badgeCount: Int = 0,
     onClick: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -233,6 +243,11 @@ private fun ConfigureHubCard(
                     contentDescription = null,
                     tint = colorScheme.onBackground,
                 )
+            },
+            endActions = {
+                if (badgeCount > 0) {
+                    tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = badgeCount)
+                }
             },
             onClick = onClick,
         )
@@ -252,6 +267,7 @@ private fun ConfigureSubPageScaffold(
     content: @Composable () -> Unit,
 ) {
     val navigator = LocalNavigator.current
+    val liveryBadges by tools.alamobile.mod.livery.LiveryStore.badges.collectAsStateWithLifecycle()
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)

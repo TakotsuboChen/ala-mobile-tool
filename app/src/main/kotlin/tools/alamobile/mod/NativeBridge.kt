@@ -1052,6 +1052,62 @@ object NativeBridge {
         try { setForce120Fps(active) } catch (e: Throwable) { Logger.w(TAG, "setForce120Fps failed", e) }
     }
 
+    /** 涂装注入与导出防护 native JNI 入口。 */
+    @JvmStatic
+    external fun initLiveries(
+        getLivery: Long,
+        loadSetLivery: Long,
+        loadCustomHelmet: Long,
+        loadCustomSuit: Long,
+        ppGetInt1: Long,
+        ppGetInt2: Long,
+        ppHasKey: Long,
+        exportLivery: Long,
+        mediaDir: String
+    ): Boolean
+
+    @JvmStatic
+    external fun setLiveryMediaDir(mediaDir: String)
+
+    @JvmStatic
+    external fun reloadLiveries()
+
+    /** 安装涂装注入与导出防护 hooks（幂等；早期路径和 15s 延迟路径均可安全调用）。 */
+    @JvmStatic
+    fun initLiveriesSafe(mediaDir: String): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initLiveries(
+                getLivery = OffsetTable.CUSTOMIZED_LIVERIES_GET_LIVERY,
+                loadSetLivery = OffsetTable.SAVE_LOAD_MANAGER_LOAD_SET_LIVERY,
+                loadCustomHelmet = OffsetTable.SAVE_LOAD_MANAGER_LOAD_CUSTOM_HELMET,
+                loadCustomSuit = OffsetTable.SAVE_LOAD_MANAGER_LOAD_CUSTOM_SUIT,
+                ppGetInt1 = OffsetTable.UNITY_PLAYER_PREFS_GET_INT1,
+                ppGetInt2 = OffsetTable.UNITY_PLAYER_PREFS_GET_INT2,
+                ppHasKey = OffsetTable.UNITY_PLAYER_PREFS_HAS_KEY,
+                exportLivery = OffsetTable.IMPORT_EXPORT_CUSTOM_LIVERIES_EXPORT_LIVERY,
+                mediaDir = mediaDir
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initLiveries failed", e)
+            false
+        }
+    }
+
+    /** 刷新涂装目录并立即重读配置（Context 就绪或配置广播到达时调用）。 */
+    @JvmStatic
+    fun refreshLiveriesSafe(mediaDir: String? = null) {
+        if (!isAvailable) return
+        try {
+            if (!mediaDir.isNullOrBlank()) {
+                setLiveryMediaDir(mediaDir)
+            }
+            reloadLiveries()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "refreshLiveries failed", e)
+        }
+    }
+
     /**
      * 自锁式超车按键 hooks 安装安全包装。native 不可用 / 加载失败时静默降级 ——
      * 等价于功能不生效（按钮保持原生自复位语义），不影响游戏。

@@ -148,11 +148,12 @@ object CarCatalog {
      * 键 = `TeamDefinition.m_Name` 小写。游戏内 `teamName` 全是作者虚构名，
      * 这张表把资产名映射回真实车队，仅供界面展示。
      *
-     * ⚠️ **措辞由用户 2026-10-26 逐条给定，不得擅自改写**：
-     * 特别是 `赛牛（红牛二队）` 与 `阿尔法托利（红牛二队）` 的括号写法、
-     * `梅赛德斯-AMG` 的连字符，都是用户确认过的表述，不要"优化"成别的名字。
+     * ⚠️ **措辞由用户逐条给定，不得擅自改写**：
+     * `梅赛德斯-AMG` 为连字符；2026-12-05 定案 `vcarb` 与 `alphatauri`
+     * 全盘统一显示为 `红牛二队`（不再写成 `赛牛` / `阿尔法托利`）。
      *
      * 2026-10-26 变更：`梅赛德斯 AMG` → `梅赛德斯-AMG`（用户定案，连字符）。
+     * 2026-12-05 变更：`赛牛（红牛二队）` / `阿尔法托利（红牛二队）` → `红牛二队`。
      */
     private val REAL_TEAM_NAMES: Map<String, String> = mapOf(
         // 2026 主动空力
@@ -161,14 +162,14 @@ object CarCatalog {
         "ferrari" to "法拉利",
         "mclaren" to "迈凯伦",
         "alpine" to "阿尔派",
-        "vcarb" to "赛牛（红牛二队）",
+        "vcarb" to "红牛二队",
         "astonmartin" to "阿斯顿·马丁",
         "williams" to "威廉姆斯",
         "audi" to "奥迪",
         "haas" to "哈斯",
         "cadillac" to "凯迪拉克",
         // 2023 地效（mercedes/redbull/ferrari/mclaren/alpine/astonmartin/williams/haas 复用上表）
-        "alphatauri" to "阿尔法托利（红牛二队）",
+        "alphatauri" to "红牛二队",
         "alfaromeo" to "阿尔法·罗密欧",
     )
 

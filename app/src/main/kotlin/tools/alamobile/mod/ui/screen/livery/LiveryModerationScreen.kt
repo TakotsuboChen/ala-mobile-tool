@@ -1,0 +1,1448 @@
+package tools.alamobile.mod.ui.screen.livery
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Feedback
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tools.alamobile.mod.livery.LiveryClient
+import tools.alamobile.mod.livery.LiveryConstants
+import tools.alamobile.mod.livery.LiveryStore
+import tools.alamobile.mod.livery.ModFeedbackInfo
+import tools.alamobile.mod.livery.ModSubmissionInfo
+import tools.alamobile.mod.ui.navigation3.LocalNavigator
+import tools.alamobile.mod.ui.navigation3.Route
+import tools.alamobile.mod.ui.theme.LocalEnableBlur
+import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.rememberBlurBackdrop
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.NavigationBar
+import top.yukonga.miuix.kmp.basic.NavigationBarItem
+import top.yukonga.miuix.kmp.basic.PullToRefresh
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+private const val RESULT_KEY_MOD_CHANGED = "livery_mod_changed"
+
+@Composable
+fun LiveryModerationScreen() {
+    val navigator = LocalNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+
+    val badges by LiveryStore.badges.collectAsStateWithLifecycle()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val selectedTab by remember { derivedStateOf { pagerState.targetPage } }
+    var queue by remember { mutableStateOf<List<ModSubmissionInfo>>(emptyList()) }
+    var feedbacks by remember { mutableStateOf<List<ModFeedbackInfo>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var fbErrorMsg by remember { mutableStateOf<String?>(null) }
+    var activeTrial by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    // Handle feedback dialog state
+    var fbTarget by remember { mutableStateOf<ModFeedbackInfo?>(null) }
+    var fbModeIdx by remember { mutableIntStateOf(0) }
+    var fbPenaltyIdx by remember { mutableIntStateOf(0) } // 0=feedback_cooldown, 1=feedback_ban
+    var fbAuthorPenaltyIdx by remember { mutableIntStateOf(1) } // 1=cooldown
+    var fbCooldownDaysIdx by remember { mutableIntStateOf(0) } // default 3 days
+    var fbDeletePack by remember { mutableStateOf(true) }
+    var fbNote by remember { mutableStateOf("") }
+    var fbBusy by remember { mutableStateOf(false) }
+    var fbMounted by remember { mutableStateOf(false) }
+    var fbShow by remember { mutableStateOf(false) }
+
+    suspend fun reloadAll(showSpinner: Boolean = true) {
+        if (showSpinner && queue.isEmpty() && feedbacks.isEmpty()) loading = true
+        errorMsg = null
+        fbErrorMsg = null
+        withContext(Dispatchers.IO) { LiveryStore.purgeExpiredTrialIfLocalExpired() }
+        val (subRes, fbRes) = withContext(Dispatchers.IO) {
+            val sDef = async { LiveryClient.fetchModQueue() }
+            val fDef = async { LiveryClient.fetchModFeedbacks("pending") }
+            sDef.await() to fDef.await()
+        }
+        loading = false
+        when (subRes) {
+            is LiveryClient.Result.Ok -> {
+                queue = subRes.data
+                LiveryStore.cacheModQueue(subRes.data)
+                LiveryStore.updateModPendingFromQueue(subRes.data)
+                withContext(Dispatchers.IO) {
+                    val myClaim = subRes.data.firstOrNull { it.claimedByMe }
+                    LiveryStore.reconcileTrialOverride(
+                        isModerator = true,
+                        activeClaimedSubId = myClaim?.id.orEmpty(),
+                    )
+                    activeTrial = LiveryStore.readActiveTrialSummary()
+                }
+            }
+            is LiveryClient.Result.Err -> {
+                activeTrial = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary() }
+                errorMsg = subRes.message
+            }
+        }
+        when (fbRes) {
+            is LiveryClient.Result.Ok -> {
+                feedbacks = fbRes.data
+                LiveryStore.updateModPendingFeedbacksFromQueue(fbRes.data)
+            }
+            is LiveryClient.Result.Err -> fbErrorMsg = fbRes.message
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        reloadAll(showSpinner = true)
+    }
+
+    LaunchedEffect(Unit) {
+        navigator.observeResult<Boolean>(RESULT_KEY_MOD_CHANGED).collect { changed ->
+            if (changed) {
+                navigator.clearResult(RESULT_KEY_MOD_CHANGED)
+                reloadAll(showSpinner = false)
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            BlurredBar(backdrop) {
+                TopAppBar(
+                    title = if (selectedTab == 0) "涂装审核" else "反馈处理",
+                    color = barColor,
+                    scrollBehavior = scrollBehavior,
+                    navigationIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .clickable { navigator.pop() },
+                            contentDescription = "返回",
+                        )
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            BlurredBar(backdrop) {
+                NavigationBar(color = barColor) {
+                    val tabs = listOf(
+                        Triple(0, "涂装审核", Icons.Rounded.Gavel to badges.modPendingSubmissions),
+                        Triple(1, "反馈处理", Icons.Rounded.Feedback to badges.modPendingFeedbacks),
+                    )
+                    tabs.forEach { (idx, label, iconAndBadge) ->
+                        val (iconVec, badgeCount) = iconAndBadge
+                        NavigationBarItem(
+                            modifier = Modifier.weight(1f),
+                            icon = iconVec,
+                            label = label,
+                            selected = selectedTab == idx,
+                            badge = if (badgeCount > 0) {
+                                { LiveryNumericBadge(count = badgeCount) }
+                            } else {
+                                null
+                            },
+                            onClick = { scope.launch { pagerState.animateScrollToPage(idx) } },
+                        )
+                    }
+                }
+            }
+        },
+        popupHost = { },
+        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
+    ) { innerPadding ->
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                PullToRefresh(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        isRefreshing = true
+                        scope.launch {
+                            reloadAll(showSpinner = false)
+                            isRefreshing = false
+                        }
+                    },
+                    contentPadding = innerPadding,
+                    refreshTexts = LIVERY_REFRESH_TEXTS,
+                    topAppBarScrollBehavior = scrollBehavior,
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .scrollEndHaptic()
+                            .overScrollVertical()
+                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = innerPadding.calculateTopPadding() + 8.dp,
+                            bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        overscrollEffect = null,
+                    ) {
+                        if (page == 0) {
+                            if (loading && queue.isEmpty()) {
+                                item(key = "loading") {
+                                    Box(
+                                        modifier = Modifier.fillParentMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        InfiniteProgressIndicator()
+                                    }
+                                }
+                            } else if (errorMsg != null && queue.isEmpty()) {
+                                item(key = "error") {
+                                    LiveryEmptyState(
+                                        message = errorMsg ?: "加载失败",
+                                        color = colorScheme.error,
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else if (queue.isEmpty()) {
+                                item(key = "empty_queue") {
+                                    Column(modifier = Modifier.fillParentMaxSize()) {
+                                        activeTrial?.let { (subId, trialTitle) ->
+                                            ActiveTrialBannerCard(
+                                                subId = subId,
+                                                trialTitle = trialTitle,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClearTrial = {
+                                                    LiveryStore.clearTrialOverride()
+                                                    activeTrial = null
+                                                    Toast.makeText(context, "已恢复个人原涂装装配", Toast.LENGTH_SHORT).show()
+                                                },
+                                            )
+                                        }
+                                        LiveryEmptyState(
+                                            message = "当前待审队列为空",
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            } else {
+                                activeTrial?.let { (subId, trialTitle) ->
+                                    item(key = "active_trial") {
+                                        ActiveTrialBannerCard(
+                                            subId = subId,
+                                            trialTitle = trialTitle,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClearTrial = {
+                                                LiveryStore.clearTrialOverride()
+                                                activeTrial = null
+                                                Toast.makeText(context, "已恢复个人原涂装装配", Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    }
+                                }
+
+                                items(queue, key = { it.id }) { sub ->
+                                    val (claimBadge, claimBg, claimFg) = when {
+                                        sub.claimedByMe -> Triple(
+                                            "我已认领",
+                                            colorScheme.primary.copy(alpha = 0.16f),
+                                            colorScheme.primary,
+                                        )
+                                        sub.status == "claimed" -> Triple(
+                                            "其他审核已认领",
+                                            Color(0xFFD97706).copy(alpha = 0.16f),
+                                            Color(0xFFD97706),
+                                        )
+                                        else -> Triple(
+                                            "待认领",
+                                            colorScheme.error.copy(alpha = 0.16f),
+                                            colorScheme.error,
+                                        )
+                                    }
+                                    val isUpdate = !sub.targetPackId.isNullOrBlank()
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { navigator.push(Route.LiveryModerationDetail(sub.id)) },
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = sub.title.ifBlank { "未命名提交" },
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                LiveryStatusPill(
+                                                    text = claimBadge,
+                                                    containerColor = claimBg,
+                                                    contentColor = claimFg,
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                val typeColor = if (isUpdate) Color(0xFF1E88E5) else Color(0xFF1B8A4E)
+                                                LiveryStatusPill(
+                                                    text = if (isUpdate) "更新请求" else "全新上传",
+                                                    containerColor = typeColor.copy(alpha = 0.14f),
+                                                    contentColor = typeColor,
+                                                )
+                                                if (sub.category == "fictional" && sub.isOriginal) {
+                                                    LiveryStatusPill(
+                                                        text = "原创",
+                                                        containerColor = Color(0xFF1B8A4E).copy(alpha = 0.14f),
+                                                        contentColor = Color(0xFF1B8A4E),
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "上传者：${sub.submitterUsername}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            Text(
+                                                text = "提交时间：${sub.createdAt}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            if (sub.description.isNotBlank()) {
+                                                Text(
+                                                    text = "描述：${sub.description}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.onSurface,
+                                                )
+                                            }
+                                            if (sub.reviewNote.isNotBlank()) {
+                                                Text(
+                                                    text = "备注：${sub.reviewNote}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.primary,
+                                                )
+                                            }
+                                            if (sub.submitterViolations.isNotEmpty()) {
+                                                Text(
+                                                    text = "违规记录：${sub.submitterViolations.joinToString("；")}",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.error,
+                                                )
+                                            }
+                                            val previewUrls = sub.slots.mapNotNull { it.previewUrl.takeIf { u -> u.isNotBlank() } }
+                                            if (previewUrls.isNotEmpty()) {
+                                                LiveryPurePreviewStrip(urls = previewUrls)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            if (loading && feedbacks.isEmpty()) {
+                                item(key = "fb_loading") {
+                                    Box(
+                                        modifier = Modifier.fillParentMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        InfiniteProgressIndicator()
+                                    }
+                                }
+                            } else if (fbErrorMsg != null && feedbacks.isEmpty()) {
+                                item(key = "fb_error") {
+                                    LiveryEmptyState(
+                                        message = fbErrorMsg ?: "加载失败",
+                                        color = colorScheme.error,
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else if (feedbacks.isEmpty()) {
+                                item(key = "fb_empty") {
+                                    LiveryEmptyState(
+                                        message = "当前待处理问题反馈为空",
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else {
+                                items(feedbacks, key = { it.id }) { fb ->
+                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = fb.packTitle.ifBlank { "已下架涂装" },
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                LiveryStatusPill(
+                                                    text = "待核查",
+                                                    containerColor = colorScheme.primary.copy(alpha = 0.14f),
+                                                    contentColor = colorScheme.primary,
+                                                )
+                                            }
+                                            Text(
+                                                text = "反馈人：${fb.reporterUsername}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            Text(
+                                                text = "提交时间：${fb.createdAt}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            Text(
+                                                text = "问题描述：${fb.content}",
+                                                fontSize = 13.sp,
+                                                color = colorScheme.onSurface,
+                                            )
+                                            if (fb.reporterViolations.isNotEmpty()) {
+                                                Text(
+                                                    text = "违规记录：${fb.reporterViolations.joinToString("；")}",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.error,
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (!fb.packId.isNullOrBlank()) {
+                                                    TextButton(
+                                                        text = "查看涂装",
+                                                        enabled = !fbBusy,
+                                                        modifier = Modifier.weight(1f),
+                                                        onClick = { navigator.push(Route.LiveryDetail(fb.packId)) },
+                                                    )
+                                                }
+                                                TextButton(
+                                                    text = "处理",
+                                                    enabled = !fbBusy,
+                                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                    modifier = Modifier.weight(1f),
+                                                    onClick = {
+                                                        fbTarget = fb
+                                                        fbModeIdx = 0
+                                                        fbPenaltyIdx = 0
+                                                        fbAuthorPenaltyIdx = 1
+                                                        fbCooldownDaysIdx = 0
+                                                        fbDeletePack = true
+                                                        fbNote = ""
+                                                        fbMounted = true
+                                                        fbShow = true
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (fbMounted && fbTarget != null) {
+        val target = fbTarget!!
+        val actionPairs = remember(target.packIsOriginal) {
+            if (target.packIsOriginal) {
+                listOf(
+                    "反馈给作者" to "forwarded_to_author",
+                    "不予受理" to "rejected",
+                    "处罚作者" to "author_punished",
+                    "处罚反馈人" to "invalid_punished",
+                )
+            } else {
+                listOf(
+                    "核实并已处理" to "resolved",
+                    "不予受理" to "rejected",
+                    "处罚反馈人" to "invalid_punished",
+                )
+            }
+        }
+        val safeModeIdx = fbModeIdx.coerceIn(0, actionPairs.lastIndex)
+        val selectedAction = actionPairs[safeModeIdx].second
+        OverlayDialog(
+            show = fbShow,
+            title = "处理问题反馈",
+            onDismissRequest = { if (!fbBusy) fbShow = false },
+            onDismissFinished = { fbMounted = false },
+            content = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(),
+                ) {
+                    OverlaySpinnerPreference(
+                        items = actionPairs.map { DropdownItem(it.first) },
+                        selectedIndex = safeModeIdx,
+                        title = "处理结果",
+                        onSelectedIndexChange = { fbModeIdx = it },
+                        renderInRootScaffold = false,
+                    )
+                    AnimatedVisibility(
+                        visible = selectedAction == "invalid_punished" || selectedAction == "author_punished",
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(10.dp))
+                            if (selectedAction == "author_punished") {
+                                OverlaySpinnerPreference(
+                                    items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
+                                    selectedIndex = fbAuthorPenaltyIdx,
+                                    title = "处罚方式",
+                                    onSelectedIndexChange = { fbAuthorPenaltyIdx = it },
+                                    renderInRootScaffold = false,
+                                )
+                                AnimatedVisibility(
+                                    visible = LIVERY_PENALTY_KIND_VALUES[fbAuthorPenaltyIdx] == "cooldown",
+                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        OverlaySpinnerPreference(
+                                            items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                            selectedIndex = fbCooldownDaysIdx,
+                                            title = "冷却天数",
+                                            onSelectedIndexChange = { fbCooldownDaysIdx = it },
+                                            renderInRootScaffold = false,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                SwitchPreference(
+                                    title = "同时下架该涂装",
+                                    checked = fbDeletePack,
+                                    onCheckedChange = { fbDeletePack = it },
+                                )
+                            } else {
+                                OverlaySpinnerPreference(
+                                    items = remember { FEEDBACK_PENALTY_LABELS.map { DropdownItem(it) } },
+                                    selectedIndex = fbPenaltyIdx,
+                                    title = "处罚方式",
+                                    onSelectedIndexChange = { fbPenaltyIdx = it },
+                                    renderInRootScaffold = false,
+                                )
+                                AnimatedVisibility(
+                                    visible = FEEDBACK_PENALTY_VALUES[fbPenaltyIdx] == "feedback_cooldown",
+                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        OverlaySpinnerPreference(
+                                            items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                            selectedIndex = fbCooldownDaysIdx,
+                                            title = "冷却天数",
+                                            onSelectedIndexChange = { fbCooldownDaysIdx = it },
+                                            renderInRootScaffold = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    TextField(
+                        value = fbNote,
+                        onValueChange = { fbNote = it },
+                        label = when (selectedAction) {
+                            "resolved" -> "处理答复（可选）"
+                            "forwarded_to_author" -> "给作者的说明（必填）"
+                            "rejected" -> "不予受理原因（必填）"
+                            else -> "处罚原因（必填）"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(
+                            text = "取消",
+                            enabled = !fbBusy,
+                            onClick = { fbShow = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(16.dp))
+                        TextButton(
+                            text = if (fbBusy) "提交中…" else "确认提交",
+                            enabled = !fbBusy && (selectedAction == "resolved" || fbNote.trim().isNotEmpty()),
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val pKind = when (selectedAction) {
+                                    "invalid_punished" -> FEEDBACK_PENALTY_VALUES[fbPenaltyIdx]
+                                    "author_punished" -> LIVERY_PENALTY_KIND_VALUES[fbAuthorPenaltyIdx]
+                                    else -> "none"
+                                }
+                                val pDays = if (pKind == "feedback_cooldown" || pKind == "cooldown") COOLDOWN_DAY_OPTIONS[fbCooldownDaysIdx] else 0
+                                val delPackArg = if (selectedAction == "author_punished") fbDeletePack else null
+                                scope.launch {
+                                    fbBusy = true
+                                    try {
+                                        val r = withContext(Dispatchers.IO) {
+                                            LiveryClient.handleModFeedback(
+                                                feedbackId = target.id,
+                                                status = selectedAction,
+                                                handleNote = fbNote.trim(),
+                                                penaltyKind = pKind,
+                                                penaltyDays = pDays,
+                                                deletePack = delPackArg,
+                                            )
+                                        }
+                                        when (r) {
+                                            is LiveryClient.Result.Ok -> {
+                                                fbShow = false
+                                                Toast.makeText(context, "问题反馈已处理", Toast.LENGTH_SHORT).show()
+                                                reloadAll(showSpinner = false)
+                                            }
+                                            is LiveryClient.Result.Err -> {
+                                                Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    } finally {
+                                        fbBusy = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun LiveryModerationDetailScreen(submissionId: String) {
+    val navigator = LocalNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+
+    var sub by remember(submissionId) { mutableStateOf(LiveryStore.findCachedModSubmission(submissionId)) }
+    var loading by remember(submissionId) { mutableStateOf(sub == null) }
+    var errorMsg by remember(submissionId) { mutableStateOf<String?>(null) }
+    var activeTrial by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var trialBusy by remember { mutableStateOf(false) }
+    var mutated by remember(submissionId) { mutableStateOf(false) }
+
+    // Decide dialog two-variable state
+    var decideSub by remember { mutableStateOf<ModSubmissionInfo?>(null) }
+    var decideModeIdx by remember { mutableIntStateOf(0) } // 0=approve, 1=reject_editable, 2=delete_violation
+    var penaltyIdx by remember { mutableIntStateOf(1) } // default cooldown
+    var cooldownDaysIdx by remember { mutableIntStateOf(0) } // default 3 days
+    var decideReason by remember { mutableStateOf("") }
+    var decideMounted by remember { mutableStateOf(false) }
+    var decideShow by remember { mutableStateOf(false) }
+
+    var onlyHighlightContent by remember(submissionId) { mutableStateOf(true) }
+    var viewingProofUrl by remember { mutableStateOf<String?>(null) }
+    var proofDialogMounted by remember { mutableStateOf(false) }
+    var proofDialogShow by remember { mutableStateOf(false) }
+
+    fun navigateBack() {
+        if (mutated) {
+            navigator.setResult(RESULT_KEY_MOD_CHANGED, true)
+        } else {
+            navigator.pop()
+        }
+    }
+
+    BackHandler(enabled = mutated) {
+        navigator.setResult(RESULT_KEY_MOD_CHANGED, true)
+    }
+
+    suspend fun refreshDetail() {
+        withContext(Dispatchers.IO) { LiveryStore.purgeExpiredTrialIfLocalExpired() }
+        val r = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }
+        loading = false
+        when (r) {
+            is LiveryClient.Result.Ok -> {
+                LiveryStore.cacheModQueue(r.data)
+                LiveryStore.updateModPendingFromQueue(r.data)
+                sub = r.data.firstOrNull { it.id == submissionId }
+                withContext(Dispatchers.IO) {
+                    val myClaim = r.data.firstOrNull { it.claimedByMe }
+                    LiveryStore.reconcileTrialOverride(
+                        isModerator = true,
+                        activeClaimedSubId = myClaim?.id.orEmpty(),
+                    )
+                    activeTrial = LiveryStore.readActiveTrialSummary()
+                }
+                errorMsg = null
+            }
+            is LiveryClient.Result.Err -> {
+                activeTrial = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary() }
+                if (sub == null) errorMsg = r.message
+            }
+        }
+    }
+
+    LaunchedEffect(submissionId) {
+        refreshDetail()
+    }
+
+    Scaffold(
+        topBar = {
+            BlurredBar(backdrop) {
+                TopAppBar(
+                    title = "审核预览",
+                    color = barColor,
+                    scrollBehavior = scrollBehavior,
+                    navigationIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .clickable { navigateBack() },
+                            contentDescription = "返回",
+                        )
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            val current = sub
+            if (current != null) {
+                BlurredBar(backdrop) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(barColor)
+                            .navigationBarsPadding(),
+                    ) {
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!current.claimedByMe && current.status == "pending") {
+                                TextButton(
+                                    text = "认领并下进试用槽",
+                                    enabled = !trialBusy,
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        scope.launch {
+                                            trialBusy = true
+                                            val cRes = withContext(Dispatchers.IO) { LiveryClient.claimSubmission(current.id) }
+                                            if (cRes is LiveryClient.Result.Ok) {
+                                                mutated = true
+                                                val dlRes = withContext(Dispatchers.IO) { LiveryClient.downloadTrialToSandbox(current.id) }
+                                                if (dlRes is LiveryClient.Result.Ok) {
+                                                    Toast.makeText(context, "已载入临时试用槽，可开游戏验车", Toast.LENGTH_LONG).show()
+                                                } else if (dlRes is LiveryClient.Result.Err) {
+                                                    Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
+                                                }
+                                                refreshDetail()
+                                            } else if (cRes is LiveryClient.Result.Err) {
+                                                Toast.makeText(context, cRes.message, Toast.LENGTH_LONG).show()
+                                            }
+                                            trialBusy = false
+                                        }
+                                    },
+                                )
+                            } else if (current.claimedByMe) {
+                                TextButton(
+                                    text = "重载",
+                                    enabled = !trialBusy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        scope.launch {
+                                            trialBusy = true
+                                            try {
+                                                val dlRes = withContext(Dispatchers.IO) { LiveryClient.downloadTrialToSandbox(current.id) }
+                                                activeTrial = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary() }
+                                                mutated = true
+                                                when (dlRes) {
+                                                    is LiveryClient.Result.Ok -> Toast.makeText(context, "试用槽已更新，可开游戏验车", Toast.LENGTH_SHORT).show()
+                                                    is LiveryClient.Result.Err -> Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
+                                                }
+                                            } finally {
+                                                trialBusy = false
+                                            }
+                                        }
+                                    },
+                                )
+                                TextButton(
+                                    text = "释放",
+                                    enabled = !trialBusy,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        scope.launch {
+                                            trialBusy = true
+                                            try {
+                                                val uRes = withContext(Dispatchers.IO) { LiveryClient.unclaimSubmission(current.id) }
+                                                if (uRes is LiveryClient.Result.Ok) {
+                                                    mutated = true
+                                                    if (activeTrial?.first == current.id) LiveryStore.clearTrialOverride()
+                                                    Toast.makeText(context, "已释放审核认领", Toast.LENGTH_SHORT).show()
+                                                    refreshDetail()
+                                                } else if (uRes is LiveryClient.Result.Err) {
+                                                    Toast.makeText(context, uRes.message, Toast.LENGTH_LONG).show()
+                                                }
+                                            } finally {
+                                                trialBusy = false
+                                            }
+                                        }
+                                    },
+                                )
+                                TextButton(
+                                    text = "裁决",
+                                    enabled = !trialBusy,
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        decideSub = current
+                                        decideModeIdx = 0
+                                        penaltyIdx = 1
+                                        cooldownDaysIdx = 0
+                                        decideReason = ""
+                                        decideMounted = true
+                                        decideShow = true
+                                    },
+                                )
+                            } else {
+                                TextButton(
+                                    text = "其他审核已认领",
+                                    enabled = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {},
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        popupHost = { },
+        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
+    ) { innerPadding ->
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+            val s = sub
+            if (loading && s == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    InfiniteProgressIndicator()
+                }
+            } else if (s == null) {
+                LiveryEmptyState(
+                    message = errorMsg ?: "该审核单已处理或撤回",
+                    color = if (errorMsg != null) colorScheme.error else colorScheme.onBackground.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            } else {
+                val isUpdate = !s.targetPackId.isNullOrBlank()
+                val slotByKey = remember(s.slots) { s.slots.associateBy { it.slotKey } }
+                val deletedByKey = remember(s.deletedSlots) { s.deletedSlots.associateBy { it.slotKey } }
+                val presentEras = remember(s.slots, s.deletedSlots) {
+                    (s.slots.map { it.era } + s.deletedSlots.map { it.era }).toSet()
+                }
+                val singleTeamId = remember(s.slots, s.deletedSlots) {
+                    s.slots.firstOrNull()?.teamId ?: s.deletedSlots.firstOrNull()?.teamId
+                }
+                val changedSlotKeys = remember(s.slots, deletedByKey) {
+                    s.slots
+                        .filter { it.changeStatus in setOf("added", "replaced", "updated_flags") }
+                        .map { it.slotKey }
+                        .toSet() + deletedByKey.keys
+                }
+                val (isCrossEra, previewTeams) = remember(
+                    s.packKind,
+                    s.era,
+                    presentEras,
+                    singleTeamId,
+                    onlyHighlightContent,
+                    isUpdate,
+                    s.slots,
+                    s.deletedSlots,
+                    changedSlotKeys,
+                ) {
+                    if (!onlyHighlightContent) {
+                        resolveLiveryPreviewTeams(
+                            packKind = s.packKind,
+                            era = s.era,
+                            presentEras = presentEras,
+                            singleTeamId = singleTeamId,
+                        )
+                    } else if (!isUpdate) {
+                        resolvePopulatedPreviewTeams(
+                            s.slots.map { it.era to it.teamId }.toSet(),
+                        )
+                    } else {
+                        val changedPairs = (
+                            s.slots.filter { it.slotKey in changedSlotKeys }.map { it.era to it.teamId } +
+                                s.deletedSlots.map { it.era to it.teamId }
+                            ).toSet()
+                        resolvePopulatedPreviewTeams(changedPairs)
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scrollEndHaptic()
+                        .overScrollVertical()
+                        .nestedScroll(scrollBehavior.nestedScrollConnection),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = innerPadding.calculateTopPadding() + 8.dp,
+                        bottom = innerPadding.calculateBottomPadding() + 12.dp,
+                    ),
+                    overscrollEffect = null,
+                ) {
+                    activeTrial?.let { (trialSubId, trialTitle) ->
+                        item(key = "active_trial") {
+                            ActiveTrialBannerCard(
+                                subId = trialSubId,
+                                trialTitle = trialTitle,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClearTrial = {
+                                    LiveryStore.clearTrialOverride()
+                                    activeTrial = null
+                                    mutated = true
+                                    Toast.makeText(context, "已恢复个人原涂装装配", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+
+                    item(key = "mod_detail_summary") {
+                        val (claimBadge, claimBg, claimFg) = when {
+                            s.claimedByMe -> Triple(
+                                "我已认领",
+                                colorScheme.primary.copy(alpha = 0.16f),
+                                colorScheme.primary,
+                            )
+                            s.status == "claimed" -> Triple(
+                                "其他审核已认领",
+                                Color(0xFFD97706).copy(alpha = 0.16f),
+                                Color(0xFFD97706),
+                            )
+                            else -> Triple(
+                                "待认领",
+                                colorScheme.error.copy(alpha = 0.16f),
+                                colorScheme.error,
+                            )
+                        }
+                        val catLabel = when (s.category) {
+                            "real_regular" -> "现实涂装 · 常规涂装"
+                            "real_special" -> "现实涂装 · 分站特殊涂装"
+                            else -> "虚构涂装"
+                        }
+                        val kindLabel = if (s.packKind == "single") "单张" else "套装"
+                        val eraLabel = when {
+                            isCrossEra -> "跨车型时代"
+                            s.era != null -> LiveryConstants.eraLongName(s.era)
+                            previewTeams.firstOrNull() != null -> LiveryConstants.eraLongName(previewTeams.first().era)
+                            else -> ""
+                        }
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = s.title.ifBlank { "未命名提交" },
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    LiveryStatusPill(
+                                        text = claimBadge,
+                                        containerColor = claimBg,
+                                        contentColor = claimFg,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val typeColor = if (isUpdate) Color(0xFF1E88E5) else Color(0xFF1B8A4E)
+                                    LiveryStatusPill(
+                                        text = if (isUpdate) "更新请求" else "全新上传",
+                                        containerColor = typeColor.copy(alpha = 0.14f),
+                                        contentColor = typeColor,
+                                    )
+                                    if (s.category == "fictional" && s.isOriginal) {
+                                        LiveryStatusPill(
+                                            text = "原创",
+                                            containerColor = Color(0xFF1B8A4E).copy(alpha = 0.14f),
+                                            contentColor = Color(0xFF1B8A4E),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = listOf(catLabel, kindLabel, eraLabel, "共 ${s.itemCount} 张")
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    fontSize = 12.5.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
+                                Text(
+                                    text = "上传者：${s.submitterUsername}",
+                                    fontSize = 12.5.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
+                                Text(
+                                    text = "提交时间：${s.createdAt}",
+                                    fontSize = 12.5.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
+                                if (s.description.isNotBlank()) {
+                                    Text(
+                                        text = "描述：${s.description}",
+                                        fontSize = 13.sp,
+                                        color = colorScheme.onSurface,
+                                    )
+                                }
+                                if (s.reviewNote.isNotBlank()) {
+                                    Text(
+                                        text = if (isUpdate) "更新说明：${s.reviewNote}" else "备注：${s.reviewNote}",
+                                        fontSize = 13.sp,
+                                        color = colorScheme.primary,
+                                    )
+                                }
+                                if (s.submitterViolations.isNotEmpty()) {
+                                    Text(
+                                        text = "违规记录：${s.submitterViolations.joinToString("；")}",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    if (s.proofs.isNotEmpty()) {
+                        item(key = "mod_detail_proofs") {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "原创作品证明（${s.proofs.size} 张，点击查看大图）",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colorScheme.onSurface,
+                                    )
+                                    LiveryPurePreviewStrip(
+                                        urls = s.proofs.map { it.thumbUrl },
+                                        requiresAuth = true,
+                                        onImageClick = { idx, _ ->
+                                            val full = s.proofs.getOrNull(idx)?.fullUrl
+                                            if (!full.isNullOrBlank()) {
+                                                viewingProofUrl = full
+                                                proofDialogMounted = true
+                                                proofDialogShow = true
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+
+                    item(key = "mod_detail_filter_switch") {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            SwitchPreference(
+                                title = if (isUpdate) "仅显示变更内容" else "仅显示包含的涂装内容",
+                                checked = onlyHighlightContent,
+                                onCheckedChange = { onlyHighlightContent = it },
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    if (onlyHighlightContent && isUpdate && previewTeams.isEmpty()) {
+                        item(key = "mod_no_slot_changes") {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "本次更新仅修改了文字信息，无槽位图片变更",
+                                    fontSize = 13.5.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        items(previewTeams, key = { "${it.era}_${it.teamId}" }) { team ->
+                            val headerTitle = if (isCrossEra) {
+                                "${team.teamName} · ${LiveryConstants.eraShortName(team.era)}"
+                            } else {
+                                team.teamName
+                            }
+                            val visibleSlots = remember(onlyHighlightContent, isUpdate, team, slotByKey, changedSlotKeys) {
+                                if (!onlyHighlightContent) {
+                                    LIVERY_SLOT_ORDER
+                                } else if (!isUpdate) {
+                                    LIVERY_SLOT_ORDER.filter { LiveryConstants.slotKey(team.era, team.teamId, it) in slotByKey }
+                                } else {
+                                    LIVERY_SLOT_ORDER.filter { LiveryConstants.slotKey(team.era, team.teamId, it) in changedSlotKeys }
+                                }
+                            }
+                            LiveryTeamSectionHeader(title = headerTitle)
+                            LiveryDynamicSlotGridCard(slotTypes = visibleSlots) { slotType, cellModifier ->
+                                val sKey = LiveryConstants.slotKey(team.era, team.teamId, slotType)
+                                val slot = slotByKey[sKey]
+                                val del = if (slot == null) deletedByKey[sKey] else null
+                                val cBadge: String?
+                                val cColor: Color
+                                val removedDefault: Boolean
+                                val cmpUrl: String?
+                                val cmpMetallic: Int?
+                                val cmpMatte: Int?
+                                val enableCompare: Boolean
+
+                                if (isUpdate && del != null) {
+                                    cBadge = if (del.previewUrl.isNotBlank()) "移除 | 长按进行对比" else "移除"
+                                    cColor = Color(0xFFDC2626)
+                                    removedDefault = true
+                                    cmpUrl = del.previewUrl.takeIf { it.isNotBlank() }
+                                    cmpMetallic = del.paintMetallic
+                                    cmpMatte = del.finishMatte
+                                    enableCompare = del.previewUrl.isNotBlank()
+                                } else if (isUpdate && slot != null) {
+                                    removedDefault = false
+                                    when (slot.changeStatus) {
+                                        "added" -> {
+                                            cBadge = "新增"
+                                            cColor = Color(0xFF1B8A4E)
+                                            cmpUrl = null
+                                            cmpMetallic = null
+                                            cmpMatte = null
+                                            enableCompare = false
+                                        }
+                                        "replaced" -> {
+                                            val hasOld = slot.oldPreviewUrl.isNotBlank()
+                                            cBadge = if (hasOld) "替换 | 长按进行对比" else "替换"
+                                            cColor = Color(0xFF1E88E5)
+                                            cmpUrl = slot.oldPreviewUrl.takeIf { hasOld }
+                                            cmpMetallic = slot.oldPaintMetallic
+                                            cmpMatte = slot.oldFinishMatte
+                                            enableCompare = hasOld
+                                        }
+                                        "updated_flags" -> {
+                                            val cmp = slot.oldPreviewUrl.ifBlank { slot.previewUrl }
+                                            cBadge = if (cmp.isNotBlank()) "改材质 | 长按进行对比" else "改材质"
+                                            cColor = Color(0xFFD97706)
+                                            cmpUrl = cmp.takeIf { it.isNotBlank() }
+                                            cmpMetallic = slot.oldPaintMetallic
+                                            cmpMatte = slot.oldFinishMatte
+                                            enableCompare = cmp.isNotBlank()
+                                        }
+                                        else -> {
+                                            cBadge = null
+                                            cColor = Color.Transparent
+                                            cmpUrl = null
+                                            cmpMetallic = null
+                                            cmpMatte = null
+                                            enableCompare = false
+                                        }
+                                    }
+                                } else {
+                                    removedDefault = false
+                                    cBadge = null
+                                    cColor = Color.Transparent
+                                    cmpUrl = null
+                                    cmpMetallic = null
+                                    cmpMatte = null
+                                    enableCompare = false
+                                }
+
+                                LiveryPreviewSlotGridCell(
+                                    modifier = cellModifier,
+                                    slotType = slotType,
+                                    hasContent = slot != null,
+                                    bitmap = null,
+                                    remoteUrl = slot?.previewUrl,
+                                    requiresAuth = slot?.previewUrl?.contains("/v1/liveries/submissions/") == true,
+                                    paintMetallic = slot?.paintMetallic ?: 0,
+                                    finishMatte = slot?.finishMatte ?: 0,
+                                    changeBadge = cBadge,
+                                    changeBadgeColor = cColor,
+                                    isRemovedDefault = removedDefault,
+                                    removedLabel = "已移除",
+                                    comparePreviewUrl = cmpUrl,
+                                    compareRequiresAuth = cmpUrl?.contains("/v1/liveries/submissions/") == true,
+                                    comparePaintMetallic = cmpMetallic,
+                                    compareFinishMatte = cmpMatte,
+                                    enableLongPressCompare = enableCompare,
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (decideMounted && decideSub != null) {
+        val target = decideSub!!
+        OverlayDialog(
+            show = decideShow,
+            title = "提交审核裁决",
+            onDismissRequest = { decideShow = false },
+            onDismissFinished = { decideMounted = false },
+            content = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(),
+                ) {
+                    OverlaySpinnerPreference(
+                        items = remember { listOf(DropdownItem("通过上架"), DropdownItem("打回编辑"), DropdownItem("违规删除并处罚")) },
+                        selectedIndex = decideModeIdx,
+                        title = "裁决结果",
+                        onSelectedIndexChange = { decideModeIdx = it },
+                        renderInRootScaffold = false,
+                    )
+                    AnimatedVisibility(
+                        visible = decideModeIdx == 2,
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(10.dp))
+                            OverlaySpinnerPreference(
+                                items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
+                                selectedIndex = penaltyIdx,
+                                title = "处罚方式",
+                                onSelectedIndexChange = { penaltyIdx = it },
+                                renderInRootScaffold = false,
+                            )
+                            AnimatedVisibility(
+                                visible = LIVERY_PENALTY_KIND_VALUES[penaltyIdx] == "cooldown",
+                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    OverlaySpinnerPreference(
+                                        items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                        selectedIndex = cooldownDaysIdx,
+                                        title = "冷却天数",
+                                        onSelectedIndexChange = { cooldownDaysIdx = it },
+                                        renderInRootScaffold = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    TextField(
+                        value = decideReason,
+                        onValueChange = { decideReason = it },
+                        label = if (decideModeIdx == 0) "审核备注（可选）" else "详细打回/处罚原因（必填）",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(
+                            text = "取消",
+                            onClick = { decideShow = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(16.dp))
+                        TextButton(
+                            text = "确认裁决",
+                            enabled = decideModeIdx == 0 || decideReason.trim().isNotEmpty(),
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val decision = when (decideModeIdx) {
+                                    0 -> "approve"
+                                    1 -> "reject_editable"
+                                    else -> "delete_violation"
+                                }
+                                val pKind = if (decideModeIdx == 2) LIVERY_PENALTY_KIND_VALUES[penaltyIdx] else "none"
+                                val pDays = if (pKind == "cooldown") COOLDOWN_DAY_OPTIONS[cooldownDaysIdx] else 0
+                                decideShow = false
+                                scope.launch {
+                                    trialBusy = true
+                                    var r = withContext(Dispatchers.IO) {
+                                        LiveryClient.decideSubmission(target.id, decision, decideReason.trim(), pKind, pDays, forceMerge = false)
+                                    }
+                                    if (r is LiveryClient.Result.Err && r.code == 409) {
+                                        // Canonical pack created while reviewing; auto confirm merge on moderator approval.
+                                        r = withContext(Dispatchers.IO) {
+                                            LiveryClient.decideSubmission(target.id, decision, decideReason.trim(), pKind, pDays, forceMerge = true)
+                                        }
+                                    }
+                                    when (r) {
+                                        is LiveryClient.Result.Ok -> {
+                                            val qRes = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }
+                                            if (qRes is LiveryClient.Result.Ok) {
+                                                LiveryStore.cacheModQueue(qRes.data)
+                                                LiveryStore.updateModPendingFromQueue(qRes.data)
+                                            }
+                                            trialBusy = false
+                                            Toast.makeText(context, "裁决完成，试用槽已自动清理", Toast.LENGTH_SHORT).show()
+                                            navigator.setResult(RESULT_KEY_MOD_CHANGED, true)
+                                        }
+                                        is LiveryClient.Result.Err -> {
+                                            trialBusy = false
+                                            Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    if (proofDialogMounted && !viewingProofUrl.isNullOrBlank()) {
+        LiveryProofFullImageDialog(
+            show = proofDialogShow,
+            fullUrl = viewingProofUrl!!,
+            onDismissRequest = { proofDialogShow = false },
+            onDismissFinished = { proofDialogMounted = false },
+        )
+    }
+}
+
+@Composable
+private fun ActiveTrialBannerCard(
+    subId: String,
+    trialTitle: String,
+    modifier: Modifier = Modifier,
+    onClearTrial: () -> Unit,
+) {
+    Card(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "临时试用槽已激活：$trialTitle",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                color = colorScheme.primary,
+            )
+            Text(
+                text = "请打开 Ala Mobile 进车库/赛道查看实车贴合与材质效果；个人日用涂装未被覆盖。试用编号：$subId",
+                fontSize = 12.sp,
+                color = colorScheme.onSurfaceVariantSummary,
+            )
+            TextButton(
+                text = "退出试用并清理试用槽",
+                onClick = onClearTrial,
+            )
+        }
+    }
+}

@@ -105,6 +105,7 @@ fun MainScreen(
     // 后 loggedIn=false 且前置条件都在 → 重新走 Dialog。
     val paddockViewModel: tools.alamobile.mod.ui.viewmodel.PaddockViewModel = viewModel()
     val paddockUiState by paddockViewModel.uiState.collectAsStateWithLifecycle()
+    val liveryBadges by tools.alamobile.mod.livery.LiveryStore.badges.collectAsStateWithLifecycle()
     val gatePrecondition = LoginGateCoordinator.canGate(paddockUiState.loggedIn)
 
     var gateDialogShow by remember { mutableStateOf(false) }    // 弹窗 show（驱动退出动画）
@@ -304,6 +305,11 @@ fun MainScreen(
                                     icon = destination.icon,
                                     label = destination.label,
                                     selected = mainPagerState.selectedPage == index,
+                                    badge = if (destination == BottomBarDestination.Configure && liveryBadges.modPending > 0) {
+                                        { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.modPending) }
+                                    } else {
+                                        null
+                                    },
                                     // 登录门控激活：只允许点围场页（其他页拦截）。
                                     onClick = {
                                         if (!loginGateActive || index == MainPagerConfig.PADDOCK_PAGE_INDEX) {
@@ -341,6 +347,7 @@ private enum class BottomBarDestination(
 @Composable
 private fun SideRail() {
     val mainState = LocalMainPagerState.current
+    val liveryBadges by tools.alamobile.mod.livery.LiveryStore.badges.collectAsStateWithLifecycle()
     top.yukonga.miuix.kmp.basic.NavigationRail(
         state = top.yukonga.miuix.kmp.basic.rememberNavigationRailState(),
         color = MiuixTheme.colorScheme.surface,
@@ -358,6 +365,11 @@ private fun SideRail() {
                 },
                 icon = destination.icon,
                 label = destination.label,
+                badge = if (destination == BottomBarDestination.Configure && liveryBadges.modPending > 0) {
+                    { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.modPending) }
+                } else {
+                    null
+                },
             )
         }
     }

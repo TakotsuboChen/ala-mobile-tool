@@ -61,6 +61,82 @@ object CrossPkgMailbox {
         false
     }
 
+    /** 写二进制文件到信箱子路径（原子替换，供涂装密文与清单同步）。 */
+    fun writeBytes(pkg: String, name: String, bytes: ByteArray): Boolean = try {
+        val f = file(pkg, name)
+        f.parentFile?.mkdirs()
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.outputStream().use { it.write(bytes) }
+        if (!tmp.renameTo(f)) {
+            f.writeBytes(bytes)
+            tmp.delete()
+        }
+        true
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox writeBytes failed $pkg/$name: ${e::class.java.simpleName}: ${e.message}")
+        false
+    }
+
+    /** 原子写文本到信箱子路径。 */
+    fun writeAtomic(pkg: String, name: String, content: String): Boolean =
+        writeBytes(pkg, name, content.toByteArray(Charsets.UTF_8))
+
+    /** 清空信箱下指定子目录内文件。 */
+    fun clearSubdir(pkg: String, subdir: String): Boolean = try {
+        val dir = file(pkg, subdir)
+        if (dir.isDirectory) {
+            dir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+        true
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox clearSubdir failed $pkg/$subdir: ${e.message}")
+        false
+    }
+
+    /** 返回信箱子路径文件长度；不存在/非普通文件返回 -1。 */
+    fun fileLength(pkg: String, name: String): Long = try {
+        val f = file(pkg, name)
+        if (f.isFile) f.length() else -1L
+    } catch (_: Throwable) {
+        -1L
+    }
+
+    /** 列出指定子目录下的直接文件名（非递归）。 */
+    fun listSubdirFiles(pkg: String, subdir: String): List<String> = try {
+        val dir = file(pkg, subdir)
+        if (!dir.isDirectory) emptyList()
+        else dir.listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    /** 在同一游戏包目录内原子复制本地文件（供 .aliv 增量复用）。 */
+    fun copyLocal(pkg: String, srcName: String, dstName: String): Boolean = try {
+        val src = file(pkg, srcName)
+        if (!src.isFile) {
+            false
+        } else {
+            val dst = file(pkg, dstName)
+            if (src.canonicalPath == dst.canonicalPath) {
+                true
+            } else {
+                dst.parentFile?.mkdirs()
+                val tmp = File(dst.parentFile, dst.name + ".tmp")
+                src.inputStream().use { inp ->
+                    tmp.outputStream().use { out -> inp.copyTo(out) }
+                }
+                if (!tmp.renameTo(dst)) {
+                    src.copyTo(dst, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            }
+        }
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox copyLocal failed $pkg $srcName -> $dstName: ${e.message}")
+        false
+    }
+
     /** 读信箱。文件不存在/无权限 → null。 */
     fun read(pkg: String, name: String): String? = try {
         val f = file(pkg, name)

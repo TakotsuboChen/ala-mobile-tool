@@ -159,4 +159,16 @@ object OffsetTable {
     const val IRDS_CAR_CAMERA_MY_CAMERA_FIELD: Long = 0x1B0L
     const val IRDS_REPLAY_SYSTEM_TV_SYSTEM_HANDLING: Long = 0x19F8B4CL
     const val CINEMACHINE_BRAIN_PUSH_STATE: Long = 0x1B0BA70L
+
+    // ── 涂装系统注入与导出防护（livery_hook）────────────────────────────────
+    // 覆盖车身涂装（GetLivery + loadSetLivery）、车手头盔/赛车服（loadCustomHelmet/Suit + PlayerPrefs），
+    // 以及自定义/试用涂装活跃时拦截 importExportCustomLiveries.ExportLivery 防止原图导出。
+    const val CUSTOMIZED_LIVERIES_GET_LIVERY: Long = 0x18D1C50L
+    const val SAVE_LOAD_MANAGER_LOAD_SET_LIVERY: Long = 0x18FB9F8L
+    const val SAVE_LOAD_MANAGER_LOAD_CUSTOM_HELMET: Long = 0x18FBC08L
+    const val SAVE_LOAD_MANAGER_LOAD_CUSTOM_SUIT: Long = 0x18FBCE0L
+    const val UNITY_PLAYER_PREFS_GET_INT1: Long = 0x332B118L
+    const val UNITY_PLAYER_PREFS_GET_INT2: Long = 0x332B0D4L
+    const val UNITY_PLAYER_PREFS_HAS_KEY: Long = 0x332B3BCL
+    const val IMPORT_EXPORT_CUSTOM_LIVERIES_EXPORT_LIVERY: Long = 0x1AD289CL
 }

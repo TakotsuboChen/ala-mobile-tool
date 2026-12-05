@@ -72,5 +72,56 @@ sealed interface Route : NavKey, Parcelable {
 
     @Parcelize
     @Serializable
+    data object Livery : Route
+
+    @Parcelize
+    @Serializable
+    data class LiveryDetail(val packId: String) : Route
+
+    @Parcelize
+    @Serializable
+    data object LiveryEdit : Route
+
+    @Parcelize
+    @Serializable
+    data class LiveryEditEra(val era: Int) : Route
+
+    @Parcelize
+    @Serializable
+    data object LiveryDownloads : Route
+
+    @Parcelize
+    @Serializable
+    data object LiveryUpload : Route
+
+    @Parcelize
+    @Serializable
+    data class LiveryUploadComposer(
+        val prefillSubmissionId: String? = null,
+        val prefillTargetPackId: String? = null,
+        val prefillCategory: String? = null,
+        val prefillEra: Int? = null,
+        val prefillYear: Int? = null,
+        val prefillGpId: Int? = null,
+    ) : Route
+
+    @Parcelize
+    @Serializable
+    data object LiveryUploadPreview : Route
+
+    @Parcelize
+    @Serializable
+    data object LiveryMyFeedbacks : Route
+
+    @Parcelize
+    @Serializable
+    data object LiveryModeration : Route
+
+    @Parcelize
+    @Serializable
+    data class LiveryModerationDetail(val submissionId: String) : Route
+
+    @Parcelize
+    @Serializable
     data object ConfigureMisc : Route
 }
