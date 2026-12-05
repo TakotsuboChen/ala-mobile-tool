@@ -242,6 +242,10 @@ android {
         baseline = file("lint-baseline.xml")
         abortOnError = true
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -288,6 +292,10 @@ dependencies {
 
     // 头像裁剪（围场注册后首登上传）
     implementation(libs.image.cropper)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
+    testImplementation(libs.okhttp.mockwebserver)
 }
 
 kotlin {

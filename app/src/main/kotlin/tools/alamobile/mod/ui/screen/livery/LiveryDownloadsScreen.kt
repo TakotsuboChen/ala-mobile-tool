@@ -88,14 +88,14 @@ fun LiveryDownloadsScreen() {
     var deleteMounted by remember { mutableStateOf(false) }
     var deleteShow by remember { mutableStateOf(false) }
 
-    fun reloadLocal() {
-        downloads = LiveryStore.loadDownloads(context)
+    suspend fun reloadLocal() {
+        downloads = withContext(Dispatchers.IO) { LiveryStore.loadDownloads(context) }
     }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { reloadLocal() }
+        reloadLocal()
         withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-        withContext(Dispatchers.IO) { reloadLocal() }
+        reloadLocal()
     }
 
     Scaffold(
@@ -129,7 +129,7 @@ fun LiveryDownloadsScreen() {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-                            withContext(Dispatchers.IO) { reloadLocal() }
+                            reloadLocal()
                         } finally {
                             isRefreshing = false
                         }
@@ -265,8 +265,12 @@ fun LiveryDownloadsScreen() {
                                                 colors = ButtonDefaults.textButtonColorsPrimary(),
                                                 modifier = Modifier.weight(1f),
                                                 onClick = {
-                                                    val n = LiveryStore.applyDownloadedPackToAllSlots(context, pack)
-                                                    Toast.makeText(context, "已应用本套 $n 个槽位", Toast.LENGTH_SHORT).show()
+                                                    scope.launch {
+                                                        val n = withContext(Dispatchers.IO) {
+                                                            LiveryStore.applyDownloadedPackToAllSlots(context, pack)
+                                                        }
+                                                        Toast.makeText(context, "已应用本套 $n 个槽位", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 },
                                             )
                                         }
@@ -318,10 +322,14 @@ fun LiveryDownloadsScreen() {
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                LiveryStore.removeDownloadedPack(context, target.packId, alsoUnequip = true)
-                                reloadLocal()
-                                deleteShow = false
-                                Toast.makeText(context, "已删除缓存", Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        LiveryStore.removeDownloadedPack(context, target.packId, alsoUnequip = true)
+                                    }
+                                    reloadLocal()
+                                    deleteShow = false
+                                    Toast.makeText(context, "已删除缓存", Toast.LENGTH_SHORT).show()
+                                }
                             },
                         )
                     }

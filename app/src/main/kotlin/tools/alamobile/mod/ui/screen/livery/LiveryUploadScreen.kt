@@ -74,11 +74,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import tools.alamobile.mod.livery.CatalogSeason
 import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
@@ -181,6 +188,8 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
 
     // 实时自动保存草稿与退出“是否保存”状态控制
     val draftSaveMutex = Mutex()
+    var lastSyncedMetaSignature by mutableStateOf<String?>(null)
+    val inFlightUploadJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
     var isPreExistingDraft by mutableStateOf(false)
     var hasLocalEdits by mutableStateOf(false)
     var draftExpiredError by mutableStateOf(false)
@@ -937,10 +946,10 @@ fun LiveryUploadComposerScreen(
     val curSeason: CatalogSeason? = vm.seasons.getOrNull(vm.yearIdx)
     val curGp = curSeason?.gps?.getOrNull(vm.gpIdx)
 
-    fun refreshExistingPromptButton(m: MatchRealResponse?) {
+    fun refreshExistingPromptButton(m: MatchRealResponse?, localDownloads: List<tools.alamobile.mod.livery.DownloadedPackRecord>? = null) {
         val existingId = m?.existingPackId
         if (m == null || !m.exists || existingId.isNullOrBlank()) return
-        val local = LiveryStore.loadDownloads(context).firstOrNull { it.packId == existingId }
+        val local = (localDownloads ?: LiveryStore.loadDownloads(context)).firstOrNull { it.packId == existingId }
         when {
             local == null -> {
                 existingDialogBtnText = "下载并载入"
@@ -958,9 +967,13 @@ fun LiveryUploadComposerScreen(
     }
 
     fun openExistingPackDialog() {
-        refreshExistingPromptButton(vm.matchReal)
-        existingDialogMounted = true
-        existingDialogShow = true
+        val m = vm.matchReal
+        scope.launch {
+            val localList = withContext(Dispatchers.IO) { LiveryStore.loadDownloads(context) }
+            refreshExistingPromptButton(m, localList)
+            existingDialogMounted = true
+            existingDialogShow = true
+        }
     }
 
     LaunchedEffect(vm.categoryIdx, vm.eraIdx, vm.yearIdx, vm.gpIdx, vm.seasons, vm.initialLoaded) {
@@ -983,18 +996,19 @@ fun LiveryUploadComposerScreen(
         }
 
         val classKey = "$catNow:$eraNow:${curSeason.year}:${if (catNow == "real_special") curGp?.id ?: 0 else 0}"
-        val r = withContext(Dispatchers.IO) {
-            LiveryClient.matchRealPack(
+        val (r, localList) = withContext(Dispatchers.IO) {
+            val matchRes = LiveryClient.matchRealPack(
                 category = catNow,
                 year = curSeason.year,
                 era = eraNow,
                 gpId = if (catNow == "real_special") curGp?.id else null,
             )
+            matchRes to LiveryStore.loadDownloads(context)
         }
         if (r is LiveryClient.Result.Ok) {
             vm.matchReal = r.data
             if (r.data.exists && !r.data.existingPackId.isNullOrBlank()) {
-                refreshExistingPromptButton(r.data)
+                refreshExistingPromptButton(r.data, localList)
                 if (vm.promptedExistingKey != classKey) {
                     vm.promptedExistingKey = classKey
                     existingDialogMounted = true
@@ -1049,7 +1063,7 @@ fun LiveryUploadComposerScreen(
     val allKeys = (activeInheritedKeys + vm.remoteStagedSlots.keys + vm.localPickedFiles.keys).toSet()
     val awaitingPrefill = !vm.initialLoaded && (prefillSubmissionId != null || prefillTargetPackId != null)
 
-    suspend fun saveDraftMetadataLocked(): String? {
+    suspend fun saveDraftMetadataLocked(skipIfUnchanged: Boolean = false): String? {
         val catNow = selectedCategory()
         val eraNow = selectedEra()
         val allowMix = catNow == "fictional" && vm.fictionalKindIdx == 0
@@ -1082,6 +1096,20 @@ fun LiveryUploadComposerScreen(
         }
         val cleanFlags = vm.inheritedFlagOverrides.values.filter { it.slotKey in activeSnap }
 
+        val metaSig = buildString(128) {
+            append(vm.targetPackId ?: "").append('|')
+            append(effAction).append('|').append(effPackKind).append('|')
+            append(catNow).append('|').append(eraNow ?: -1).append('|')
+            append(curSeason?.year ?: -1).append('|').append(curGp?.id ?: -1).append('|')
+            append(vm.copyrightIdx).append('|').append(effTitle).append('|')
+            append(vm.customDesc.trim()).append('|').append(vm.reviewNote.trim()).append('|')
+            append(cleanDeletes.sorted().joinToString(",")).append('|')
+            append(cleanFlags.sortedBy { it.slotKey }.joinToString(",") { "${it.slotKey}:${it.paintMetallic}:${it.finishMatte}" })
+        }
+        if (skipIfUnchanged && vm.editingSubmissionId != null && vm.lastSyncedMetaSignature == metaSig) {
+            return vm.editingSubmissionId
+        }
+
         val res = withContext(Dispatchers.IO) {
             LiveryClient.createOrUpdateDraft(
                 submissionId = vm.editingSubmissionId,
@@ -1105,6 +1133,7 @@ fun LiveryUploadComposerScreen(
         return when (res) {
             is LiveryClient.Result.Ok -> {
                 vm.editingSubmissionId = res.data.submissionId
+                vm.lastSyncedMetaSignature = metaSig
                 res.data.submissionId
             }
             is LiveryClient.Result.Err -> {
@@ -1117,18 +1146,24 @@ fun LiveryUploadComposerScreen(
         }
     }
 
-    fun triggerImmediateDraftSync(block: suspend (sid: String) -> Unit = {}) {
+    fun triggerImmediateDraftSync(
+        skipMetaIfUnchanged: Boolean = false,
+        block: suspend (sid: String) -> Unit = {},
+    ) {
         vm.hasLocalEdits = true
         vm.textAutoSaveJob?.cancel()
-        scope.launch {
-            vm.draftSaveMutex.withLock {
-                val sid = saveDraftMetadataLocked()
-                if (sid != null) block(sid)
+        val job = scope.launch {
+            // 仅序列化草稿创建与元数据同步；若 sid 已存在且元数据未改则零延迟跳过元数据网络请求，立即并发传图。
+            val sid = vm.draftSaveMutex.withLock { saveDraftMetadataLocked(skipIfUnchanged = skipMetaIfUnchanged) }
+            if (sid != null) {
+                block(sid)
             }
             if (vm.draftExpiredError) {
                 navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
             }
         }
+        vm.inFlightUploadJobs.add(job)
+        job.invokeOnCompletion { vm.inFlightUploadJobs.remove(job) }
     }
 
     fun scheduleTextDraftSync() {
@@ -2139,7 +2174,7 @@ fun LiveryUploadComposerScreen(
                         checked.optimizationSummary ?: "图片校验通过",
                         Toast.LENGTH_SHORT,
                     ).show()
-                    triggerImmediateDraftSync { sid ->
+                    triggerImmediateDraftSync(skipMetaIfUnchanged = true) { sid ->
                         val upRes = withContext(Dispatchers.IO) {
                             LiveryClient.uploadDraftSlotPng(
                                 submissionId = sid,
@@ -2208,7 +2243,7 @@ fun LiveryUploadComposerScreen(
                         previewBitmap = checked.previewBitmap,
                     )
                     vm.localProofFiles.add(pf)
-                    triggerImmediateDraftSync { sid ->
+                    triggerImmediateDraftSync(skipMetaIfUnchanged = true) { sid ->
                         if (pf !in vm.localProofFiles) return@triggerImmediateDraftSync
                         val pfRes = withContext(Dispatchers.IO) {
                             LiveryClient.uploadProofImage(sid, pf.bytes, pf.mimeType, pf.fileName)
@@ -2341,6 +2376,13 @@ fun LiveryUploadPreviewScreen() {
                                     payload.vm.textAutoSaveJob?.cancel()
                                     submitting = true
                                     try {
+                                        val pendingBgJobs = synchronized(payload.vm.inFlightUploadJobs) {
+                                            payload.vm.inFlightUploadJobs.toList()
+                                        }
+                                        if (pendingBgJobs.isNotEmpty()) {
+                                            uploadStatusText = "正在汇合后台预传进度…"
+                                            pendingBgJobs.joinAll()
+                                        }
                                         payload.vm.draftSaveMutex.withLock {
                                             uploadStatusText = "正在同步审核草稿…"
                                             val draftRes = withContext(Dispatchers.IO) {
@@ -2370,57 +2412,96 @@ fun LiveryUploadPreviewScreen() {
                                             val sid = (draftRes as LiveryClient.Result.Ok).data.submissionId
                                             payload.vm.editingSubmissionId = sid
 
-                                            if (payload.targetPackId == null) {
-                                                val pendingDelProofs = payload.vm.deletedRemoteProofIds.toList()
-                                                for (pid in pendingDelProofs) {
-                                                    val delRes = withContext(Dispatchers.IO) {
-                                                        LiveryClient.deleteProofImage(sid, pid)
-                                                    }
-                                                    if (delRes is LiveryClient.Result.Err && delRes.code != 404) {
-                                                        Toast.makeText(context, delRes.message, Toast.LENGTH_LONG).show()
-                                                        return@withLock
-                                                    }
-                                                    payload.vm.deletedRemoteProofIds.remove(pid)
-                                                }
-
-                                                val pendingLocalProofs = payload.vm.localProofFiles.toList()
-                                                for ((idx, pf) in pendingLocalProofs.withIndex()) {
-                                                    uploadStatusText = "正在上传第 ${idx + 1}/${pendingLocalProofs.size} 张原创证明截图…"
-                                                    val pfRes = withContext(Dispatchers.IO) {
-                                                        LiveryClient.uploadProofImage(sid, pf.bytes, pf.mimeType, pf.fileName)
-                                                    }
-                                                    when (pfRes) {
-                                                        is LiveryClient.Result.Ok -> {
-                                                            payload.vm.localProofFiles.removeAll { it.localId == pf.localId }
-                                                            payload.vm.remoteProofFiles.add(pfRes.data)
-                                                        }
-                                                        is LiveryClient.Result.Err -> {
-                                                            Toast.makeText(context, pfRes.message, Toast.LENGTH_LONG).show()
-                                                            return@withLock
-                                                        }
-                                                    }
-                                                }
-                                            }
-
+                                            val pendingDelProofs = if (payload.targetPackId == null) payload.vm.deletedRemoteProofIds.toList() else emptyList()
+                                            val pendingLocalProofs = if (payload.targetPackId == null) payload.vm.localProofFiles.toList() else emptyList()
                                             val toUpload = payload.vm.localPickedFiles.entries.toList()
-                                            for ((idx, entry) in toUpload.withIndex()) {
-                                                val itemFile = entry.value
-                                                uploadStatusText = "正在加密上传第 ${idx + 1}/${toUpload.size} 张 (${LiveryConstants.slotLabel(itemFile.slotType)})…"
-                                                val upRes = withContext(Dispatchers.IO) {
-                                                    LiveryClient.uploadDraftSlotPng(
-                                                        submissionId = sid,
-                                                        era = itemFile.era,
-                                                        teamId = itemFile.teamId,
-                                                        slotType = itemFile.slotType,
-                                                        paintMetallic = itemFile.paintMetallic,
-                                                        finishMatte = itemFile.finishMatte,
-                                                        pngBytes = itemFile.pngBytes,
-                                                    )
+                                            val totalUploads = pendingLocalProofs.size + toUpload.size
+
+                                            if (pendingDelProofs.isNotEmpty() || totalUploads > 0) {
+                                                val doneCnt = AtomicInteger(0)
+                                                if (totalUploads > 0) {
+                                                    uploadStatusText = "正在 5 路并发上传 $totalUploads 个待传文件…"
                                                 }
-                                                if (upRes is LiveryClient.Result.Err) {
-                                                    Toast.makeText(context, upRes.message, Toast.LENGTH_LONG).show()
-                                                    return@withLock
+                                                val batchOk = coroutineScope {
+                                                    val sem = Semaphore(5)
+                                                    val delJob = async(Dispatchers.IO) {
+                                                        for (pid in pendingDelProofs) {
+                                                            val delRes = LiveryClient.deleteProofImage(sid, pid)
+                                                            if (delRes is LiveryClient.Result.Err && delRes.code != 404) {
+                                                                return@async delRes.message
+                                                            }
+                                                            withContext(Dispatchers.Main.immediate) {
+                                                                payload.vm.deletedRemoteProofIds.remove(pid)
+                                                            }
+                                                        }
+                                                        null
+                                                    }
+                                                    val proofJobs = pendingLocalProofs.map { pf ->
+                                                        async(Dispatchers.IO) {
+                                                            sem.withPermit {
+                                                                val res = LiveryClient.uploadProofImage(sid, pf.bytes, pf.mimeType, pf.fileName)
+                                                                if (res is LiveryClient.Result.Ok) {
+                                                                    val d = doneCnt.incrementAndGet()
+                                                                    withContext(Dispatchers.Main.immediate) {
+                                                                        uploadStatusText = "已完成并发上传 $d/$totalUploads…"
+                                                                    }
+                                                                }
+                                                                res to pf
+                                                            }
+                                                        }
+                                                    }
+                                                    val slotJobs = toUpload.map { (sKey, itemFile) ->
+                                                        async(Dispatchers.IO) {
+                                                            sem.withPermit {
+                                                                val res = LiveryClient.uploadDraftSlotPng(
+                                                                    submissionId = sid,
+                                                                    era = itemFile.era,
+                                                                    teamId = itemFile.teamId,
+                                                                    slotType = itemFile.slotType,
+                                                                    paintMetallic = itemFile.paintMetallic,
+                                                                    finishMatte = itemFile.finishMatte,
+                                                                    pngBytes = itemFile.pngBytes,
+                                                                )
+                                                                if (res is LiveryClient.Result.Ok) {
+                                                                    val d = doneCnt.incrementAndGet()
+                                                                    withContext(Dispatchers.Main.immediate) {
+                                                                        uploadStatusText = "已完成并发上传 $d/$totalUploads…"
+                                                                    }
+                                                                }
+                                                                sKey to res
+                                                            }
+                                                        }
+                                                    }
+                                                    val delErr = delJob.await()
+                                                    if (delErr != null) {
+                                                        Toast.makeText(context, delErr, Toast.LENGTH_LONG).show()
+                                                        return@coroutineScope false
+                                                    }
+                                                    val pfResults = proofJobs.awaitAll()
+                                                    for ((pfRes, pf) in pfResults) {
+                                                        when (pfRes) {
+                                                            is LiveryClient.Result.Ok -> {
+                                                                payload.vm.localProofFiles.removeAll { it.localId == pf.localId }
+                                                                payload.vm.remoteProofFiles.add(pfRes.data)
+                                                            }
+                                                            is LiveryClient.Result.Err -> {
+                                                                Toast.makeText(context, pfRes.message, Toast.LENGTH_LONG).show()
+                                                                return@coroutineScope false
+                                                            }
+                                                        }
+                                                    }
+                                                    val slotResults = slotJobs.awaitAll()
+                                                    for ((sKey, upRes) in slotResults) {
+                                                        if (upRes is LiveryClient.Result.Err) {
+                                                            Toast.makeText(context, upRes.message, Toast.LENGTH_LONG).show()
+                                                            return@coroutineScope false
+                                                        } else if (upRes is LiveryClient.Result.Ok) {
+                                                            payload.vm.localPickedFiles.remove(sKey)
+                                                        }
+                                                    }
+                                                    true
                                                 }
+                                                if (!batchOk) return@withLock
                                             }
 
                                             uploadStatusText = "正在提交审核队列…"

@@ -116,18 +116,24 @@ fun LiveryDetailScreen(packId: String) {
     var modRulingReason by remember { mutableStateOf("") }
     var modRulingBusy by remember { mutableStateOf(false) }
 
-    fun refreshLocal() {
-        localRecord = LiveryStore.loadDownloads(context).firstOrNull { it.packId == packId }
+    suspend fun refreshLocal() {
+        localRecord = withContext(Dispatchers.IO) {
+            LiveryStore.loadDownloads(context).firstOrNull { it.packId == packId }
+        }
     }
 
     LaunchedEffect(packId) {
-        withContext(Dispatchers.IO) { refreshLocal() }
-        loading = true
-        val res = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId) }
+        LiveryClient.peekPackDetail(packId)?.let { cachedDetail ->
+            detail = cachedDetail
+            loading = false
+        }
+        refreshLocal()
+        if (detail == null) loading = true
+        val res = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId, context = context) }
         loading = false
         when (res) {
             is LiveryClient.Result.Ok -> detail = res.data
-            is LiveryClient.Result.Err -> errorMsg = res.message
+            is LiveryClient.Result.Err -> if (detail == null) errorMsg = res.message
         }
     }
 
@@ -326,8 +332,12 @@ fun LiveryDetailScreen(packId: String) {
                                             colors = ButtonDefaults.textButtonColorsPrimary(),
                                             modifier = Modifier.weight(1f),
                                             onClick = {
-                                                val count = LiveryStore.applyDownloadedPackToAllSlots(context, local)
-                                                Toast.makeText(context, "已将本套 $count 个槽位应用到对应车型", Toast.LENGTH_SHORT).show()
+                                                scope.launch {
+                                                    val count = withContext(Dispatchers.IO) {
+                                                        LiveryStore.applyDownloadedPackToAllSlots(context, local)
+                                                    }
+                                                    Toast.makeText(context, "已将本套 $count 个槽位应用到对应车型", Toast.LENGTH_SHORT).show()
+                                                }
                                             },
                                         )
                                     }

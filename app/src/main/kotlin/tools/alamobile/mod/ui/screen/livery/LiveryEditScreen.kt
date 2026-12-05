@@ -189,8 +189,8 @@ fun LiveryEditEraScreen(era: Int) {
     var localPickerTrigger by remember { mutableIntStateOf(0) }
     var localBusy by remember { mutableStateOf(false) }
 
-    fun reloadState() {
-        equippedMap = LiveryStore.loadEquippedMap(context)
+    suspend fun reloadState() {
+        equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
     }
 
     LaunchedEffect(era) {
@@ -294,15 +294,20 @@ fun LiveryEditEraScreen(era: Int) {
                                             slotType = slotType,
                                             equipped = cur,
                                             onOpenPicker = {
-                                                pickerTarget = SlotPickerTarget(team, slotType)
-                                                slotCandidates = LiveryStore.findDownloadedItemsForSlot(
-                                                    context,
-                                                    era,
-                                                    team.teamId,
-                                                    slotType,
-                                                )
-                                                dialogMounted = true
-                                                dialogShow = true
+                                                scope.launch {
+                                                    val candidates = withContext(Dispatchers.IO) {
+                                                        LiveryStore.findDownloadedItemsForSlot(
+                                                            context,
+                                                            era,
+                                                            team.teamId,
+                                                            slotType,
+                                                        )
+                                                    }
+                                                    pickerTarget = SlotPickerTarget(team, slotType)
+                                                    slotCandidates = candidates
+                                                    dialogMounted = true
+                                                    dialogShow = true
+                                                }
                                             },
                                         )
                                     }
@@ -380,15 +385,19 @@ fun LiveryEditEraScreen(era: Int) {
                                 }
                             },
                             onClick = {
-                                val ok = LiveryStore.clearSlot(context, target.team.era, target.team.teamId, target.slotType)
-                                reloadState()
-                                dialogShow = false
-                                if (!ok) {
-                                    Toast.makeText(
-                                        context,
-                                        "写入游戏目录失败，请确认所有文件访问权限",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        LiveryStore.clearSlot(context, target.team.era, target.team.teamId, target.slotType)
+                                    }
+                                    reloadState()
+                                    dialogShow = false
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            "写入游戏目录失败，请确认所有文件访问权限",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
                                 }
                             },
                         )
@@ -403,15 +412,19 @@ fun LiveryEditEraScreen(era: Int) {
                                     }
                                 },
                                 onClick = {
-                                    val ok = LiveryStore.equipSlot(context, cand)
-                                    reloadState()
-                                    dialogShow = false
-                                    if (!ok) {
-                                        Toast.makeText(
-                                            context,
-                                            "同步到游戏目录失败，请确认所有文件访问权限",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            LiveryStore.equipSlot(context, cand)
+                                        }
+                                        reloadState()
+                                        dialogShow = false
+                                        if (!ok) {
+                                            Toast.makeText(
+                                                context,
+                                                "同步到游戏目录失败，请确认所有文件访问权限",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
                                     }
                                 },
                             )

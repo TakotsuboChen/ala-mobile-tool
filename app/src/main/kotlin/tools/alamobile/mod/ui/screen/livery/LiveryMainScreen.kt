@@ -126,6 +126,13 @@ private val TYPE_VALUES = listOf("all", "pack", "livery", "helmet", "suit")
 private val ERA_LABELS = listOf("全部", "主动空力车型", "地面效应车型")
 private val ERA_VALUES = listOf("all", "1", "0")
 
+private val REAL_PILL_COLOR = Color(0xFF1E88E5).copy(alpha = 0.92f)
+private val FICTIONAL_PILL_COLOR = Color(0xFFEC4899).copy(alpha = 0.92f)
+private val ORIGINAL_PILL_COLOR = Color(0xFF1B8A4E).copy(alpha = 0.92f)
+private val DOWNLOAD_BADGE_BG = Color.Black.copy(alpha = 0.56f)
+private val DOWNLOAD_BADGE_SHAPE = RoundedCornerShape(8.dp)
+private val CARD_TABULAR_STYLE = TextStyle(fontFeatureSettings = "tnum")
+
 @Composable
 fun LiveryMainScreen() {
     val navigator = LocalNavigator.current
@@ -154,6 +161,7 @@ fun LiveryMainScreen() {
             guideShow = true
         }
         launch {
+            delay(180)
             withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(context) }
             withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
             withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(context) }
@@ -162,7 +170,7 @@ fun LiveryMainScreen() {
             activeTrialTitle = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary()?.second }
         }
         launch {
-            when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchCatalog() }) {
+            when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchCatalog(context) }) {
                 is LiveryClient.Result.Ok -> {
                     permissions = r.data.permissions
                     withContext(Dispatchers.IO) {
@@ -203,6 +211,7 @@ fun LiveryMainScreen() {
             }
         }
         launch {
+            delay(220)
             when (val subRes = withContext(Dispatchers.IO) { LiveryClient.fetchMySubmissions() }) {
                 is LiveryClient.Result.Ok -> {
                     withContext(Dispatchers.IO) {
@@ -213,6 +222,7 @@ fun LiveryMainScreen() {
             }
         }
         launch {
+            delay(260)
             when (val fbRes = withContext(Dispatchers.IO) { LiveryClient.fetchMyFeedbacks() }) {
                 is LiveryClient.Result.Ok -> {
                     withContext(Dispatchers.IO) {
@@ -329,9 +339,10 @@ private fun LiveryMarketTab(
     var eraIdx by remember { mutableIntStateOf(0) }
     var userPinnedSort by remember { mutableStateOf(false) }
 
-    var items by remember { mutableStateOf<List<MarketPackSummary>>(emptyList()) }
-    var total by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
+    val initialWarm = remember { LiveryClient.peekInMemoryHomeMarket() }
+    var items by remember { mutableStateOf(initialWarm?.items ?: emptyList()) }
+    var total by remember { mutableIntStateOf(initialWarm?.total ?: 0) }
+    var loading by remember { mutableStateOf(items.isEmpty()) }
     var isRefreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -343,6 +354,7 @@ private fun LiveryMarketTab(
     var draftType by remember { mutableIntStateOf(typeIdx) }
     var draftEra by remember { mutableIntStateOf(eraIdx) }
 
+    val context = LocalContext.current
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
 
@@ -370,6 +382,7 @@ private fun LiveryMarketTab(
                 offset = 0,
                 limit = 20,
                 forceRefresh = forceRefresh,
+                context = context,
             )
         }
         loading = false
@@ -383,8 +396,22 @@ private fun LiveryMarketTab(
     }
 
     LaunchedEffect(committedQuery, sortIdx, typeIdx, eraIdx) {
+        if (items.isEmpty() && committedQuery.isBlank() && sortIdx == 2 && typeIdx == 0 && eraIdx == 0) {
+            val cached = withContext(Dispatchers.IO) {
+                LiveryClient.peekPersistentHomeMarket(context)?.also { page ->
+                    if (page.items.isNotEmpty()) {
+                        LiveryClient.prefetchPreviewUrls(context, page.items.map { it.coverUrl })
+                    }
+                }
+            }
+            if (cached != null && cached.items.isNotEmpty()) {
+                items = cached.items
+                total = cached.total
+                loading = false
+            }
+        }
         gridState.requestScrollToItem(0)
-        loadInitial(showSpinner = true)
+        loadInitial(showSpinner = items.isEmpty())
     }
 
     val shouldLoadMore by remember {
@@ -397,21 +424,25 @@ private fun LiveryMarketTab(
     LaunchedEffect(shouldLoadMore) {
         if (!shouldLoadMore) return@LaunchedEffect
         loadingMore = true
-        val res = withContext(Dispatchers.IO) {
-            LiveryClient.fetchMarket(
-                query = committedQuery,
-                sort = SORT_VALUES[sortIdx],
-                type = TYPE_VALUES[typeIdx],
-                era = ERA_VALUES[eraIdx],
-                offset = items.size,
-                limit = 20,
-            )
-        }
-        loadingMore = false
-        if (res is LiveryClient.Result.Ok) {
-            val existingIds = items.asSequence().map { it.id }.toHashSet()
-            items = items + res.data.items.filter { it.id !in existingIds }
-            total = res.data.total
+        try {
+            val res = withContext(Dispatchers.IO) {
+                LiveryClient.fetchMarket(
+                    query = committedQuery,
+                    sort = SORT_VALUES[sortIdx],
+                    type = TYPE_VALUES[typeIdx],
+                    era = ERA_VALUES[eraIdx],
+                    offset = items.size,
+                    limit = 20,
+                    context = context,
+                )
+            }
+            if (res is LiveryClient.Result.Ok) {
+                val existingIds = items.asSequence().map { it.id }.toHashSet()
+                items = items + res.data.items.filter { it.id !in existingIds }
+                total = res.data.total
+            }
+        } finally {
+            loadingMore = false
         }
     }
 
@@ -648,7 +679,7 @@ private fun MarketPackCard(
     onClick: () -> Unit,
 ) {
     val isReal = pack.category == "real_regular" || pack.category == "real_special"
-    val pillBg = if (isReal) Color(0xFF1E88E5).copy(alpha = 0.92f) else Color(0xFFEC4899).copy(alpha = 0.92f)
+    val pillBg = if (isReal) REAL_PILL_COLOR else FICTIONAL_PILL_COLOR
     val pillLabel = if (isReal) "现实涂装" else "虚构涂装"
     val titleLineHeight = 20.sp
     val titleBoxMinHeight = with(LocalDensity.current) { (titleLineHeight * 2).toDp() } + 16.dp
@@ -683,7 +714,7 @@ private fun MarketPackCard(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0xFF1B8A4E).copy(alpha = 0.92f))
+                            .background(ORIGINAL_PILL_COLOR)
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
@@ -713,8 +744,8 @@ private fun MarketPackCard(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clip(DOWNLOAD_BADGE_SHAPE)
+                    .background(DOWNLOAD_BADGE_BG)
                     .padding(horizontal = 6.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -730,7 +761,7 @@ private fun MarketPackCard(
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    style = CARD_TABULAR_STYLE,
                 )
             }
         }

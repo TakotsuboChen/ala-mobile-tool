@@ -123,18 +123,43 @@ object LiveryPngProcessor {
             normalizedBitmap = scaled
             preview256 = scaled.scale(256, 256, true)
 
-            val pixels = IntArray(targetEdge * targetEdge)
-            scaled.getPixels(pixels, 0, targetEdge, 0, 0, targetEdge, targetEdge)
+            // 先直接调用 Skia 原生 C++ PNG 编码（免去 16MB IntArray 分配与 419 万像素循环）；
+            // 仅当超 2MB 上限时才扫一次 Alpha 决定是否可原生剥 Alpha 重编，最后再落 Kotlin 压缩。
+            var fastPng = tryNativePngEncodeRaw(scaled)
+            var pixels: IntArray? = null
+            var detectedAlpha: Boolean? = null
+            if (fastPng == null || fastPng.size > LiveryConstants.MAX_FINAL_PNG_BYTES) {
+                val p = IntArray(targetEdge * targetEdge)
+                scaled.getPixels(p, 0, targetEdge, 0, 0, targetEdge, targetEdge)
+                pixels = p
+                val hasAlpha = p.any { (it ushr 24) != 0xFF }
+                detectedAlpha = hasAlpha
+                if (!hasAlpha) {
+                    scaled.setHasAlpha(false)
+                    fastPng = tryNativePngEncodeRaw(scaled)
+                }
+            }
             if (scaled !== decoded) {
                 decoded.recycle()
-            } else {
-                // scaled == decoded: 等待 getPixels 完成再安全释放，仅保留 preview256。
             }
-            scaled.recycle()
+            if (!scaled.isRecycled) scaled.recycle()
             normalizedBitmap = null
 
-            val hasAlpha = pixels.any { (it ushr 24) != 0xFF }
-            val (finalBytes, finalEdge) = compressToLimit(pixels, targetEdge, hasAlpha)
+            if (fastPng != null && fastPng.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) {
+                val readyPreview = preview256
+                preview256 = null
+                return Result(
+                    bytes = fastPng,
+                    width = targetEdge,
+                    height = targetEdge,
+                    previewBitmap = readyPreview,
+                    optimizationSummary = buildSummary(srcW, raw.size, targetEdge, fastPng.size),
+                )
+            }
+
+            val finalPixels = pixels ?: IntArray(targetEdge * targetEdge)
+            val hasAlpha = detectedAlpha ?: finalPixels.any { (it ushr 24) != 0xFF }
+            val (finalBytes, finalEdge) = compressToLimit(finalPixels, targetEdge, hasAlpha)
                 ?: run {
                     preview256.recycle()
                     return Result(error = "图片细节过于复杂，压缩后仍无法满足 2 MB 上限")
@@ -185,21 +210,43 @@ object LiveryPngProcessor {
         return null
     }
 
+    /** 使用 Skia/libpng 原生 C++ 编码；若体积已满足 ≤2MB 立即返回，比纯 Kotlin 编码快 10-20 倍。 */
+    private fun tryNativePngEncodeRaw(bmp: Bitmap): ByteArray? = try {
+        ByteArrayOutputStream(256 * 1024).use { baos ->
+            if (bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)) baos.toByteArray() else null
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun tryTiersForEdge(pixels: IntArray, edge: Int, hasAlpha: Boolean): ByteArray? {
         val limit = LiveryConstants.MAX_FINAL_PNG_BYTES
+        val retryBestThreshold = limit + 256 * 1024
 
-        // 阶梯 A：纯真彩无损重编码（Strip 非必要 chunk + 自适应行滤波 + BEST_COMPRESSION）
-        val tierA = encodeTruecolorPng(pixels, edge, hasAlpha)
+        // 阶梯 A：纯真彩无损重编码（先用 level 6 快速试压，仅逼近阈值时升 BEST_COMPRESSION）
+        val tierA = encodeTruecolorPng(pixels, edge, hasAlpha, Deflater.DEFAULT_COMPRESSION)
         if (tierA.size <= limit) return tierA
+        if (tierA.size <= retryBestThreshold) {
+            val tierABest = encodeTruecolorPng(pixels, edge, hasAlpha, Deflater.BEST_COMPRESSION)
+            if (tierABest.size <= limit) return tierABest
+        }
 
         // 阶梯 B：轻量通道量化（6-bit 再 5-bit）保留完整 Alpha
         val q6 = quantizeChannels(pixels, shift = 2)
-        val tierB6 = encodeTruecolorPng(q6, edge, hasAlpha)
+        val tierB6 = encodeTruecolorPng(q6, edge, hasAlpha, Deflater.DEFAULT_COMPRESSION)
         if (tierB6.size <= limit) return tierB6
+        if (tierB6.size <= retryBestThreshold) {
+            val tierB6Best = encodeTruecolorPng(q6, edge, hasAlpha, Deflater.BEST_COMPRESSION)
+            if (tierB6Best.size <= limit) return tierB6Best
+        }
 
         val q5 = quantizeChannels(pixels, shift = 3)
-        val tierB5 = encodeTruecolorPng(q5, edge, hasAlpha)
+        val tierB5 = encodeTruecolorPng(q5, edge, hasAlpha, Deflater.DEFAULT_COMPRESSION)
         if (tierB5.size <= limit) return tierB5
+        if (tierB5.size <= retryBestThreshold) {
+            val tierB5Best = encodeTruecolorPng(q5, edge, hasAlpha, Deflater.BEST_COMPRESSION)
+            if (tierB5Best.size <= limit) return tierB5Best
+        }
 
         // 阶梯 C：Median-Cut 256 色调色板 + 4×4 Bayer 有序抖动 PNG-8
         val tierC = encodeIndexedPng8(pixels, edge, hasAlpha)
@@ -252,14 +299,19 @@ object LiveryPngProcessor {
 
     // ── Truecolor PNG 编码器（ColorType 2 RGB24 / ColorType 6 RGBA32，流式自适应滤波器）──
 
-    private fun encodeTruecolorPng(pixels: IntArray, edge: Int, hasAlpha: Boolean): ByteArray {
+    private fun encodeTruecolorPng(
+        pixels: IntArray,
+        edge: Int,
+        hasAlpha: Boolean,
+        compressionLevel: Int = Deflater.DEFAULT_COMPRESSION,
+    ): ByteArray {
         val bpp = if (hasAlpha) 4 else 3
         val colorType = if (hasAlpha) 6 else 2
         val rowBytes = edge * bpp
         val currRow = ByteArray(rowBytes)
         var prevRow = ByteArray(rowBytes)
 
-        val idatStream = encodeScanlinesToZlib(edge) { y, filterScratch ->
+        val idatStream = encodeScanlinesToZlib(edge, rowBytesEstimate = rowBytes, compressionLevel = compressionLevel) { y, filterScratch ->
             val base = y * edge
             if (hasAlpha) {
                 for (x in 0 until edge) {
@@ -279,10 +331,10 @@ object LiveryPngProcessor {
                     currRow[o + 2] = (p and 0xFF).toByte()
                 }
             }
-            val filterId = chooseBestRowFilter(currRow, prevRow, bpp, filterScratch)
+            val filterLen = chooseBestRowFilter(currRow, prevRow, bpp, filterScratch)
             val tmp = prevRow
             prevRow = currRow.copyInto(tmp)
-            filterId
+            filterLen
         }
 
         val out = ByteArrayOutputStream(idatStream.size + 128)
@@ -453,7 +505,7 @@ object LiveryPngProcessor {
         val currRow = ByteArray(rowBytes)
         var prevRow = ByteArray(rowBytes)
 
-        val idatBytes = encodeScanlinesToZlib(edge) { y, filterScratch ->
+        val idatBytes = encodeScanlinesToZlib(edge, rowBytesEstimate = rowBytes, compressionLevel = Deflater.BEST_COMPRESSION) { y, filterScratch ->
             val base = y * edge
             val bayerRow = (y and 3) * 4
             for (x in 0 until edge) {
@@ -526,13 +578,14 @@ object LiveryPngProcessor {
     private fun encodeScanlinesToZlib(
         edge: Int,
         rowBytesEstimate: Int = edge * 4,
+        compressionLevel: Int = Deflater.BEST_COMPRESSION,
         produceRow: (y: Int, outWithFilterByte: ByteArray) -> Int,
     ): ByteArray {
-        val deflater = Deflater(Deflater.BEST_COMPRESSION)
+        val deflater = Deflater(compressionLevel)
         val out = ByteArrayOutputStream(edge * edge / 2)
         val zlibBuf = ByteArray(32768)
         // 根据首行真实长度按需复用 scratch；为了兼容 1/3/4 bpp，在 produceRow 里以最大值分配并切片。
-        var rowBuf = ByteArray(rowBytesEstimate + 1)
+        val rowBuf = ByteArray(rowBytesEstimate + 1)
         try {
             for (y in 0 until edge) {
                 val actualLen = produceRow(y, rowBuf)
@@ -553,46 +606,42 @@ object LiveryPngProcessor {
         return out.toByteArray()
     }
 
-    private fun chooseBestRowFilter(
+    internal fun chooseBestRowFilter(
         curr: ByteArray,
         prev: ByteArray,
         bpp: Int,
         outWithFilterByte: ByteArray,
     ): Int {
         val n = curr.size
-        // Filter 0: None
+        // 单遍扫描同时计算 Filter 0 (None) / Filter 1 (Sub) / Filter 2 (Up) 的 SAD，减少 3 倍数组遍历。
         var sad0 = 0L
-        for (i in 0 until n) sad0 += abs(curr[i].toInt())
-
-        // Filter 1: Sub
         var sad1 = 0L
-        for (i in 0 until n) {
-            val left = if (i >= bpp) (curr[i - bpp].toInt() and 0xFF) else 0
-            val diff = (((curr[i].toInt() and 0xFF) - left) and 0xFF).toByte()
-            sad1 += abs(diff.toInt())
-        }
-
-        // Filter 2: Up
         var sad2 = 0L
         for (i in 0 until n) {
+            val raw = curr[i].toInt()
+            val curVal = raw and 0xFF
+            sad0 += abs(raw)
+            val left = if (i >= bpp) (curr[i - bpp].toInt() and 0xFF) else 0
+            sad1 += abs(((curVal - left) and 0xFF).toByte().toInt())
             val up = prev[i].toInt() and 0xFF
-            val diff = (((curr[i].toInt() and 0xFF) - up) and 0xFF).toByte()
-            sad2 += abs(diff.toInt())
+            sad2 += abs(((curVal - up) and 0xFF).toByte().toInt())
         }
 
         when {
             sad1 <= sad0 && sad1 <= sad2 -> {
                 outWithFilterByte[0] = 1
-                for (i in 0 until n) {
-                    val left = if (i >= bpp) (curr[i - bpp].toInt() and 0xFF) else 0
-                    outWithFilterByte[1 + i] = ((curr[i].toInt() and 0xFF) - left).toByte()
+                val limit = minOf(bpp, n)
+                for (i in 0 until limit) {
+                    outWithFilterByte[1 + i] = curr[i]
+                }
+                for (i in limit until n) {
+                    outWithFilterByte[1 + i] = ((curr[i].toInt() and 0xFF) - (curr[i - bpp].toInt() and 0xFF)).toByte()
                 }
             }
             sad2 <= sad0 -> {
                 outWithFilterByte[0] = 2
                 for (i in 0 until n) {
-                    val up = prev[i].toInt() and 0xFF
-                    outWithFilterByte[1 + i] = ((curr[i].toInt() and 0xFF) - up).toByte()
+                    outWithFilterByte[1 + i] = ((curr[i].toInt() and 0xFF) - (prev[i].toInt() and 0xFF)).toByte()
                 }
             }
             else -> {

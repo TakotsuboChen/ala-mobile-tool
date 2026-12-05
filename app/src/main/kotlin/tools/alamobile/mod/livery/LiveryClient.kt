@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.core.content.edit
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -19,9 +21,14 @@ import tools.alamobile.mod.util.Logger
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 涂装系统服务端 HTTP 客户端（OkHttp + PaddockClient 登录态）。
@@ -35,14 +42,50 @@ object LiveryClient {
     private const val CATALOG_CACHE_PREFS = "livery_catalog_cache"
     private const val KEY_SEASONS_ETAG = "seasons_etag"
     private const val KEY_SEASONS_JSON = "seasons_json"
+    private const val KEY_HOME_MARKET_JSON = "home_market_json"
+    private const val PREVIEW_TRIM_INTERVAL_MS = 30_000L
+    private const val MAX_PARALLEL_BLOB_DOWNLOADS = 6
+    private const val CDN_STALL_CHECK_AFTER_MS = 5_000L
+    private const val CDN_MIN_SPEED_BYTES_PER_SEC = 100_000L
+    private const val CDN_PREVIEW_STALL_CHECK_AFTER_MS = 4_000L
+    private const val CDN_PREVIEW_MIN_SPEED_BYTES_PER_SEC = 32_768L
 
     private val client: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
+    }
+
+    /** 专用于 CDN .aliv 拉取的短超时客户端：若边缘节点建连/回源卡死，快速失败切换保底源流。 */
+    private val cdnBlobClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** 专用于 CDN 256px 预览缩略图的极短超时客户端，确保慢/失效边缘节点快速回落源站热镜像。 */
+    private val cdnPreviewClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val prefetchExecutor = Executors.newFixedThreadPool(6) { r ->
+        Thread(r, "livery-prefetch").apply { isDaemon = true }
     }
 
     private val previewMemCache = object : LruCache<String, Bitmap>(160) {
@@ -70,15 +113,158 @@ object LiveryClient {
 
     @Volatile
     private var legacyPreviewDirCleaned = false
+    private val lastPreviewTrimAtMs = AtomicLong(0L)
+    private val lastProofTrimAtMs = AtomicLong(0L)
+
+    /** 仅允许对当前围场主域请求附带 Bearer Token，避免外部 CDN URL 携带主站鉴权凭据。 */
+    internal fun shouldAttachPaddockAuth(rawUrlOrPath: String, serverBaseUrl: String): Boolean {
+        val trimmed = rawUrlOrPath.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("/")) return true
+        val targetHost = trimmed.toHttpUrlOrNull()?.host ?: return false
+        val baseHost = serverBaseUrl.trimEnd('/').toHttpUrlOrNull()?.host ?: return false
+        return targetHost.equals(baseHost, ignoreCase = true)
+    }
+
+    internal fun selectPreferredBlobUrls(cdnUrl: String, blobUrl: String): List<String> {
+        val candidates = ArrayList<String>(2)
+        val c = cdnUrl.trim()
+        val b = blobUrl.trim()
+        if (c.isNotEmpty() && c != b) candidates.add(c)
+        if (b.isNotEmpty()) candidates.add(b)
+        return candidates
+    }
 
     sealed class Result<out T> {
         data class Ok<T>(val data: T) : Result<T>()
         data class Err(val message: String, val code: Int = 0) : Result<Nothing>()
     }
 
-    private fun baseUrl(): String = PaddockClient.currentServerBase().trimEnd('/')
+    @Volatile internal var baseUrlOverrideForTest: String? = null
+    @Volatile internal var authTokenOverrideForTest: String? = null
+    @Volatile internal var cdnStallCheckAfterMsForTest: Long? = null
+    @Volatile internal var cdnMinSpeedBpsForTest: Long? = null
 
-    private fun token(): String? = PaddockClient.peekAuthToken()?.takeIf { it.isNotBlank() }
+    internal fun appendProxyBypassQuery(urlOrPath: String): String {
+        val t = urlOrPath.trim()
+        if (t.isEmpty() || t.contains("proxy=1")) return t
+        val sep = if (t.contains('?')) '&' else '?'
+        return "$t${sep}proxy=1"
+    }
+
+    internal fun resolvePreviewFallbackUrl(rawUrl: String, serverBaseUrl: String = baseUrl()): String? {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty() || shouldAttachPaddockAuth(clean, serverBaseUrl)) return null
+        val path = clean.toHttpUrlOrNull()?.encodedPath ?: return null
+        val marker = "/liveries/previews/"
+        val idx = path.indexOf(marker)
+        if (idx < 0) return null
+        val objectKey = path.substring(idx + 1)
+        val base = serverBaseUrl.trimEnd('/')
+        if (base.isEmpty()) return null
+        return appendProxyBypassQuery("$base/api/public/liveries/previews/$objectKey")
+    }
+
+    internal fun selectPreferredPreviewUrls(rawUrl: String, serverBaseUrl: String = baseUrl()): List<String> {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return emptyList()
+        val fallback = resolvePreviewFallbackUrl(clean, serverBaseUrl)
+        return if (!fallback.isNullOrBlank() && fallback != clean) listOf(clean, fallback) else listOf(clean)
+    }
+
+    private fun downloadBinaryWithStallGuard(
+        urlOrPath: String,
+        withAuth: Boolean,
+        enableStallGuard: Boolean,
+        httpClient: OkHttpClient = if (enableStallGuard) cdnBlobClient else client,
+        stallCheckMsOverride: Long? = null,
+        stallMinBpsOverride: Long? = null,
+    ): ByteArray? {
+        val curBase = baseUrl()
+        val fullUrl = if (urlOrPath.startsWith("http")) urlOrPath else "$curBase$urlOrPath"
+        val b = Request.Builder().url(fullUrl).get()
+        if (withAuth && shouldAttachPaddockAuth(urlOrPath, curBase)) {
+            val tok = token() ?: return null
+            b.header("Authorization", "Bearer $tok")
+        }
+        val call = httpClient.newCall(b.build())
+        return try {
+            val startNs = System.nanoTime()
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body ?: return null
+                if (!enableStallGuard) return body.bytes()
+
+                val checkAfterMs = stallCheckMsOverride ?: cdnStallCheckAfterMsForTest ?: CDN_STALL_CHECK_AFTER_MS
+                val minBps = stallMinBpsOverride ?: cdnMinSpeedBpsForTest ?: CDN_MIN_SPEED_BYTES_PER_SEC
+                val buf = ByteArray(64 * 1024)
+                val out = ByteArrayOutputStream(maxOf(64 * 1024, body.contentLength().toInt().coerceIn(0, 4 * 1024 * 1024)))
+                body.byteStream().use { stream ->
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read < 0) break
+                        if (read > 0) out.write(buf, 0, read)
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        if (elapsedMs >= checkAfterMs && out.size().toLong() * 1000L < elapsedMs * minBps) {
+                            call.cancel()
+                            Logger.w(TAG, "CDN slow stall ($elapsedMs ms, ${out.size()} B) on $urlOrPath -> fallback")
+                            return null
+                        }
+                    }
+                }
+                out.toByteArray()
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
+            null
+        }
+    }
+
+    internal fun downloadBinary(urlOrPath: String, withAuth: Boolean): ByteArray? =
+        downloadBinaryWithStallGuard(urlOrPath, withAuth = withAuth, enableStallGuard = false)
+
+    internal fun downloadPreviewWithFallback(rawUrl: String, requiresAuth: Boolean): ByteArray? {
+        val candidates = selectPreferredPreviewUrls(rawUrl)
+        val hasFallback = candidates.size > 1
+        for ((idx, candidate) in candidates.withIndex()) {
+            val isExternalCdn = !shouldAttachPaddockAuth(candidate, baseUrl())
+            val useFastGuard = hasFallback && idx == 0 && isExternalCdn
+            val bytes = downloadBinaryWithStallGuard(
+                urlOrPath = candidate,
+                withAuth = requiresAuth && !isExternalCdn,
+                enableStallGuard = useFastGuard,
+                httpClient = if (useFastGuard) cdnPreviewClient else client,
+                stallCheckMsOverride = if (useFastGuard) (cdnStallCheckAfterMsForTest ?: CDN_PREVIEW_STALL_CHECK_AFTER_MS) else null,
+                stallMinBpsOverride = if (useFastGuard) (cdnMinSpeedBpsForTest ?: CDN_PREVIEW_MIN_SPEED_BYTES_PER_SEC) else null,
+            )
+            if (bytes != null && bytes.isNotEmpty()) return bytes
+        }
+        return null
+    }
+
+    internal fun downloadBlobWithFallback(cdnUrl: String, blobUrl: String): ByteArray? {
+        val candidates = selectPreferredBlobUrls(cdnUrl, blobUrl)
+        val hasFallback = candidates.size > 1
+        for ((idx, candidate) in candidates.withIndex()) {
+            val isExternalCdn = !shouldAttachPaddockAuth(candidate, baseUrl())
+            val useStallGuard = hasFallback && idx == 0 && isExternalCdn
+            // 若外部 CDN 已失败或触发低速保护，回退到主站流时强制加 ?proxy=1，防止服务端 302 再踢回故障节点。
+            val effectiveTarget = if (idx > 0 && hasFallback && shouldAttachPaddockAuth(candidate, baseUrl())) {
+                appendProxyBypassQuery(candidate)
+            } else {
+                candidate
+            }
+            val useAuth = shouldAttachPaddockAuth(effectiveTarget, baseUrl())
+            val data = downloadBinaryWithStallGuard(effectiveTarget, withAuth = useAuth, enableStallGuard = useStallGuard)
+            if (data != null && data.isNotEmpty()) return data
+        }
+        return null
+    }
+
+    private fun baseUrl(): String = (baseUrlOverrideForTest ?: PaddockClient.currentServerBase()).trimEnd('/')
+
+    private fun token(): String? = authTokenOverrideForTest?.takeIf { it.isNotBlank() }
+        ?: PaddockClient.peekAuthToken()?.takeIf { it.isNotBlank() }
 
     private fun jsonErr(code: Int, raw: String): String {
         return try {
@@ -179,22 +365,58 @@ object LiveryClient {
         }
     }
 
-    private fun downloadBinary(urlOrPath: String, withAuth: Boolean): ByteArray? {
-        val fullUrl = if (urlOrPath.startsWith("http")) urlOrPath else "${baseUrl()}$urlOrPath"
-        val b = Request.Builder().url(fullUrl).get()
-        if (withAuth) {
-            val tok = token() ?: return null
-            b.header("Authorization", "Bearer $tok")
+    private fun isJpegBytes(bytes: ByteArray): Boolean =
+        bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+
+    private fun decodePreview256Bitmap(bytes: ByteArray): Bitmap? {
+        val config = if (isJpegBytes(bytes)) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        // 常规 256x256 JPEG 预览体积约 10-60KB：单次直接解码，省去 inJustDecodeBounds 二次扫描。
+        if (bytes.size <= 80 * 1024) {
+            val bmp = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inPreferredConfig = config },
+            ) ?: return null
+            if (bmp.width <= 512 && bmp.height <= 512) return bmp
+            bmp.recycle()
         }
-        return try {
-            client.newCall(b.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                resp.body?.bytes()
-            }
-        } catch (e: Throwable) {
-            Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
-            null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (opts.outWidth / (sample * 2) >= 256) sample *= 2
+        return BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = config
+            },
+        )
+    }
+
+    private fun decodePreview256DiskFile(diskFile: File): Bitmap? {
+        val len = diskFile.length()
+        if (len in 1..(80L * 1024L)) {
+            val bmp = BitmapFactory.decodeFile(
+                diskFile.absolutePath,
+                BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 },
+            ) ?: return null
+            if (bmp.width <= 512 && bmp.height <= 512) return bmp
+            bmp.recycle()
         }
+        val diskOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(diskFile.absolutePath, diskOpts)
+        var diskSample = 1
+        while (diskOpts.outWidth / (diskSample * 2) >= 256) diskSample *= 2
+        return BitmapFactory.decodeFile(
+            diskFile.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = diskSample },
+        )
     }
 
     // ── 预览图与证明图缓存（SHA-256 磁盘命名 + 原始字节落盘 + 并发去重，覆盖公开与鉴权 256×256 缩略图）──
@@ -205,6 +427,21 @@ object LiveryClient {
     }
 
     fun peekPreviewCache(url: String): Bitmap? = if (url.isBlank()) null else previewMemCache.get(url)
+
+    fun prefetchPreviewUrls(
+        context: Context,
+        urls: Collection<String>,
+        requiresAuth: Boolean = false,
+    ) {
+        val appCtx = context.applicationContext ?: context
+        for (raw in urls) {
+            val clean = raw.trim()
+            if (clean.isEmpty() || previewMemCache.get(clean) != null || inFlightPreviews.containsKey(clean)) continue
+            prefetchExecutor.execute {
+                fetchPreviewBitmap(appCtx, clean, requiresAuth = requiresAuth)
+            }
+        }
+    }
 
     fun seedPreviewCache(context: Context, url: String, bitmap: Bitmap) {
         if (url.isBlank()) return
@@ -223,7 +460,7 @@ object LiveryClient {
                 diskFile.writeBytes(bytes)
                 tmp.delete()
             }
-            trimDiskCache(dir, PREVIEW_DISK_MAX_BYTES)
+            maybeTrimDiskCache(dir, PREVIEW_DISK_MAX_BYTES, lastPreviewTrimAtMs)
         } catch (_: Throwable) {
         }
     }
@@ -255,15 +492,7 @@ object LiveryClient {
             val cacheName = sha256String(rawUrl) + ".jpg"
             val diskFile = File(dir, cacheName)
             if (diskFile.isFile) {
-                val diskOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(diskFile.absolutePath, diskOpts)
-                var diskSample = 1
-                while (diskOpts.outWidth / (diskSample * 2) >= 256) diskSample *= 2
-                BitmapFactory.decodeFile(
-                    diskFile.absolutePath,
-                    BitmapFactory.Options().apply { inSampleSize = diskSample },
-                )?.let { cachedBmp ->
-                    diskFile.setLastModified(System.currentTimeMillis())
+                decodePreview256DiskFile(diskFile)?.let { cachedBmp ->
                     previewMemCache.put(rawUrl, cachedBmp)
                     result = cachedBmp
                     return cachedBmp
@@ -271,15 +500,8 @@ object LiveryClient {
                 diskFile.delete()
             }
 
-            val bytes = downloadBinary(rawUrl, withAuth = requiresAuth) ?: return null
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            var sample = 1
-            while (opts.outWidth / (sample * 2) >= 256) sample *= 2
-            val bmp = BitmapFactory.decodeByteArray(
-                bytes, 0, bytes.size,
-                BitmapFactory.Options().apply { inSampleSize = sample },
-            ) ?: return null
+            val bytes = downloadPreviewWithFallback(rawUrl, requiresAuth = requiresAuth) ?: return null
+            val bmp = decodePreview256Bitmap(bytes) ?: return null
 
             // 直接把服务器下发的原始字节写入磁盘（不经二次 JPEG 压缩失真），公开与鉴权 256 图均适用。
             try {
@@ -289,7 +511,7 @@ object LiveryClient {
                     diskFile.writeBytes(bytes)
                     tmp.delete()
                 }
-                trimDiskCache(dir, PREVIEW_DISK_MAX_BYTES)
+                maybeTrimDiskCache(dir, PREVIEW_DISK_MAX_BYTES, lastPreviewTrimAtMs)
             } catch (_: Throwable) {
             }
             previewMemCache.put(rawUrl, bmp)
@@ -330,7 +552,7 @@ object LiveryClient {
                     diskFile.writeBytes(bytes)
                     tmp.delete()
                 }
-                trimDiskCache(dir, PROOF_DISK_MAX_BYTES)
+                maybeTrimDiskCache(dir, PROOF_DISK_MAX_BYTES, lastProofTrimAtMs)
             } catch (_: Throwable) {
             }
         }
@@ -346,6 +568,13 @@ object LiveryClient {
         ) ?: return null
         proofFullMemCache.put(rawUrl, bmp)
         return bmp
+    }
+
+    private fun maybeTrimDiskCache(dir: File, maxBytes: Long, gateMs: AtomicLong) {
+        val now = System.currentTimeMillis()
+        val prev = gateMs.get()
+        if (now - prev < PREVIEW_TRIM_INTERVAL_MS || !gateMs.compareAndSet(prev, now)) return
+        trimDiskCache(dir, maxBytes)
     }
 
     private fun trimDiskCache(dir: File, maxBytes: Long) {
@@ -446,6 +675,53 @@ object LiveryClient {
         cachedHomeMarket = null
     }
 
+    internal fun parseMarketPageJson(root: JSONObject): MarketPage {
+        val total = root.optInt("total", 0)
+        val arr = root.optJSONArray("items") ?: JSONArray()
+        val list = (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val erasArr = o.optJSONArray("eras") ?: JSONArray()
+            val eras = (0 until erasArr.length()).map { erasArr.optInt(it) }
+            MarketPackSummary(
+                id = o.optString("id", ""),
+                category = o.optString("category", ""),
+                packKind = o.optString("pack_kind", ""),
+                isOriginal = o.optBoolean("is_original", false),
+                era = if (o.isNull("era")) null else o.optInt("era"),
+                seasonYear = if (o.isNull("season_year")) null else o.optInt("season_year"),
+                gpId = if (o.isNull("gp_id")) null else o.optInt("gp_id"),
+                gpName = if (o.isNull("gp_name")) "" else o.optString("gp_name", ""),
+                title = o.optString("title", ""),
+                coverUrl = o.optString("cover_url", ""),
+                bundleVersion = o.optLong("bundle_version", 1L),
+                downloadCount = o.optLong("download_count", 0L),
+                ownerUserId = o.optString("owner_user_id", ""),
+                ownerUsername = o.optString("owner_username", ""),
+                updatedAt = o.optString("updated_at", ""),
+                itemCount = o.optInt("item_count", 0),
+                hasLivery = o.optBoolean("has_livery", false),
+                hasSuit = o.optBoolean("has_suit", false),
+                hasHelmet = o.optBoolean("has_helmet", false),
+                eras = eras,
+            )
+        }
+        return MarketPage(total = total, items = list)
+    }
+
+    fun peekInMemoryHomeMarket(): MarketPage? = cachedHomeMarket?.page
+
+    fun peekPersistentHomeMarket(context: Context): MarketPage? {
+        cachedHomeMarket?.page?.let { return it }
+        val prefs = context.getSharedPreferences(CATALOG_CACHE_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_HOME_MARKET_JSON, "").orEmpty()
+        if (raw.isBlank()) return null
+        return try {
+            parseMarketPageJson(JSONObject(raw))
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun fetchMarket(
         query: String,
         sort: String,
@@ -454,6 +730,7 @@ object LiveryClient {
         offset: Int,
         limit: Int = 20,
         forceRefresh: Boolean = false,
+        context: Context? = PaddockClient.peekContext(),
     ): Result<MarketPage> {
         val isHomeDefault = query.isBlank() && sort == "downloads" && type == "all" && era == "all" && offset == 0 && limit == 20
         if (isHomeDefault && !forceRefresh) {
@@ -481,40 +758,16 @@ object LiveryClient {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
-                val root = JSONObject(raw)
-                val total = root.optInt("total", 0)
-                val arr = root.optJSONArray("items") ?: JSONArray()
-                val list = (0 until arr.length()).mapNotNull { idx ->
-                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
-                    val erasArr = o.optJSONArray("eras") ?: JSONArray()
-                    val eras = (0 until erasArr.length()).map { erasArr.optInt(it) }
-                    MarketPackSummary(
-                        id = o.optString("id", ""),
-                        category = o.optString("category", ""),
-                        packKind = o.optString("pack_kind", ""),
-                        isOriginal = o.optBoolean("is_original", false),
-                        era = if (o.isNull("era")) null else o.optInt("era"),
-                        seasonYear = if (o.isNull("season_year")) null else o.optInt("season_year"),
-                        gpId = if (o.isNull("gp_id")) null else o.optInt("gp_id"),
-                        gpName = if (o.isNull("gp_name")) "" else o.optString("gp_name", ""),
-                        title = o.optString("title", ""),
-                        coverUrl = o.optString("cover_url", ""),
-                        bundleVersion = o.optLong("bundle_version", 1L),
-                        downloadCount = o.optLong("download_count", 0L),
-                        ownerUserId = o.optString("owner_user_id", ""),
-                        ownerUsername = o.optString("owner_username", ""),
-                        updatedAt = o.optString("updated_at", ""),
-                        itemCount = o.optInt("item_count", 0),
-                        hasLivery = o.optBoolean("has_livery", false),
-                        hasSuit = o.optBoolean("has_suit", false),
-                        hasHelmet = o.optBoolean("has_helmet", false),
-                        eras = eras,
-                    )
+                val page = parseMarketPageJson(JSONObject(raw))
+                if (context != null && page.items.isNotEmpty()) {
+                    prefetchPreviewUrls(context, page.items.map { it.coverUrl })
                 }
-                val page = MarketPage(total = total, items = list)
                 if (isHomeDefault) {
                     synchronized(marketCacheLock) {
                         cachedHomeMarket = CachedHomeMarket(System.currentTimeMillis(), page)
+                    }
+                    context?.getSharedPreferences(CATALOG_CACHE_PREFS, Context.MODE_PRIVATE)?.edit {
+                        putString(KEY_HOME_MARKET_JSON, raw)
                     }
                 }
                 Result.Ok(page)
@@ -590,7 +843,11 @@ object LiveryClient {
         )
     }
 
-    fun fetchPackDetail(packId: String, forceRefresh: Boolean = false): Result<PackDetailResponse> {
+    fun fetchPackDetail(
+        packId: String,
+        forceRefresh: Boolean = false,
+        context: Context? = PaddockClient.peekContext(),
+    ): Result<PackDetailResponse> {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
         val cached = if (forceRefresh) null else packDetailMemCache.get(packId)
         return try {
@@ -603,6 +860,10 @@ object LiveryClient {
             client.newCall(reqB.get().build()).execute().use { resp ->
                 if (resp.code == 304 && cached != null) {
                     packDetailMemCache.put(packId, cached.copy(fetchedAtMs = System.currentTimeMillis()))
+                    if (context != null) {
+                        val urls = listOf(cached.detail.coverUrl) + cached.detail.items.map { it.previewUrl }
+                        prefetchPreviewUrls(context, urls)
+                    }
                     return Result.Ok(cached.detail)
                 }
                 val raw = resp.body?.string().orEmpty()
@@ -613,6 +874,10 @@ object LiveryClient {
                 if (parsed is Result.Ok) {
                     val etag = resp.header("ETag").orEmpty()
                     packDetailMemCache.put(packId, CachedPackDetail(etag, System.currentTimeMillis(), parsed.data))
+                    if (context != null) {
+                        val urls = listOf(parsed.data.coverUrl) + parsed.data.items.map { it.previewUrl }
+                        prefetchPreviewUrls(context, urls)
+                    }
                 }
                 parsed
             }
@@ -665,22 +930,22 @@ object LiveryClient {
         val total = arr.length()
         if (total == 0) return Result.Err("该涂装包暂无可用文件")
 
-        val downloadedItems = ArrayList<DownloadedSlotRecord>(total)
+        val resolvedSlots = arrayOfNulls<DownloadedSlotRecord>(total)
+        val pendingRemote = ArrayList<Pair<Int, JSONObject>>()
         var reusedCount = 0
         var downloadedCount = 0
+        var completedProgress = 0
+        onProgress(0, total)
+
         for (i in 0 until total) {
-            onProgress(i, total)
             val o = arr.optJSONObject(i) ?: continue
             val itemId = o.optString("id", "")
-            val blobUrl = o.optString("blob_url", "")
             val expectedSha = o.optString("blob_sha256", "").trim().lowercase()
             val expectedSize = o.optInt("blob_size", 0)
             val targetRelPath = "liveries/blobs/$itemId.aliv"
 
             var relPath: String? = null
-            var finalSize = expectedSize
             if (expectedSha.isNotBlank() && expectedSize > 0) {
-                // 优先看目标路径自身是否已是同 SHA 同大小；否则从任意已下载同内容文件本地复制。
                 val samePlaceOk = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
                     CrossPkgMailbox.fileLength(pkg, targetRelPath) == expectedSize.toLong()
                 } && oldPack?.items?.any {
@@ -706,23 +971,8 @@ object LiveryClient {
                 }
             }
 
-            if (relPath == null) {
-                val rawBlob = downloadBinary(blobUrl, withAuth = true)
-                    ?: return Result.Err("下载涂装文件失败（${o.optString("team_name")}）")
-                if (expectedSha.isNotBlank()) {
-                    val actual = LiveryStore.sha256Hex(rawBlob)
-                    if (!actual.equals(expectedSha, ignoreCase = true)) {
-                        return Result.Err("涂装文件完整性校验失败（SHA-256 不匹配）")
-                    }
-                }
-                relPath = LiveryStore.writeProductionBlob(itemId, rawBlob)
-                    ?: return Result.Err("写入本地密文信箱失败，请确认「所有文件访问」权限已开启")
-                finalSize = rawBlob.size
-                downloadedCount++
-            }
-
-            downloadedItems.add(
-                DownloadedSlotRecord(
+            if (relPath != null) {
+                resolvedSlots[i] = DownloadedSlotRecord(
                     itemId = itemId,
                     packId = packId,
                     packTitle = title,
@@ -736,14 +986,85 @@ object LiveryClient {
                     canonicalName = o.optString("canonical_name", ""),
                     blobRelPath = relPath,
                     blobSha256 = expectedSha,
-                    blobSize = finalSize,
+                    blobSize = expectedSize,
                     itemVersion = o.optLong("item_version", 1L),
                     authorUsername = o.optString("author_username", ""),
                     previewUrl = o.optString("preview_url", ""),
                 )
-            )
+                completedProgress++
+                onProgress(completedProgress, total)
+            } else {
+                pendingRemote.add(i to o)
+            }
         }
-        onProgress(total, total)
+
+        if (pendingRemote.isNotEmpty()) {
+            val workers = minOf(MAX_PARALLEL_BLOB_DOWNLOADS, pendingRemote.size)
+            val pool = Executors.newFixedThreadPool(workers)
+            val ecs = ExecutorCompletionService<Triple<Int, DownloadedSlotRecord?, String?>>(pool)
+            val futures = ArrayList<Future<Triple<Int, DownloadedSlotRecord?, String?>>>(pendingRemote.size)
+            try {
+                for ((slotIdx, o) in pendingRemote) {
+                    futures.add(
+                        ecs.submit(
+                            Callable {
+                                val itemId = o.optString("id", "")
+                                val blobUrl = o.optString("blob_url", "")
+                                val cdnUrl = if (o.isNull("cdn_url")) "" else o.optString("cdn_url", "")
+                                val expectedSha = o.optString("blob_sha256", "").trim().lowercase()
+                                val teamName = o.optString("team_name", "")
+
+                                val rawBlob = downloadBlobWithFallback(cdnUrl, blobUrl)
+                                    ?: return@Callable Triple(slotIdx, null, "下载涂装文件失败（$teamName）")
+                                if (expectedSha.isNotBlank()) {
+                                    val actual = LiveryStore.sha256Hex(rawBlob)
+                                    if (!actual.equals(expectedSha, ignoreCase = true)) {
+                                        return@Callable Triple(slotIdx, null, "涂装文件完整性校验失败（SHA-256 不匹配）")
+                                    }
+                                }
+                                val relPath = LiveryStore.writeProductionBlob(itemId, rawBlob)
+                                    ?: return@Callable Triple(slotIdx, null, "写入本地密文信箱失败，请确认「所有文件访问」权限已开启")
+                                val rec = DownloadedSlotRecord(
+                                    itemId = itemId,
+                                    packId = packId,
+                                    packTitle = title,
+                                    era = o.optInt("era", 0),
+                                    teamId = o.optInt("team_id", 0),
+                                    teamName = teamName,
+                                    slotType = o.optString("slot_type", ""),
+                                    carOrDriverId = o.optInt("car_or_driver_id", 0),
+                                    paintMetallic = o.optInt("paint_metallic", 0),
+                                    finishMatte = o.optInt("finish_matte", 0),
+                                    canonicalName = o.optString("canonical_name", ""),
+                                    blobRelPath = relPath,
+                                    blobSha256 = expectedSha,
+                                    blobSize = rawBlob.size,
+                                    itemVersion = o.optLong("item_version", 1L),
+                                    authorUsername = o.optString("author_username", ""),
+                                    previewUrl = o.optString("preview_url", ""),
+                                )
+                                Triple(slotIdx, rec, null)
+                            }
+                        )
+                    )
+                }
+
+                repeat(pendingRemote.size) {
+                    val (slotIdx, rec, errMsg) = ecs.take().get()
+                    if (errMsg != null || rec == null) {
+                        futures.forEach { it.cancel(true) }
+                        return Result.Err(errMsg ?: "下载涂装文件失败")
+                    }
+                    resolvedSlots[slotIdx] = rec
+                    downloadedCount++
+                    completedProgress++
+                    onProgress(completedProgress, total)
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        val downloadedItems = resolvedSlots.filterNotNull()
 
         val rec = DownloadedPackRecord(
             packId = packId,
@@ -1222,12 +1543,14 @@ object LiveryClient {
         val total = arr.length()
         if (total == 0) return Result.Err("该审核单没有可试用文件")
 
-        val entries = ArrayList<LiveryStore.TrialSlotEntry>(total)
+        val resolvedEntries = arrayOfNulls<LiveryStore.TrialSlotEntry>(total)
+        val pendingRemote = ArrayList<Triple<Int, JSONObject, String>>()
+        var completedProgress = 0
+        onProgress(0, total)
+
         for (i in 0 until total) {
-            onProgress(i, total)
             val o = arr.optJSONObject(i) ?: continue
             val slotKey = o.optString("slot_key", "")
-            val blobUrl = o.optString("trial_blob_url", "")
             val expectedSha = if (o.isNull("blob_sha256")) "" else o.optString("blob_sha256", "")
             val expectedSize = o.optInt("blob_size", 0)
             val relPath = if (expectedSha.isNotBlank() && expectedSize > 0) {
@@ -1236,14 +1559,8 @@ object LiveryClient {
                 "liveries/trial_blobs/${subId}_${slotKey.replace(':', '_')}.aliv"
             }
 
-            if (expectedSize <= 0 || !LiveryStore.hasValidTrialBlob(relPath, expectedSize)) {
-                val bytes = downloadBinary(blobUrl, withAuth = true)
-                    ?: return Result.Err("下载试用密文失败 ($slotKey)")
-                LiveryStore.writeTrialBlobAtRel(relPath, bytes)
-                    ?: return Result.Err("写入临时试用槽失败，请检查「所有文件访问」权限")
-            }
-            entries.add(
-                LiveryStore.TrialSlotEntry(
+            if (expectedSize > 0 && LiveryStore.hasValidTrialBlob(relPath, expectedSize)) {
+                resolvedEntries[i] = LiveryStore.TrialSlotEntry(
                     slotKey = slotKey,
                     era = o.optInt("era", 0),
                     teamId = o.optInt("team_id", 0),
@@ -1253,9 +1570,60 @@ object LiveryClient {
                     finishMatte = o.optInt("finish_matte", 0),
                     blobRelPath = relPath,
                 )
-            )
+                completedProgress++
+                onProgress(completedProgress, total)
+            } else {
+                pendingRemote.add(Triple(i, o, relPath))
+            }
         }
-        onProgress(total, total)
+
+        if (pendingRemote.isNotEmpty()) {
+            val workers = minOf(MAX_PARALLEL_BLOB_DOWNLOADS, pendingRemote.size)
+            val pool = Executors.newFixedThreadPool(workers)
+            val ecs = ExecutorCompletionService<Triple<Int, LiveryStore.TrialSlotEntry?, String?>>(pool)
+            val futures = ArrayList<Future<Triple<Int, LiveryStore.TrialSlotEntry?, String?>>>(pendingRemote.size)
+            try {
+                for ((slotIdx, o, relPath) in pendingRemote) {
+                    futures.add(
+                        ecs.submit(
+                            Callable {
+                                val slotKey = o.optString("slot_key", "")
+                                val blobUrl = o.optString("trial_blob_url", "")
+                                val bytes = downloadBinary(blobUrl, withAuth = true)
+                                    ?: return@Callable Triple(slotIdx, null, "下载试用密文失败 ($slotKey)")
+                                LiveryStore.writeTrialBlobAtRel(relPath, bytes)
+                                    ?: return@Callable Triple(slotIdx, null, "写入临时试用槽失败，请检查「所有文件访问」权限")
+                                val entry = LiveryStore.TrialSlotEntry(
+                                    slotKey = slotKey,
+                                    era = o.optInt("era", 0),
+                                    teamId = o.optInt("team_id", 0),
+                                    slotType = o.optString("slot_type", ""),
+                                    carOrDriverId = o.optInt("car_or_driver_id", 0),
+                                    paintMetallic = o.optInt("paint_metallic", 0),
+                                    finishMatte = o.optInt("finish_matte", 0),
+                                    blobRelPath = relPath,
+                                )
+                                Triple(slotIdx, entry, null)
+                            }
+                        )
+                    )
+                }
+
+                repeat(pendingRemote.size) {
+                    val (slotIdx, entry, errMsg) = ecs.take().get()
+                    if (errMsg != null || entry == null) {
+                        futures.forEach { it.cancel(true) }
+                        return Result.Err(errMsg ?: "下载试用密文失败")
+                    }
+                    resolvedEntries[slotIdx] = entry
+                    completedProgress++
+                    onProgress(completedProgress, total)
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        val entries = resolvedEntries.filterNotNull()
         if (!LiveryStore.installTrialOverride(subId, title, entries, expiresAtMs = expiresAtMs)) {
             return Result.Err("激活临时试用清单失败")
         }

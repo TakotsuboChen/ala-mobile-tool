@@ -99,6 +99,7 @@ private fun LiveryBitmapTile(
     bottomCornerRadius: Dp = cornerRadius,
     contentDescription: String? = null,
 ) {
+    val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
     Box(
         modifier = modifier
             .clip(
@@ -112,9 +113,9 @@ private fun LiveryBitmapTile(
             .background(colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center,
     ) {
-        if (bitmap != null) {
+        if (imageBitmap != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
