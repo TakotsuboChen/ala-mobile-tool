@@ -1,8 +1,8 @@
 # 云端涂装系统与本地涂装装配设计契约
 
-> 状态：**活跃（已上线并在 `MEIZU_20` 基本测试通过）** · 最后编纂：2026-12-05
-> 一句话结论：在「配置 → 涂装」交付双端联动的涂装市场与本地编辑生态（市场 / 我的下载 / 上传草稿 / 双向反馈中心 / 审核试用，以及涂装编辑本地图片直读），遵循游戏原生「每队 1 车贴 + 1 赛车服 + 2 头盔」槽位模型，以 **`256×256` 预览 + 全链路 `ALIV1` AES-256-GCM 密文与游戏内 `Texture2D` 纯内存注入** 保护云端创作。
-> **相关文档**：[`PADDOCK_PLAN.md`](PADDOCK_PLAN.md)、[`AVATAR_OSS.md`](AVATAR_OSS.md)、[`../notes/CAR_IDENTIFICATION.md`](../notes/CAR_IDENTIFICATION.md)
+> 状态：**活跃（已上线并通过真机与 R2+EdgeOne 全链路压测）** · 最后编纂：2026-12-06
+> 一句话结论：在「配置 → 涂装」交付双端联动的涂装市场与本地编辑生态（市场 / 我的下载 / 上传草稿 / 双向反馈中心 / 审核试用，以及涂装编辑本地图片直读），以 **R2 私有桶 + EdgeOne Core Shield 重叠预热 CDN + 客户端 `6` 并发/本地 Garage `3 GiB` 断流应急热备** 实现全链路高速分发，遵循游戏原生「每队 1 车贴 + 1 赛车服 + 2 头盔」槽位模型，以 **`256×256` 预览 + 全链路 `ALIV1` AES-256-GCM 密文与游戏内 `Texture2D` 纯内存注入** 保护云端创作。
+> **相关文档**：[`LIVERY_CDN_RESEARCH.md`](LIVERY_CDN_RESEARCH.md)、[`PADDOCK_PLAN.md`](PADDOCK_PLAN.md)、[`AVATAR_OSS.md`](AVATAR_OSS.md)、[`../notes/CAR_IDENTIFICATION.md`](../notes/CAR_IDENTIFICATION.md)
 > **证据图例**：`[V]` 源码 / 实测 / 命令实证 · `[?]` 窄分支待观察 · `[X]` 已证伪或被取代方案
 
 ---
@@ -42,8 +42,8 @@
 | **分类与标题** | **现实涂装**：常规 `{年份} 常规涂装`、特殊 `{年份} {大奖赛}特殊涂装`，取消「全套」门槛允许部分槽位；**虚构涂装**：套装/单张，作者自定义标题；同包同时仅允许 **1** 条活跃更新请求 | `constant/livery.go`、`uq_livery_active_update_pack` |
 | **原创证明** | 仅「虚构原创」**全新上传**必传 1–6 张工程文件截图；**编辑更新**隐藏且服务端拒绝更新单上传证明 | `LiveryUploadScreen.kt`、`mobile_liveries.go` |
 | **PNG 自动规范** | 硬性拒绝非 PNG、非 `1:1`、`＜256`、`＞8192`、`＞32MB`；统一 `≤1024→1024×1024`、`＞1024→2048×2048`；分级有损/PNG-8/降档压缩至 `≤2MB` | `LiveryPngProcessor.kt`、`service/livery_png.go` |
-| **预览图与缓存** | 前后端统一 **`256×256` JPEG**；客户端 SHA-256 磁盘缓存（`livery_previews_256` 100MB LRU + `livery_proofs_full` 64MB）+ 并发去重；`.aliv` 与试用槽按 `(blob_sha256, blob_size)` 增量复用 | `LiveryClient.kt`、`LiveryStore.kt` |
-| **审核裁决与处罚** | 认领租约 **1 小时**、每审核员限领 **1 单**、后台 1 分钟定时释放超时认领且客户端进出自动清理失效试用槽；所有冷却默认 **3 天**；无效反馈处罚为「反馈冷却期 / 永久封禁反馈功能」 | `controller/mobile_liveries.go`、`livery_feedbacks.go`、`livery_violations.go` |
+| **预览图与缓存** | 前后端统一 **`256×256` JPEG**；客户端 SHA-256 磁盘缓存（`livery_previews_256` 100MB LRU + `livery_proofs_full` 64MB）+ 并发去重；`.aliv` 采用 **`6` 并发**下载按 `(blob_sha256, blob_size)` 增量复用，CDN 仅在 `5s / 100 KB/s`（预览 `4s`）真断流时带 `?proxy=1` 走 VPS 有界 `3 GiB` 本地热备 | `LiveryClient.kt`、`LiveryStore.kt` |
+| **审核裁决与上架分发** | 认领租约 **1 小时**、每审核员限领 **1 单**、后台 1 分钟定时释放超时认领；上传暂存留 VPS 本地 Garage，审批 `Approve` 开启 **16 并发 Fail-Closed 写 R2 + 重叠 `CoreShieldWarmSession` 预热** 后提交可见，随后后台 25-VIP 扩温；所有冷却默认 **3 天** | `controller/mobile_liveries.go`、`service/cdn_warmup.go`、`livery_feedbacks.go`、`livery_violations.go` |
 
 ---
 
@@ -62,9 +62,9 @@
   - 原生 C 注入：`native/src/{livery_hook.c,livery_hook.h,aliv_crypto.c,aliv_crypto.h}`
   - 原厂预览资产：`app/src/main/assets/livery_stock/{livery_0..20,suit_*,helmet_*}.webp`
 - **服务端与 Web 控制台（`../ala-mobile-paddock`）**：
-  - 迁移：`migrations/{0018_liveries,0019_livery_catalog_1950_2017,0020_livery_preseason_rename,0021_livery_gp_spacing,0022_livery_feedbacks,0023_livery_v2,0024_livery_v3}.sql`
-  - 后端服务与控制器：`constant/livery.go`、`model/livery.go`、`service/livery_{crypto,png,storage,migrate_previews}.go`、`controller/{mobile_liveries,livery_draft_helpers,livery_feedbacks,livery_violations,admin_liveries}.go`
-  - Web 控制台：`web/src/features/liveries/admin-liveries-page.tsx`、`web/src/routes/_authenticated/liveries-manage.tsx`
+  - 迁移：`migrations/{0018_liveries,0019_livery_catalog_1950_2017,0020_livery_preseason_rename,0021_livery_gp_spacing,0022_livery_feedbacks,0023_livery_v2,0024_livery_v3,0025_livery_r2_backend}.sql`
+  - 后端服务与控制器：`constant/livery.go`、`model/livery.go`、`service/{r2,cdn_auth,cdn_warmup,livery_*}.go`、`controller/{mobile_liveries,livery_draft_helpers,livery_feedbacks,livery_violations,admin_liveries,admin_livery_storage}.go`
+  - Web 控制台：`web/src/features/liveries/admin-liveries-page.tsx`、`web/src/routes/_authenticated/liveries-manage.tsx`、`web/src/features/system-settings/livery-storage.tsx`、`web/src/routes/_authenticated/system-settings/livery-storage.tsx`
 
 ---
 
@@ -77,9 +77,11 @@
 - **`[X]` 在 Postgres `SELECT ... LEFT JOIN ...` 上写裸 `FOR UPDATE`**：真库报 SQLSTATE `0A000`，必须明确 `FOR UPDATE OF <主表别名>`。
 - **`[X]` 把 `.aliv` 对称加密分片放进 Kotlin/Java 代码**：会在 DEX 中以明文或常量数组暴露给反编译工具。
 
+- **`[X]` 在 `r2` 模式下通过预热标记屏蔽 `cdn_url`、把刚上架下载流暂导回 VPS**：轻量 VPS 出站带宽仅 ~54 Mbps，集中下载必打满限速；必须始终直指 CDN 并靠 `Approve` 重叠 `CoreShieldWarmSession` 提前点亮 EdgeOne 共享上层缓存，详情见 [`LIVERY_CDN_RESEARCH.md`](LIVERY_CDN_RESEARCH.md)。
+
 ---
 
 ## 5. 结论验收与待观察项
 
-- **已验证 `[V]`**：前后端编译、PostgreSQL 17 集成测试（`TestLiveryMarketWorkflowAndModerationPostgres`、`TestLiveryV3FeaturesPostgres`）、`:app:lint` 与 `app-release.apk` 产物核验通过；`paddock-api:2.0.0-liveries7` 上线及 `MEIZU_20` 实机联调经用户确认「涂装市场功能基本测试通过」。
-- **窄分支待观察 `[?]`**：多审核员高并发认领争抢与 `1h` 自动释放现场；部分冷门格式（如 HEIC）在低版本 Android 上的 `BitmapFactory`/`ImageDecoder` 兼容性；长期运行后 OSS/Garage 孤儿对象与 `livery_local_previews` 空间巡检。
+- **已验证 `[V]`**：前后端编译、`ala-mobile-paddock` 全套 PostgreSQL 17 串行集成测试、`:app:test`（`7/7`）/ `:app:lint` / `app-release.apk` DEX 验证；`paddock-api:2.0.0-liveries16` 与 R2 + EdgeOne `t=0s` 跨运营商压测通过，新版 Release APK 已安装至 `MEIZU_20`。
+- **窄分支待观察 `[?]`**：EdgeOne 免费版在数百 GB/月纯图片 `.aliv` 负载下的长期风控表现与多审高并发现场；部分冷门格式（如 HEIC）在低版本 Android 上的 `BitmapFactory`/`ImageDecoder` 兼容性；长期运行后 `livery_local_previews` 空间巡检。

@@ -196,6 +196,7 @@
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
 | [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨已实测上线）：`8.1.0 Fix 1` 内置定制 Loader（`NPatch 875`）+ `Takotsubo.jks` 原签名覆盖、删 NPatch 胶囊与 LSPosed 适配、强验 `CN=AlaMobileTool` 外部模块（含 `.dev`）+ `<queries>` 直通 `ConfigProvider` |
 | [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约**（市场 / 本地直读编辑 / 下载增量复用 / 上传草稿事务 / 双向反馈 / 1h 单人审核试用 / `.aliv` 纯内存解密注入）：40/44 原生槽位模型、1950–2026 官方赛历、PG `0018`–`0024`、`256×256` 预览缓存与 native C 双轨注入契约 |
+| [`design/LIVERY_CDN_RESEARCH.md`](design/LIVERY_CDN_RESEARCH.md) | 活跃 | **涂装市场低成本存储与 CDN 分发研究**（Cloudflare R2 + EdgeOne Core Shield 重叠预热、本地 Garage 暂存与 `3 GiB` 有界 `?proxy=1` 应急热备、`6` 并发/`5s` 兜底与实测定案，及已否决的回源 VPS 门控方案） |
 
 ### 归档（`archive/`）
 
