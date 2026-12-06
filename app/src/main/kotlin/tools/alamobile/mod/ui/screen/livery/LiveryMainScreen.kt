@@ -31,10 +31,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Person
@@ -79,7 +82,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.livery.LiveryClient
+import tools.alamobile.mod.livery.LiveryConstants
 import tools.alamobile.mod.livery.LiveryPermissions
+import tools.alamobile.mod.livery.LiveryQuotaInfo
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.MarketPackSummary
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
@@ -93,9 +98,11 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
@@ -150,6 +157,8 @@ fun LiveryMainScreen() {
     var permissions by remember { mutableStateOf(LiveryPermissions()) }
     var activeTrialTitle by remember { mutableStateOf<String?>(null) }
     val badges by LiveryStore.badges.collectAsStateWithLifecycle()
+    val quota by LiveryStore.quota.collectAsStateWithLifecycle()
+    val quotaFlowState = rememberLiveryQuotaFlowState()
 
     // Guide dialog (scroll-gated every time, matching PaddockGuideDialog).
     var guideMounted by remember { mutableStateOf(false) }
@@ -292,12 +301,19 @@ fun LiveryMainScreen() {
                         innerPadding = innerPadding,
                         scrollBehavior = scrollBehavior,
                         permissions = permissions,
+                        quota = quota,
                         localDownloadCount = badges.downloadedCount,
                         downloadUpdateCount = badges.downloadUpdates,
                         uploadAlertCount = badges.uploadAlerts,
                         feedbackAlertCount = badges.feedbackAlerts,
                         modPendingCount = badges.modPending,
                         activeTrialTitle = activeTrialTitle,
+                        onQuotaClick = {
+                            quotaFlowState.openQuotaInfo(quota)
+                            scope.launch {
+                                withContext(Dispatchers.IO) { LiveryClient.fetchQuota() }
+                            }
+                        },
                         onOpenEdit = { navigator.push(Route.LiveryEdit) },
                         onOpenDownloads = { navigator.push(Route.LiveryDownloads) },
                         onOpenUpload = { navigator.push(Route.LiveryUpload) },
@@ -323,6 +339,14 @@ fun LiveryMainScreen() {
             onDismissFinished = { guideMounted = false },
         )
     }
+
+    LiveryQuotaFlowHost(
+        state = quotaFlowState,
+        fallbackQuota = quota,
+        onSubmittedSuccess = {
+            scope.launch { withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } }
+        },
+    )
 }
 
 @Composable
@@ -617,27 +641,35 @@ private fun LiveryMarketTab(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OverlaySpinnerPreference(
-                        items = remember { SORT_LABELS.map { DropdownItem(text = it) } },
-                        selectedIndex = draftSort,
-                        title = "排序方式",
-                        onSelectedIndexChange = { draftSort = it },
-                        renderInRootScaffold = false,
-                    )
-                    OverlaySpinnerPreference(
-                        items = remember { TYPE_LABELS.map { DropdownItem(text = it) } },
-                        selectedIndex = draftType,
-                        title = "涂装类型",
-                        onSelectedIndexChange = { draftType = it },
-                        renderInRootScaffold = false,
-                    )
-                    OverlaySpinnerPreference(
-                        items = remember { ERA_LABELS.map { DropdownItem(text = it) } },
-                        selectedIndex = draftEra,
-                        title = "车型时代",
-                        onSelectedIndexChange = { draftEra = it },
-                        renderInRootScaffold = false,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OverlaySpinnerPreference(
+                            items = remember { SORT_LABELS.map { DropdownItem(text = it) } },
+                            selectedIndex = draftSort,
+                            title = "排序方式",
+                            onSelectedIndexChange = { draftSort = it },
+                            renderInRootScaffold = false,
+                        )
+                        OverlaySpinnerPreference(
+                            items = remember { TYPE_LABELS.map { DropdownItem(text = it) } },
+                            selectedIndex = draftType,
+                            title = "涂装类型",
+                            onSelectedIndexChange = { draftType = it },
+                            renderInRootScaffold = false,
+                        )
+                        OverlaySpinnerPreference(
+                            items = remember { ERA_LABELS.map { DropdownItem(text = it) } },
+                            selectedIndex = draftEra,
+                            title = "车型时代",
+                            onSelectedIndexChange = { draftEra = it },
+                            renderInRootScaffold = false,
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -790,12 +822,14 @@ private fun LiveryMineTab(
     innerPadding: PaddingValues,
     scrollBehavior: ScrollBehavior,
     permissions: LiveryPermissions,
+    quota: LiveryQuotaInfo?,
     localDownloadCount: Int,
     downloadUpdateCount: Int,
     uploadAlertCount: Int,
     feedbackAlertCount: Int,
     modPendingCount: Int,
     activeTrialTitle: String?,
+    onQuotaClick: () -> Unit,
     onOpenEdit: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenUpload: () -> Unit,
@@ -818,6 +852,69 @@ private fun LiveryMineTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         overscrollEffect = null,
     ) {
+        item(key = "quota_card") {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onQuotaClick)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = colorScheme.primary)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "本月下载流量",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp,
+                                color = colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "提额说明",
+                                color = colorScheme.primary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        val progress: Float? = when {
+                            quota == null -> null
+                            quota.unlimited -> 1f
+                            else -> (quota.remainingBytes.toDouble() / quota.limitBytes.coerceAtLeast(1L).toDouble())
+                                .toFloat()
+                                .coerceIn(0f, 1f)
+                        }
+                        val barColors = if (quota != null && !quota.unlimited && quota.remainingBytes <= 0L) {
+                            ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = colorScheme.error)
+                        } else {
+                            ProgressIndicatorDefaults.progressIndicatorColors()
+                        }
+                        LinearProgressIndicator(
+                            progress = progress,
+                            colors = barColors,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val amountText = when {
+                            quota == null -> "加载中…"
+                            quota.unlimited -> "无限制（审核员）"
+                            else -> "${LiveryConstants.formatMb2(quota.remainingBytes)}/${LiveryConstants.formatMb2(quota.limitBytes)}"
+                        }
+                        Text(
+                            text = amountText,
+                            fontSize = 12.5.sp,
+                            color = colorScheme.onSurfaceVariantSummary,
+                            style = CARD_TABULAR_STYLE,
+                        )
+                    }
+                }
+            }
+        }
+
         if (!activeTrialTitle.isNullOrBlank()) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -884,7 +981,7 @@ private fun LiveryMineTab(
                     summary = if (localDownloadCount > 0) "已缓存 $localDownloadCount 套涂装" else "查看已下载涂装与版本同步更新",
                     startAction = {
                         Icon(
-                            imageVector = Icons.Rounded.CloudDownload,
+                            imageVector = Icons.Rounded.Folder,
                             contentDescription = null,
                             modifier = Modifier.padding(end = 6.dp),
                             tint = colorScheme.onBackground,

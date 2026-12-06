@@ -50,6 +50,8 @@ object LiveryStore {
     private const val PREFS_NAME = "livery_prefs"
     private const val KEY_GUIDE_ACCEPTED_VER = "guide_accepted_ver"
     private const val KEY_SEEN_VIOLATION_TOKENS = "seen_violation_tokens"
+    private const val KEY_SEEN_UPLOAD_STATUS_MAP = "seen_upload_status_map"
+    private const val KEY_UPLOAD_SEEN_MIGRATED = "upload_seen_migrated"
     private const val KEY_SEEN_FEEDBACK_TOKENS = "seen_feedback_tokens"
     private const val KEY_SEEN_BAN_TOKEN = "seen_ban_token"
     private const val DOWNLOADS_FILE = "livery_downloads.json"
@@ -61,6 +63,17 @@ object LiveryStore {
     private val lock = Any()
     private val _badges = MutableStateFlow(LiveryBadgeCounts())
     val badges: StateFlow<LiveryBadgeCounts> = _badges.asStateFlow()
+
+    private val _quota = MutableStateFlow<LiveryQuotaInfo?>(null)
+    val quota: StateFlow<LiveryQuotaInfo?> = _quota.asStateFlow()
+
+    private val NOTABLE_UPLOAD_STATUSES = setOf(
+        "approved",
+        "deleted_violation",
+        "mod_removed",
+        "withdrawn",
+        "draft_expired",
+    )
 
     private var lastSubmissions: List<MySubmissionInfo> = emptyList()
     private var lastFeedbacks: List<MyFeedbackInfo> = emptyList()
@@ -86,6 +99,9 @@ object LiveryStore {
     private fun violationEventToken(sub: MySubmissionInfo): String =
         "${sub.id}:${sub.reviewedAt ?: sub.updatedAt}"
 
+    private fun uploadStatusToken(sub: MySubmissionInfo): String =
+        "${sub.status}:${sub.reviewedAt ?: sub.updatedAt}"
+
     private fun banEventToken(perms: LiveryPermissions): String? =
         if (perms.banStatus != "active") {
             "${perms.banStatus}|${perms.banUntil.orEmpty()}|${perms.banReason}"
@@ -93,9 +109,69 @@ object LiveryStore {
             null
         }
 
+    fun updateQuota(info: LiveryQuotaInfo?) {
+        if (info != null) {
+            _quota.value = info
+        }
+    }
+
+    fun currentQuota(): LiveryQuotaInfo? = _quota.value
+
     private fun loadSeenViolationTokensLocked(context: Context): HashSet<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return HashSet(prefs.getStringSet(KEY_SEEN_VIOLATION_TOKENS, emptySet()) ?: emptySet())
+    }
+
+    private fun loadOrMigrateSeenUploadStatusMapLocked(
+        context: Context,
+        submissions: List<MySubmissionInfo>,
+        hasFreshSubmissions: Boolean,
+    ): HashMap<String, String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_SEEN_UPLOAD_STATUS_MAP, "").orEmpty()
+        val map = HashMap<String, String>()
+        if (raw.isNotBlank()) {
+            try {
+                val obj = JSONObject(raw)
+                val it = obj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val v = obj.optString(k, "")
+                    if (k.isNotBlank() && v.isNotBlank()) map[k] = v
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        val migrated = prefs.getBoolean(KEY_UPLOAD_SEEN_MIGRATED, false)
+        if (!migrated && hasFreshSubmissions) {
+            val oldSeenViolations = loadSeenViolationTokensLocked(context)
+            val legacyBaseline = setOf("approved", "withdrawn", "draft_expired")
+            for (sub in submissions) {
+                if (sub.status in legacyBaseline ||
+                    (sub.status == "deleted_violation" && violationEventToken(sub) in oldSeenViolations)
+                ) {
+                    map[sub.id] = uploadStatusToken(sub)
+                }
+            }
+            saveSeenUploadStatusMapLocked(context, map, markMigrated = true)
+        }
+        return map
+    }
+
+    private fun saveSeenUploadStatusMapLocked(
+        context: Context,
+        map: Map<String, String>,
+        markMigrated: Boolean = true,
+    ) {
+        val entries = if (map.size > 250) map.entries.toList().takeLast(250) else map.entries.toList()
+        val obj = JSONObject()
+        for ((k, v) in entries) {
+            obj.put(k, v)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putString(KEY_SEEN_UPLOAD_STATUS_MAP, obj.toString())
+            if (markMigrated) putBoolean(KEY_UPLOAD_SEEN_MIGRATED, true)
+        }
     }
 
     private fun loadSeenBanTokenLocked(context: Context): String {
@@ -123,14 +199,17 @@ object LiveryStore {
         context: Context,
         submissions: List<MySubmissionInfo>,
         permissions: LiveryPermissions,
+        hasFreshSubmissions: Boolean = false,
     ): Int {
         val rejectedCount = submissions.count { it.status == "rejected_editable" }
-        val seenViolations = loadSeenViolationTokensLocked(context)
-        val unseenViolations = submissions.filter {
-            it.status == "deleted_violation" && violationEventToken(it) !in seenViolations
+        val seenMap = loadOrMigrateSeenUploadStatusMapLocked(context, submissions, hasFreshSubmissions)
+        val unseenNotable = submissions.filter {
+            it.status in NOTABLE_UPLOAD_STATUSES && seenMap[it.id] != uploadStatusToken(it)
         }
-        val unseenViolationCount = unseenViolations.size
-        val hasUnseenPenalizedViolation = unseenViolations.any { it.penaltyKind != "none" }
+        val unseenNotableCount = unseenNotable.size
+        val hasUnseenPenalizedViolation = unseenNotable.any {
+            (it.status == "deleted_violation" || it.status == "mod_removed") && it.penaltyKind != "none"
+        }
         val banToken = banEventToken(permissions)
         val unseenBanCount = if (banToken != null) {
             if (banToken != loadSeenBanTokenLocked(context) && !hasUnseenPenalizedViolation) 1 else 0
@@ -142,7 +221,7 @@ object LiveryStore {
             }
             0
         }
-        return rejectedCount + unseenViolationCount + unseenBanCount
+        return rejectedCount + unseenNotableCount + unseenBanCount
     }
 
     fun updateModPendingFromCatalog(subsCount: Int, feedbacksCount: Int, totalCount: Int? = null) {
@@ -208,7 +287,12 @@ object LiveryStore {
     ) = synchronized(lock) {
         if (submissions != null) lastSubmissions = submissions
         if (permissions != null) lastPermissions = permissions
-        val alerts = computeUploadAlertsLocked(context, lastSubmissions, lastPermissions)
+        val alerts = computeUploadAlertsLocked(
+            context,
+            lastSubmissions,
+            lastPermissions,
+            hasFreshSubmissions = submissions != null,
+        )
         _badges.update {
             if (permissions != null && !permissions.isModerator) {
                 it.copy(
@@ -238,6 +322,8 @@ object LiveryStore {
             "author_resolved",
             "author_rejected",
             "author_punished",
+            "sponsor_approved",
+            "sponsor_unverified",
         )
         val unseenSent = sentFeedbacks.count {
             it.status in sentTerminal && feedbackEventToken(it) !in seen
@@ -261,6 +347,8 @@ object LiveryStore {
             "author_resolved",
             "author_rejected",
             "author_punished",
+            "sponsor_approved",
+            "sponsor_unverified",
         )
         val currentTokens = sentFeedbacks.asSequence()
             .filter { it.status in sentTerminal }
@@ -288,9 +376,30 @@ object LiveryStore {
         permissions: LiveryPermissions? = null,
     ) = synchronized(lock) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val effectiveSubmissions = submissions ?: lastSubmissions
         if (submissions != null) {
             lastSubmissions = submissions
-            val currentViolationTokens = submissions
+        }
+        if (effectiveSubmissions.isNotEmpty() || submissions != null) {
+            val statusMap = loadOrMigrateSeenUploadStatusMapLocked(
+                context,
+                effectiveSubmissions,
+                hasFreshSubmissions = submissions != null,
+            )
+            var statusMapChanged = false
+            for (sub in effectiveSubmissions) {
+                if (sub.status in NOTABLE_UPLOAD_STATUSES) {
+                    val tok = uploadStatusToken(sub)
+                    if (statusMap[sub.id] != tok) {
+                        statusMap[sub.id] = tok
+                        statusMapChanged = true
+                    }
+                }
+            }
+            if (statusMapChanged || !prefs.getBoolean(KEY_UPLOAD_SEEN_MIGRATED, false)) {
+                saveSeenUploadStatusMapLocked(context, statusMap, markMigrated = true)
+            }
+            val currentViolationTokens = effectiveSubmissions
                 .asSequence()
                 .filter { it.status == "deleted_violation" }
                 .map { violationEventToken(it) }
@@ -363,6 +472,9 @@ object LiveryStore {
         val previewBitmap: Bitmap? = null,
         val error: String? = null,
     )
+
+    fun readAndValidateSponsorProof(context: Context, uri: Uri): LocalProofCheckResult =
+        readAndValidateProofImage(context, uri)
 
     fun readAndValidateProofImage(context: Context, uri: Uri): LocalProofCheckResult {
         val maxProofBytes = 10 * 1024 * 1024

@@ -292,4 +292,79 @@ class LiveryOptimizationTest {
             paddockServer.shutdown()
         }
     }
+
+    @Test
+    fun formatMb2_andSponsorDecimalCalculation_matchServerRounding() {
+        assertEquals("0.00MB", LiveryConstants.formatMb2(0L))
+        assertEquals("1.00MB", LiveryConstants.formatMb2(1024L * 1024L))
+        assertEquals("1.50MB", LiveryConstants.formatMb2(1536L * 1024L))
+        assertEquals("200.00MB", LiveryConstants.formatMb2(200L * 1024L * 1024L))
+
+        assertEquals(555, LiveryQuotaInfo.parseYuanToCents("5.55"))
+        assertEquals(100, LiveryQuotaInfo.parseYuanToCents("1"))
+        assertEquals(10, LiveryQuotaInfo.parseYuanToCents("0.1"))
+        assertEquals(10_000_000, LiveryQuotaInfo.parseYuanToCents("100000.00"))
+        assertNull(LiveryQuotaInfo.parseYuanToCents("0"))
+        assertNull(LiveryQuotaInfo.parseYuanToCents("0.00"))
+        assertNull(LiveryQuotaInfo.parseYuanToCents("-5"))
+        assertNull(LiveryQuotaInfo.parseYuanToCents("1.234"))
+        assertNull(LiveryQuotaInfo.parseYuanToCents("100000.01"))
+        assertNull(LiveryQuotaInfo.parseYuanToCents("abc"))
+
+        val expected555 = (555L * 20L * 1024L * 1024L + 50L) / 100L
+        assertEquals(expected555, LiveryQuotaInfo.calcSponsorBonusBytes(555, 20L))
+        assertEquals(0L, LiveryQuotaInfo.calcSponsorBonusBytes(0, 20L))
+    }
+
+    @Test
+    fun pngProcessor_quickInspectBytes_validatesSizeAndSignature() {
+        val tiny = LiveryPngProcessor.quickInspectBytes(byteArrayOf(1, 2, 3))
+        assertTrue(tiny.error != null)
+        assertNull(tiny.fastPassThroughBytes)
+
+        val notPng = ByteArray(64) { 0x42 }
+        val nonPngRes = LiveryPngProcessor.quickInspectBytes(notPng)
+        assertTrue(nonPngRes.error?.contains("PNG") == true)
+    }
+
+    @Test
+    fun v4QuotaWithdrawAndFeedbackEndpoints_parseAndSendExpectedJson() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            LiveryClient.baseUrlOverrideForTest = "http://127.0.0.1:${server.port}"
+            LiveryClient.authTokenOverrideForTest = "v4-jwt"
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"quota":{"year_month":"2026-12","unlimited":false,"base_quota_mb":200,"contrib_bonus_mb":20,"sponsor_bonus_mb_per_yuan":20,"base_bytes":209715200,"contrib_count":2,"contrib_bonus_bytes":41943040,"sponsor_total_cents":555,"sponsor_bonus_bytes":116391936,"limit_bytes":368050176,"used_bytes":1048576,"remaining_bytes":367001600}}""",
+                ),
+            )
+            val qRes = LiveryClient.fetchQuota()
+            assertTrue(qRes is LiveryClient.Result.Ok)
+            val q = (qRes as LiveryClient.Result.Ok).data
+            assertEquals("2026-12", q.yearMonth)
+            assertEquals(555L, q.sponsorTotalCents)
+            assertEquals(116391936L, q.sponsorBonusBytes)
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("""{"withdrawn":true,"draft_submission_id":"draft-123"}"""),
+            )
+            val wdRes = LiveryClient.authorWithdrawPack("pack-1", saveToDraft = true)
+            assertTrue(wdRes is LiveryClient.Result.Ok)
+            assertEquals("draft-123", (wdRes as LiveryClient.Result.Ok).data)
+            val reqQ = server.takeRequest()
+            assertEquals("/v1/liveries/quota", reqQ.path)
+            val reqWd = server.takeRequest()
+            assertEquals("/v1/liveries/packs/pack-1/withdraw", reqWd.path)
+            assertTrue(reqWd.body.readUtf8().contains(""""save_to_draft":true"""))
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"claimed":true}"""))
+            val clmRes = LiveryClient.claimModFeedback("fb-9")
+            assertTrue(clmRes is LiveryClient.Result.Ok)
+            assertEquals("/v1/liveries/mod/feedbacks/fb-9/claim", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

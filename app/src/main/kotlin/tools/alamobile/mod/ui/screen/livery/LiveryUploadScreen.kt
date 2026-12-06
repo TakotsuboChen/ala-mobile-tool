@@ -1,7 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -85,12 +84,15 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import tools.alamobile.mod.livery.CatalogSeason
 import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
 import tools.alamobile.mod.livery.LiveryItemDetail
 import tools.alamobile.mod.livery.LiveryPermissions
+import tools.alamobile.mod.livery.LiveryPngProcessor
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.LiveryTeamMeta
 import tools.alamobile.mod.livery.MatchRealResponse
@@ -139,6 +141,8 @@ internal data class LocalPickedSlotFile(
     val paintMetallic: Int,
     val finishMatte: Int,
     val previewBitmap: Bitmap? = null,
+    val isCompressing: Boolean = false,
+    val pickSeq: Long = 0L,
 )
 
 internal data class LocalPickedProofFile(
@@ -166,6 +170,7 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
     var customTitle by mutableStateOf("")
     var customDesc by mutableStateOf("")
     var reviewNote by mutableStateOf("")
+    var rejectedReviewReason by mutableStateOf("")
     var editingEraTab by mutableIntStateOf(-1)
     var selectedTeamIdx by mutableIntStateOf(-1)
 
@@ -190,10 +195,16 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
     val draftSaveMutex = Mutex()
     var lastSyncedMetaSignature by mutableStateOf<String?>(null)
     val inFlightUploadJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
+    val compressSemaphore = Semaphore(4)
+    val slotCompressJobs = ConcurrentHashMap<String, Job>()
+    private val pickSeqCounter = AtomicLong(0L)
+    var skipProofRequirement by mutableStateOf(false)
     var isPreExistingDraft by mutableStateOf(false)
     var hasLocalEdits by mutableStateOf(false)
     var draftExpiredError by mutableStateOf(false)
     var textAutoSaveJob: Job? = null
+
+    fun nextPickSeq(): Long = pickSeqCounter.incrementAndGet()
 
     fun syncSeasonIndices(seasonList: List<CatalogSeason>, year: Int?, gpId: Int?) {
         if (year == null) {
@@ -268,8 +279,12 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
             customTitle = detail.title
             customDesc = detail.description
             reviewNote = ""
+            rejectedReviewReason = ""
+            skipProofRequirement = false
             deletedInheritedKeys.clear()
             inheritedFlagOverrides.clear()
+            slotCompressJobs.values.forEach { it.cancel() }
+            slotCompressJobs.clear()
             localPickedFiles.clear()
             localProofFiles.clear()
             remoteProofFiles.clear()
@@ -344,29 +359,8 @@ internal object LiveryUploadPreviewBridge {
     var activePayload: LiveryUploadPreviewPayload? = null
 }
 
-private fun decodePreviewThumbnail(
-    bytes: ByteArray,
-    width: Int,
-    height: Int,
-    maxDim: Int = 256,
-): Bitmap? = try {
-    var sampleSize = 1
-    var curMax = maxOf(width, height)
-    while (curMax / 2 >= maxDim) {
-        sampleSize *= 2
-        curMax /= 2
-    }
-    val opts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-} catch (_: Throwable) {
-    null
-}
-
-private val UPLOAD_FILTER_LABELS = listOf("全部", "待审核", "审核中", "已上架", "打回待编辑", "草稿待提交", "草稿已失效", "违规已删除", "已撤回")
-private val UPLOAD_FILTER_VALUES = listOf("all", "pending", "claimed", "approved", "rejected_editable", "draft", "draft_expired", "deleted_violation", "withdrawn")
+private val UPLOAD_FILTER_LABELS = listOf("全部", "待审核", "审核中", "审核通过，正在缓存", "已上架", "打回待编辑", "草稿待提交", "草稿已失效", "审核下架", "违规已删除", "已撤回")
+private val UPLOAD_FILTER_VALUES = listOf("all", "pending", "claimed", "publishing", "approved", "rejected_editable", "draft", "draft_expired", "mod_removed", "deleted_violation", "withdrawn")
 
 @Composable
 fun LiveryUploadScreen() {
@@ -383,6 +377,10 @@ fun LiveryUploadScreen() {
     var loadingList by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
     var actionBusyId by remember { mutableStateOf<String?>(null) }
+    var withdrawTargetSub by remember { mutableStateOf<MySubmissionInfo?>(null) }
+    var withdrawMounted by remember { mutableStateOf(false) }
+    var withdrawShow by remember { mutableStateOf(false) }
+    var withdrawBusy by remember { mutableStateOf(false) }
 
     val filteredSubmissions = remember(submissions, statusFilterIdx) {
         val code = UPLOAD_FILTER_VALUES[statusFilterIdx]
@@ -419,6 +417,15 @@ fun LiveryUploadScreen() {
 
     LaunchedEffect(Unit) {
         refreshList(showSpinner = true)
+    }
+
+    val hasPublishing = remember(submissions) { submissions.any { it.status == "publishing" } }
+    LaunchedEffect(hasPublishing) {
+        if (!hasPublishing) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            refreshList(showSpinner = false)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -565,17 +572,19 @@ fun LiveryUploadScreen() {
                             items(filteredSubmissions, key = { it.id }) { sub ->
                                 val (statusLabel, pillBg, pillFg) = when (sub.status) {
                                     "approved" -> Triple("已上架", Color(0xFF1B8A4E).copy(alpha = 0.16f), Color(0xFF1B8A4E))
+                                    "publishing" -> Triple("审核通过，正在缓存", colorScheme.primary.copy(alpha = 0.14f), colorScheme.primary)
                                     "pending" -> Triple("待审核", colorScheme.primary.copy(alpha = 0.14f), colorScheme.primary)
                                     "claimed" -> Triple("审核中", colorScheme.primary.copy(alpha = 0.14f), colorScheme.primary)
                                     "rejected_editable" -> Triple("打回待编辑", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
                                     "draft_expired" -> Triple("草稿已失效", colorScheme.error.copy(alpha = 0.14f), colorScheme.error)
+                                    "mod_removed" -> Triple("审核下架", colorScheme.error.copy(alpha = 0.16f), colorScheme.error)
                                     "deleted_violation" -> Triple("违规已删除", colorScheme.error.copy(alpha = 0.16f), colorScheme.error)
                                     "withdrawn" -> Triple("已撤回", colorScheme.surfaceVariant, colorScheme.onSurfaceVariantSummary)
                                     else -> Triple("草稿待提交", colorScheme.surfaceVariant, colorScheme.onSurfaceVariantSummary)
                                 }
                                 val targetPackIdVal = sub.targetPackId
                                 val canTapDetail = sub.status == "approved" && !targetPackIdVal.isNullOrBlank()
-                                val showThumbs = sub.status in setOf("draft", "rejected_editable", "pending", "claimed") ||
+                                val showThumbs = sub.status in setOf("draft", "rejected_editable", "pending", "claimed", "publishing") ||
                                     (sub.status == "approved" && sub.isLatestVersion)
                                 val previewUrls = if (showThumbs) {
                                     sub.previewUrls.ifEmpty {
@@ -630,29 +639,62 @@ fun LiveryUploadScreen() {
                                         if (previewUrls.isNotEmpty()) {
                                             LiveryPurePreviewStrip(urls = previewUrls)
                                         }
-                                        if (sub.status == "rejected_editable" || sub.status == "deleted_violation") {
-                                            if (sub.reviewReason.isNotBlank()) {
-                                                val reasonLabel = if (sub.status == "deleted_violation") "违规原因" else "打回原因"
-                                                Text(
-                                                    text = "$reasonLabel：${sub.reviewReason}",
-                                                    fontSize = 12.5.sp,
-                                                    color = if (sub.status == "deleted_violation") colorScheme.error else colorScheme.onSurface,
-                                                )
+                                        val ownNote = sub.reviewNote.trim()
+                                        if (ownNote.isNotBlank()) {
+                                            Text(
+                                                text = if (sub.targetPackId != null) "我的更新说明：$ownNote" else "我的审核备注：$ownNote",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                        }
+                                        val reason = sub.reviewReason.trim()
+                                        val reasonDisplay: Pair<String, Color>? = when (sub.status) {
+                                            "approved", "publishing" -> if (reason.isNotBlank() && reason != "审核通过已上架") {
+                                                "审核员留言：$reason" to colorScheme.primary
+                                            } else {
+                                                null
                                             }
-                                            if (sub.status == "deleted_violation" && sub.penaltyKind != "none") {
-                                                val penaltyDesc = when (sub.penaltyKind) {
-                                                    "cooldown" -> "处罚：上传冷却 ${sub.penaltyDays} 天"
-                                                    "livery_ban" -> "处罚：永久封禁涂装功能"
-                                                    "paddock_ban" -> "处罚：全站封号"
-                                                    else -> ""
-                                                }
-                                                if (penaltyDesc.isNotBlank()) {
-                                                    Text(
-                                                        text = penaltyDesc,
-                                                        fontSize = 12.5.sp,
-                                                        color = colorScheme.error,
-                                                    )
-                                                }
+                                            "rejected_editable" -> if (reason.isNotBlank()) {
+                                                "打回原因：$reason" to Color(0xFFD97706)
+                                            } else {
+                                                null
+                                            }
+                                            "deleted_violation" -> if (reason.isNotBlank()) {
+                                                "违规原因：$reason" to colorScheme.error
+                                            } else {
+                                                null
+                                            }
+                                            "mod_removed" -> if (reason.isNotBlank()) {
+                                                "下架说明：$reason" to colorScheme.error
+                                            } else {
+                                                null
+                                            }
+                                            else -> if (reason.isNotBlank() && reason != "作者已主动撤回下架") {
+                                                "审核员留言：$reason" to colorScheme.onSurfaceVariantSummary
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                        if (reasonDisplay != null) {
+                                            Text(
+                                                text = reasonDisplay.first,
+                                                fontSize = 12.5.sp,
+                                                color = reasonDisplay.second,
+                                            )
+                                        }
+                                        if ((sub.status == "deleted_violation" || sub.status == "mod_removed") && sub.penaltyKind != "none") {
+                                            val penaltyDesc = when (sub.penaltyKind) {
+                                                "cooldown" -> "处罚：上传冷却 ${sub.penaltyDays} 天"
+                                                "livery_ban" -> "处罚：永久封禁涂装功能"
+                                                "paddock_ban" -> "处罚：全站封号"
+                                                else -> ""
+                                            }
+                                            if (penaltyDesc.isNotBlank()) {
+                                                Text(
+                                                    text = penaltyDesc,
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.error,
+                                                )
                                             }
                                         }
                                         if (canWithdraw || canReedit || canUpdateOriginal) {
@@ -731,7 +773,18 @@ fun LiveryUploadScreen() {
                                                 }
                                                 if (canUpdateOriginal) {
                                                     TextButton(
+                                                        text = "撤回下架",
+                                                        enabled = !rowBusy,
+                                                        modifier = Modifier.weight(1f),
+                                                        onClick = {
+                                                            withdrawTargetSub = sub
+                                                            withdrawMounted = true
+                                                            withdrawShow = true
+                                                        },
+                                                    )
+                                                    TextButton(
                                                         text = "编辑更新",
+                                                        enabled = !rowBusy,
                                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                                         modifier = Modifier.weight(1f),
                                                         onClick = {
@@ -759,6 +812,41 @@ fun LiveryUploadScreen() {
                 }
             }
         }
+    }
+
+    if (withdrawMounted && withdrawTargetSub != null) {
+        val target = withdrawTargetSub!!
+        val targetPackId = target.targetPackId.orEmpty()
+        LiveryWithdrawPackDialog(
+            show = withdrawShow,
+            packTitle = target.title,
+            draftOptionLabel = "保存到草稿",
+            submitting = withdrawBusy,
+            onDismissRequest = { if (!withdrawBusy) withdrawShow = false },
+            onDismissFinished = { withdrawMounted = false },
+            onConfirm = { saveToDraft ->
+                if (targetPackId.isBlank()) return@LiveryWithdrawPackDialog
+                scope.launch {
+                    withdrawBusy = true
+                    try {
+                        val r = withContext(Dispatchers.IO) {
+                            LiveryClient.authorWithdrawPack(targetPackId, saveToDraft)
+                        }
+                        when (r) {
+                            is LiveryClient.Result.Ok -> {
+                                withdrawShow = false
+                                val tip = if (saveToDraft) "已撤回下架并保存至草稿" else "已彻底下架删除"
+                                Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                                refreshList(showSpinner = false)
+                            }
+                            is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                        }
+                    } finally {
+                        withdrawBusy = false
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -791,9 +879,11 @@ fun LiveryUploadComposerScreen(
     var pickerTrigger by remember { mutableIntStateOf(0) }
     var pendingPickTarget by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
     var proofPickerTrigger by remember { mutableIntStateOf(0) }
-    var viewingProofUrl by remember { mutableStateOf<String?>(null) }
+    var viewingProofUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewingProofIdx by remember { mutableIntStateOf(0) }
     var proofDialogMounted by remember { mutableStateOf(false) }
     var proofDialogShow by remember { mutableStateOf(false) }
+    val quotaFlowState = rememberLiveryQuotaFlowState()
 
     var existingDialogMounted by remember { mutableStateOf(false) }
     var existingDialogShow by remember { mutableStateOf(false) }
@@ -821,7 +911,23 @@ fun LiveryUploadComposerScreen(
     suspend fun loadAndApplyExistingPack(packId: String, needDownload: Boolean): Boolean {
         loadingExistingPack = true
         loadExistingProgress = ""
+        val prefetchedDetail = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId) }
         if (needDownload) {
+            val curQuota = withContext(Dispatchers.IO) {
+                LiveryStore.currentQuota()
+                    ?: (LiveryClient.fetchQuota() as? LiveryClient.Result.Ok)?.data
+            }
+            if (curQuota != null && !curQuota.unlimited && prefetchedDetail is LiveryClient.Result.Ok) {
+                val neededBytes = withContext(Dispatchers.IO) {
+                    LiveryClient.estimateMissingDownloadBytes(context, prefetchedDetail.data.items)
+                }
+                if (neededBytes > 0L && neededBytes > curQuota.remainingBytes) {
+                    loadingExistingPack = false
+                    loadExistingProgress = ""
+                    quotaFlowState.openInsufficient(neededBytes, curQuota)
+                    return false
+                }
+            }
             val dlRes = withContext(Dispatchers.IO) {
                 LiveryClient.downloadPackToLocal(context, packId) { done, tot ->
                     loadExistingProgress = "$done/$tot"
@@ -830,11 +936,19 @@ fun LiveryUploadComposerScreen(
             if (dlRes is LiveryClient.Result.Err) {
                 loadingExistingPack = false
                 loadExistingProgress = ""
-                Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
+                if (dlRes.quotaExceeded) {
+                    quotaFlowState.openInsufficient(dlRes.requiredBytes, dlRes.quota ?: curQuota)
+                } else {
+                    Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
+                }
                 return false
             }
         }
-        val detailRes = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId) }
+        val detailRes = if (prefetchedDetail is LiveryClient.Result.Ok) {
+            prefetchedDetail
+        } else {
+            withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId) }
+        }
         loadingExistingPack = false
         loadExistingProgress = ""
         return when (detailRes) {
@@ -899,6 +1013,7 @@ fun LiveryUploadComposerScreen(
                 vm.remoteProofFiles.clear()
                 vm.remoteProofFiles.addAll(found.proofs)
                 vm.deletedRemoteProofIds.clear()
+                vm.skipProofRequirement = found.skipProofRequirement
                 val fEra = found.era ?: found.slots.firstOrNull()?.era
                 if (fEra != null) {
                     val idx = if (fEra == LiveryConstants.ERA_GROUND_EFFECT) 1 else 0
@@ -909,6 +1024,7 @@ fun LiveryUploadComposerScreen(
                 vm.customTitle = found.title
                 vm.customDesc = found.description
                 vm.reviewNote = found.reviewNote
+                vm.rejectedReviewReason = if (found.status == "rejected_editable") found.reviewReason.trim() else ""
                 vm.deletedInheritedKeys.clear()
                 found.deletedSlotKeys.forEach { vm.deletedInheritedKeys[it] = true }
                 vm.inheritedFlagOverrides.clear()
@@ -1253,6 +1369,19 @@ fun LiveryUploadComposerScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     overscrollEffect = null,
                 ) {
+                    if (vm.rejectedReviewReason.isNotBlank()) {
+                        item(key = "rejected_reason_banner") {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "审核员打回原因：${vm.rejectedReviewReason}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFD97706),
+                                    modifier = Modifier.padding(14.dp),
+                                )
+                            }
+                        }
+                    }
                     item {
                         SmallTitle(
                             text = "分类与规范配置",
@@ -1490,10 +1619,10 @@ fun LiveryUploadComposerScreen(
                                                 color = colorScheme.onSurface,
                                             )
                                             Text(
-                                                text = if (vm.targetPackId == null) {
-                                                    "请提供工程文件截图（1–6 张）"
-                                                } else {
-                                                    "可补充工程文件截图（更新时可选，最多 6 张）"
+                                                text = when {
+                                                    vm.skipProofRequirement -> "该涂装已通过原创核验，重新提交无需再次上传工程截图（可选补充，最多 6 张）"
+                                                    vm.targetPackId == null -> "请提供工程文件截图（1–6 张）"
+                                                    else -> "可补充工程文件截图（更新时可选，最多 6 张）"
                                                 },
                                                 fontSize = 12.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
@@ -1517,14 +1646,15 @@ fun LiveryUploadComposerScreen(
                                                 .horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            vm.remoteProofFiles.forEach { rp ->
+                                            vm.remoteProofFiles.forEachIndexed { rIdx, rp ->
                                                 Box(
                                                     modifier = Modifier
                                                         .size(76.dp)
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(colorScheme.secondaryContainer)
                                                         .clickable {
-                                                            viewingProofUrl = rp.fullUrl
+                                                            viewingProofUrls = vm.remoteProofFiles.map { it.fullUrl }
+                                                            viewingProofIdx = rIdx
                                                             proofDialogMounted = true
                                                             proofDialogShow = true
                                                         },
@@ -1724,6 +1854,7 @@ fun LiveryUploadComposerScreen(
                                                         if (blockedByExistingPack) {
                                                             openExistingPackDialog()
                                                         } else if (picked != null) {
+                                                            vm.slotCompressJobs.remove(sKey)?.cancel()
                                                             vm.localPickedFiles.remove(sKey)
                                                             if (staged == null && inherited == null) {
                                                                 vm.inheritedFlagOverrides.remove(sKey)
@@ -1857,7 +1988,11 @@ fun LiveryUploadComposerScreen(
                                             Toast.makeText(context, "请填写更新说明", Toast.LENGTH_LONG).show()
                                             return@TextButton
                                         }
-                                        if (vm.targetPackId == null && cat == "fictional" && vm.copyrightIdx == 0 && vm.localProofFiles.isEmpty() && vm.remoteProofFiles.isEmpty()) {
+                                        if (vm.localPickedFiles.values.any { it.isCompressing }) {
+                                            Toast.makeText(context, "图片正在后台极速处理中，请稍候 1–2 秒…", Toast.LENGTH_SHORT).show()
+                                            return@TextButton
+                                        }
+                                        if (vm.targetPackId == null && !vm.skipProofRequirement && cat == "fictional" && vm.copyrightIdx == 0 && vm.localProofFiles.isEmpty() && vm.remoteProofFiles.isEmpty()) {
                                             Toast.makeText(context, "原创虚构涂装请至少添加 1 张工程文件截图作为原创证明", Toast.LENGTH_LONG).show()
                                             return@TextButton
                                         }
@@ -2139,79 +2274,127 @@ fun LiveryUploadComposerScreen(
         onPicked = { uri ->
             val target = pendingPickTarget ?: return@LiveryPngPickerHost
             scope.launch {
-                val (checked, thumb) = withContext(Dispatchers.IO) {
-                    val res = LiveryStore.readAndValidateLocalPng(context, uri, target.third)
-                    val bmp = res.previewBitmap ?: if (res.error == null && res.bytes != null) {
-                        decodePreviewThumbnail(res.bytes, res.width, res.height)
-                    } else {
-                        null
-                    }
-                    res to bmp
+                val quick = withContext(Dispatchers.IO) {
+                    LiveryPngProcessor.quickInspectAndThumbnail(context, uri)
                 }
-                if (checked.error != null || checked.bytes == null) {
-                    Toast.makeText(context, checked.error ?: "图片校验失败", Toast.LENGTH_LONG).show()
-                } else {
-                    val key = LiveryConstants.slotKey(target.first, target.second, target.third)
-                    val prevPicked = vm.localPickedFiles[key]
-                    val prevStaged = vm.remoteStagedSlots[key]
-                    val prevOverride = vm.inheritedFlagOverrides[key]
-                    val prevInherited = vm.inheritedSlots[key]
-                    vm.deletedInheritedKeys.remove(key)
-                    val pickedObj = LocalPickedSlotFile(
-                        era = target.first,
-                        teamId = target.second,
-                        slotType = target.third,
-                        pngBytes = checked.bytes,
-                        width = checked.width,
-                        height = checked.height,
-                        paintMetallic = prevPicked?.paintMetallic ?: prevStaged?.paintMetallic ?: prevOverride?.paintMetallic ?: prevInherited?.paintMetallic ?: 0,
-                        finishMatte = prevPicked?.finishMatte ?: prevStaged?.finishMatte ?: prevOverride?.finishMatte ?: prevInherited?.finishMatte ?: 0,
-                        previewBitmap = thumb,
-                    )
-                    vm.localPickedFiles[key] = pickedObj
-                    Toast.makeText(
-                        context,
-                        checked.optimizationSummary ?: "图片校验通过",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    triggerImmediateDraftSync(skipMetaIfUnchanged = true) { sid ->
-                        val upRes = withContext(Dispatchers.IO) {
-                            LiveryClient.uploadDraftSlotPng(
-                                submissionId = sid,
-                                era = pickedObj.era,
-                                teamId = pickedObj.teamId,
-                                slotType = pickedObj.slotType,
-                                paintMetallic = pickedObj.paintMetallic,
-                                finishMatte = pickedObj.finishMatte,
-                                pngBytes = pickedObj.pngBytes,
-                            )
+                if (quick.error != null) {
+                    Toast.makeText(context, quick.error, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val key = LiveryConstants.slotKey(target.first, target.second, target.third)
+                val seq = vm.nextPickSeq()
+                vm.slotCompressJobs.remove(key)?.cancel()
+
+                val prevPicked = vm.localPickedFiles[key]
+                val prevStaged = vm.remoteStagedSlots[key]
+                val prevOverride = vm.inheritedFlagOverrides[key]
+                val prevInherited = vm.inheritedSlots[key]
+                vm.deletedInheritedKeys.remove(key)
+
+                val fastBytes = quick.fastPassThroughBytes
+                val pickedObj = LocalPickedSlotFile(
+                    era = target.first,
+                    teamId = target.second,
+                    slotType = target.third,
+                    pngBytes = fastBytes ?: ByteArray(0),
+                    width = quick.targetEdge,
+                    height = quick.targetEdge,
+                    paintMetallic = prevPicked?.paintMetallic ?: prevStaged?.paintMetallic ?: prevOverride?.paintMetallic ?: prevInherited?.paintMetallic ?: 0,
+                    finishMatte = prevPicked?.finishMatte ?: prevStaged?.finishMatte ?: prevOverride?.finishMatte ?: prevInherited?.finishMatte ?: 0,
+                    previewBitmap = quick.previewBitmap,
+                    isCompressing = fastBytes == null,
+                    pickSeq = seq,
+                )
+                vm.localPickedFiles[key] = pickedObj
+
+                lateinit var slotJob: Job
+                slotJob = scope.launch {
+                    val readyObj = if (fastBytes != null) {
+                        pickedObj
+                    } else {
+                        val compressed = vm.compressSemaphore.withPermit {
+                            withContext(Dispatchers.Default) {
+                                LiveryPngProcessor.processBytes(quick.rawBytes!!, generatePreview = false)
+                            }
                         }
-                        if (upRes is LiveryClient.Result.Ok) {
-                            val latest = vm.localPickedFiles[key]
-                            if (latest === pickedObj) {
-                                if (upRes.data.isNotBlank() && thumb != null) {
-                                    withContext(Dispatchers.IO) { LiveryClient.seedPreviewCache(context, upRes.data, thumb) }
-                                }
-                                vm.remoteStagedSlots[key] = SubmissionSlotPreview(
-                                    slotKey = key,
-                                    era = latest.era,
-                                    teamId = latest.teamId,
-                                    teamName = LiveryConstants.teamsForEra(latest.era).firstOrNull { it.teamId == latest.teamId }?.teamName.orEmpty(),
-                                    slotType = latest.slotType,
-                                    slotLabel = LiveryConstants.slotLabel(latest.slotType),
-                                    paintMetallic = latest.paintMetallic,
-                                    finishMatte = latest.finishMatte,
-                                    width = latest.width,
-                                    height = latest.height,
-                                    previewUrl = upRes.data,
-                                )
+                        if (compressed.error != null || compressed.bytes == null) {
+                            if (vm.localPickedFiles[key]?.pickSeq == seq) {
                                 vm.localPickedFiles.remove(key)
                             }
-                        } else if (upRes is LiveryClient.Result.Err && (upRes.code == 409 || upRes.code == 410)) {
-                            vm.draftExpiredError = true
-                            Toast.makeText(context, upRes.message, Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, compressed.error ?: "图片压缩失败", Toast.LENGTH_LONG).show()
+                            return@launch
                         }
+                        val latest = vm.localPickedFiles[key]
+                        if (latest == null || latest.pickSeq != seq) {
+                            return@launch
+                        }
+                        val updated = latest.copy(
+                            pngBytes = compressed.bytes,
+                            width = compressed.width,
+                            height = compressed.height,
+                            isCompressing = false,
+                        )
+                        vm.localPickedFiles[key] = updated
+                        if (!compressed.optimizationSummary.isNullOrBlank()) {
+                            Toast.makeText(context, compressed.optimizationSummary, Toast.LENGTH_SHORT).show()
+                        }
+                        updated
                     }
+                    vm.hasLocalEdits = true
+                    vm.textAutoSaveJob?.cancel()
+                    val sid = vm.draftSaveMutex.withLock { saveDraftMetadataLocked(skipIfUnchanged = true) }
+                    if (sid == null) {
+                        if (vm.draftExpiredError) {
+                            navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
+                        }
+                        return@launch
+                    }
+                    val currentPicked = vm.localPickedFiles[key]
+                    if (currentPicked == null || currentPicked.pickSeq != seq) return@launch
+                    val upRes = withContext(Dispatchers.IO) {
+                        LiveryClient.uploadDraftSlotPng(
+                            submissionId = sid,
+                            era = currentPicked.era,
+                            teamId = currentPicked.teamId,
+                            slotType = currentPicked.slotType,
+                            paintMetallic = currentPicked.paintMetallic,
+                            finishMatte = currentPicked.finishMatte,
+                            pngBytes = readyObj.pngBytes,
+                        )
+                    }
+                    if (upRes is LiveryClient.Result.Ok) {
+                        val latestAfterUp = vm.localPickedFiles[key]
+                        if (latestAfterUp != null && latestAfterUp.pickSeq == seq) {
+                            val bmp = latestAfterUp.previewBitmap
+                            if (upRes.data.isNotBlank() && bmp != null) {
+                                withContext(Dispatchers.IO) { LiveryClient.seedPreviewCache(context, upRes.data, bmp) }
+                            }
+                            vm.remoteStagedSlots[key] = SubmissionSlotPreview(
+                                slotKey = key,
+                                era = latestAfterUp.era,
+                                teamId = latestAfterUp.teamId,
+                                teamName = LiveryConstants.teamsForEra(latestAfterUp.era).firstOrNull { it.teamId == latestAfterUp.teamId }?.teamName.orEmpty(),
+                                slotType = latestAfterUp.slotType,
+                                slotLabel = LiveryConstants.slotLabel(latestAfterUp.slotType),
+                                paintMetallic = latestAfterUp.paintMetallic,
+                                finishMatte = latestAfterUp.finishMatte,
+                                width = latestAfterUp.width,
+                                height = latestAfterUp.height,
+                                previewUrl = upRes.data,
+                            )
+                            vm.localPickedFiles.remove(key)
+                        }
+                    } else if (upRes is LiveryClient.Result.Err && (upRes.code == 409 || upRes.code == 410)) {
+                        vm.draftExpiredError = true
+                        Toast.makeText(context, upRes.message, Toast.LENGTH_LONG).show()
+                        navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
+                    }
+                }
+                vm.slotCompressJobs[key] = slotJob
+                vm.inFlightUploadJobs.add(slotJob)
+                slotJob.invokeOnCompletion {
+                    vm.inFlightUploadJobs.remove(slotJob)
+                    vm.slotCompressJobs.remove(key, slotJob)
                 }
             }
         },
@@ -2266,14 +2449,22 @@ fun LiveryUploadComposerScreen(
         },
     )
 
-    if (proofDialogMounted && !viewingProofUrl.isNullOrBlank()) {
+    if (proofDialogMounted && viewingProofUrls.isNotEmpty()) {
         LiveryProofFullImageDialog(
             show = proofDialogShow,
-            fullUrl = viewingProofUrl!!,
+            urls = viewingProofUrls,
+            initialIndex = viewingProofIdx,
             onDismissRequest = { proofDialogShow = false },
             onDismissFinished = { proofDialogMounted = false },
         )
     }
+
+    LiveryQuotaFlowHost(
+        state = quotaFlowState,
+        onSubmittedSuccess = {
+            scope.launch { withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } }
+        },
+    )
 }
 
 @Composable
@@ -2414,7 +2605,9 @@ fun LiveryUploadPreviewScreen() {
 
                                             val pendingDelProofs = if (payload.targetPackId == null) payload.vm.deletedRemoteProofIds.toList() else emptyList()
                                             val pendingLocalProofs = if (payload.targetPackId == null) payload.vm.localProofFiles.toList() else emptyList()
-                                            val toUpload = payload.vm.localPickedFiles.entries.toList()
+                                            val toUpload = payload.vm.localPickedFiles.entries.filter {
+                                                !it.value.isCompressing && it.value.pngBytes.isNotEmpty()
+                                            }
                                             val totalUploads = pendingLocalProofs.size + toUpload.size
 
                                             if (pendingDelProofs.isNotEmpty() || totalUploads > 0) {
@@ -2769,6 +2962,22 @@ private fun LiveryUploadSlotGridCell(
                         fontSize = 12.sp,
                         color = colorScheme.onSurfaceVariantSummary,
                     )
+                }
+                if (picked.isCompressing) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "处理中…",
+                            fontSize = 10.sp,
+                            color = Color.White,
+                        )
+                    }
                 }
             } else if (staged != null) {
                 LiveryPreviewImage(

@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,8 +54,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.livery.LiveryClient
+import tools.alamobile.mod.livery.LiveryConstants
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.MyFeedbackInfo
+import java.util.Locale
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
@@ -101,6 +106,11 @@ fun LiveryMyFeedbacksScreen() {
     var authorStatus by remember { mutableStateOf("author_resolved") }
     var authorReply by remember { mutableStateOf("") }
     var authorBusy by remember { mutableStateOf(false) }
+
+    var viewingProofUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewingProofIdx by remember { mutableIntStateOf(0) }
+    var proofDialogMounted by remember { mutableStateOf(false) }
+    var proofDialogShow by remember { mutableStateOf(false) }
 
     suspend fun reloadFeedbacks(showSpinner: Boolean = true) {
         if (showSpinner && sentFeedbacks.isEmpty() && receivedFeedbacks.isEmpty()) loading = true
@@ -270,6 +280,12 @@ fun LiveryMyFeedbacksScreen() {
                                     fb = fb,
                                     isReceivedTab = page == 1,
                                     onOpenPack = { packId -> navigator.push(Route.LiveryDetail(packId)) },
+                                    onProofClick = { urls, idx ->
+                                        viewingProofUrls = urls
+                                        viewingProofIdx = idx
+                                        proofDialogMounted = true
+                                        proofDialogShow = true
+                                    },
                                     onAuthorHandle = { actionStatus ->
                                         authorTarget = fb
                                         authorStatus = actionStatus
@@ -305,19 +321,27 @@ fun LiveryMyFeedbacksScreen() {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = if (isResolve) "可附带处理答复告知审核员与反馈人：" else "请说明不予受理该反馈的原因：",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
-                    TextField(
-                        value = authorReply,
-                        onValueChange = { authorReply = it },
-                        label = if (isResolve) "处理答复（可选）" else "不予受理原因（必填）",
-                        singleLine = false,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (isResolve) "可附带处理答复告知审核员与反馈人：" else "请说明不予受理该反馈的原因：",
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurface,
+                        )
+                        TextField(
+                            value = authorReply,
+                            onValueChange = { authorReply = it },
+                            label = if (isResolve) "处理答复（可选）" else "不予受理原因（必填）",
+                            singleLine = false,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -361,6 +385,25 @@ fun LiveryMyFeedbacksScreen() {
             },
         )
     }
+
+    if (proofDialogMounted && viewingProofUrls.isNotEmpty()) {
+        LiveryProofFullImageDialog(
+            show = proofDialogShow,
+            urls = viewingProofUrls,
+            initialIndex = viewingProofIdx,
+            onDismissRequest = { proofDialogShow = false },
+            onDismissFinished = { proofDialogMounted = false },
+        )
+    }
+}
+
+private fun formatFeedbackPenaltyDesc(penaltyKind: String, penaltyDays: Int): String = when (penaltyKind) {
+    "feedback_cooldown" -> "处罚：反馈冷却 $penaltyDays 天"
+    "feedback_ban" -> "处罚：永久封禁反馈功能"
+    "cooldown" -> "处罚：涂装冷却 $penaltyDays 天"
+    "livery_ban" -> "处罚：永久封禁涂装功能"
+    "paddock_ban" -> "处罚：全站封号"
+    else -> ""
 }
 
 @Composable
@@ -368,11 +411,13 @@ private fun FeedbackCenterCard(
     fb: MyFeedbackInfo,
     isReceivedTab: Boolean,
     onOpenPack: (String) -> Unit,
+    onProofClick: (urls: List<String>, idx: Int) -> Unit,
     onAuthorHandle: (status: String) -> Unit,
 ) {
     val errorCol = colorScheme.error
     val primaryCol = colorScheme.primary
-    val (statusLabel, pillBg, pillFg) = remember(fb.status, errorCol, primaryCol) {
+    val isSponsor = fb.feedbackType == "sponsor_proof"
+    val (statusLabel, pillBg, pillFg) = remember(fb.status, isSponsor, errorCol, primaryCol) {
         when (fb.status) {
             "resolved" -> Triple("核实并已处理", Color(0xFF1B8A4E).copy(alpha = 0.16f), Color(0xFF1B8A4E))
             "rejected" -> Triple("不予受理", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
@@ -381,7 +426,10 @@ private fun FeedbackCenterCard(
             "author_resolved" -> Triple("作者已核实处理", Color(0xFF1B8A4E).copy(alpha = 0.16f), Color(0xFF1B8A4E))
             "author_rejected" -> Triple("作者不予受理", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
             "author_punished" -> Triple("已处罚作者", errorCol.copy(alpha = 0.16f), errorCol)
-            else -> Triple("待核查", primaryCol.copy(alpha = 0.14f), primaryCol)
+            "sponsor_approved" -> Triple("已核实提额", Color(0xFF1B8A4E).copy(alpha = 0.16f), Color(0xFF1B8A4E))
+            "sponsor_unverified" -> Triple("暂无法验证", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
+            "claimed" -> Triple("审核中", primaryCol.copy(alpha = 0.14f), primaryCol)
+            else -> Triple(if (isSponsor) "待审核" else "待核查", primaryCol.copy(alpha = 0.14f), primaryCol)
         }
     }
 
@@ -406,7 +454,7 @@ private fun FeedbackCenterCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = fb.packTitle.ifBlank { "已下架涂装" },
+                    text = if (isSponsor) "赞助提额审核" else fb.packTitle.ifBlank { "已下架涂装" },
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -434,11 +482,22 @@ private fun FeedbackCenterCard(
                         color = colorScheme.onSurface,
                     )
                     if (fb.handleNote.isNotBlank()) {
+                        val isAuthorPunished = fb.status == "author_punished"
                         Text(
-                            text = "审核员说明：${fb.handleNote}",
+                            text = if (isAuthorPunished) "审核员处罚说明：${fb.handleNote}" else "审核员说明：${fb.handleNote}",
                             fontSize = 13.sp,
-                            color = colorScheme.primary,
+                            color = if (isAuthorPunished) colorScheme.error else colorScheme.primary,
                         )
+                    }
+                    if (fb.status == "author_punished" && fb.penaltyKind != "none") {
+                        val penaltyDesc = formatFeedbackPenaltyDesc(fb.penaltyKind, fb.penaltyDays)
+                        if (penaltyDesc.isNotBlank()) {
+                            Text(
+                                text = penaltyDesc,
+                                fontSize = 12.5.sp,
+                                color = colorScheme.error,
+                            )
+                        }
                     }
                 }
                 if (fb.authorReply.isNotBlank()) {
@@ -463,6 +522,42 @@ private fun FeedbackCenterCard(
                             onClick = { onAuthorHandle("author_resolved") },
                         )
                     }
+                }
+            } else if (isSponsor) {
+                if (fb.content.isNotBlank()) {
+                    Text(
+                        text = "我的备注：${fb.content}",
+                        fontSize = 13.sp,
+                        color = colorScheme.onSurface,
+                    )
+                }
+                if (fb.proofs.isNotEmpty()) {
+                    LiveryPurePreviewStrip(
+                        urls = fb.proofs.map { it.thumbUrl },
+                        requiresAuth = true,
+                        onImageClick = { idx, _ -> onProofClick(fb.proofs.map { it.fullUrl }, idx) },
+                    )
+                }
+                if (fb.status == "sponsor_approved" && fb.sponsorAmountCents > 0) {
+                    val yuanStr = String.format(Locale.US, "%.2f", fb.sponsorAmountCents / 100.0)
+                    Text(
+                        text = "已核实赞助 ¥$yuanStr，永久提升 +${LiveryConstants.formatMb2(fb.grantedBonusBytes)}/月",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1B8A4E),
+                    )
+                }
+                if (fb.handleNote.isNotBlank()) {
+                    val noteLabel = if (fb.status == "sponsor_unverified") "暂无法验证原因" else "审核员留言"
+                    Text(
+                        text = "$noteLabel：${fb.handleNote}",
+                        fontSize = 12.5.sp,
+                        color = when (fb.status) {
+                            "sponsor_unverified" -> Color(0xFFD97706)
+                            "sponsor_approved" -> colorScheme.primary
+                            else -> colorScheme.onSurfaceVariantSummary
+                        },
+                    )
                 }
             } else {
                 Text(
@@ -497,14 +592,7 @@ private fun FeedbackCenterCard(
                     )
                 }
                 if ((fb.status == "invalid_punished" || fb.status == "author_punished") && fb.penaltyKind != "none") {
-                    val penaltyDesc = when (fb.penaltyKind) {
-                        "feedback_cooldown" -> "处罚：反馈冷却 ${fb.penaltyDays} 天"
-                        "feedback_ban" -> "处罚：永久封禁反馈功能"
-                        "cooldown" -> "处罚：涂装冷却 ${fb.penaltyDays} 天"
-                        "livery_ban" -> "处罚：永久封禁涂装功能"
-                        "paddock_ban" -> "处罚：全站封号"
-                        else -> ""
-                    }
+                    val penaltyDesc = formatFeedbackPenaltyDesc(fb.penaltyKind, fb.penaltyDays)
                     if (penaltyDesc.isNotBlank()) {
                         Text(
                             text = penaltyDesc,

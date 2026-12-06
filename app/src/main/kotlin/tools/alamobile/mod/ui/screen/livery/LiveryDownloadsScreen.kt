@@ -88,6 +88,8 @@ fun LiveryDownloadsScreen() {
     var deleteMounted by remember { mutableStateOf(false) }
     var deleteShow by remember { mutableStateOf(false) }
 
+    val quotaFlowState = rememberLiveryQuotaFlowState()
+
     suspend fun reloadLocal() {
         downloads = withContext(Dispatchers.IO) { LiveryStore.loadDownloads(context) }
     }
@@ -228,6 +230,22 @@ fun LiveryDownloadsScreen() {
                                                 modifier = Modifier.fillMaxWidth(),
                                                 onClick = {
                                                     scope.launch {
+                                                        val curQuota = LiveryStore.currentQuota()
+                                                            ?: (withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } as? LiveryClient.Result.Ok)?.data
+                                                        if (curQuota != null && !curQuota.unlimited) {
+                                                            val detailRes = withContext(Dispatchers.IO) {
+                                                                LiveryClient.fetchPackDetail(pack.packId, context = context)
+                                                            }
+                                                            if (detailRes is LiveryClient.Result.Ok) {
+                                                                val neededBytes = withContext(Dispatchers.IO) {
+                                                                    LiveryClient.estimateMissingDownloadBytes(context, detailRes.data.items)
+                                                                }
+                                                                if (neededBytes > 0L && neededBytes > curQuota.remainingBytes) {
+                                                                    quotaFlowState.openInsufficient(neededBytes, curQuota)
+                                                                    return@launch
+                                                                }
+                                                            }
+                                                        }
                                                         updatingPackId = pack.packId
                                                         updateProgress = ""
                                                         try {
@@ -244,7 +262,13 @@ fun LiveryDownloadsScreen() {
                                                                     val tip = if (reused > 0) "已更新（下载 $dl 个，复用 $reused 个）" else "已同步最新版本，已装配槽位自动生效"
                                                                     Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                                                                 }
-                                                                is LiveryClient.Result.Err -> Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                                                is LiveryClient.Result.Err -> {
+                                                                    if (res.quotaExceeded) {
+                                                                        quotaFlowState.openInsufficient(res.requiredBytes, res.quota ?: curQuota)
+                                                                    } else {
+                                                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                                                    }
+                                                                }
                                                             }
                                                         } finally {
                                                             updatingPackId = null
@@ -337,4 +361,11 @@ fun LiveryDownloadsScreen() {
             },
         )
     }
+
+    LiveryQuotaFlowHost(
+        state = quotaFlowState,
+        onSubmittedSuccess = {
+            scope.launch { withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } }
+        },
+    )
 }

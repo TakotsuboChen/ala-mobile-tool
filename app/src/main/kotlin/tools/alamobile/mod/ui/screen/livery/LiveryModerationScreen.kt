@@ -32,7 +32,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Feedback
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +67,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
+import tools.alamobile.mod.livery.LiveryQuotaInfo
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.ModFeedbackInfo
 import tools.alamobile.mod.livery.ModSubmissionInfo
@@ -116,17 +121,23 @@ fun LiveryModerationScreen() {
     var fbErrorMsg by remember { mutableStateOf<String?>(null) }
     var activeTrial by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // Handle feedback dialog state
+    // Handle feedback dialog & claiming state
+    var claimingFbId by remember { mutableStateOf<String?>(null) }
     var fbTarget by remember { mutableStateOf<ModFeedbackInfo?>(null) }
     var fbModeIdx by remember { mutableIntStateOf(0) }
     var fbPenaltyIdx by remember { mutableIntStateOf(0) } // 0=feedback_cooldown, 1=feedback_ban
     var fbAuthorPenaltyIdx by remember { mutableIntStateOf(1) } // 1=cooldown
     var fbCooldownDaysIdx by remember { mutableIntStateOf(0) } // default 3 days
     var fbDeletePack by remember { mutableStateOf(true) }
+    var fbSponsorAmountText by remember { mutableStateOf("") }
     var fbNote by remember { mutableStateOf("") }
     var fbBusy by remember { mutableStateOf(false) }
     var fbMounted by remember { mutableStateOf(false) }
     var fbShow by remember { mutableStateOf(false) }
+    var viewingFbProofUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewingFbProofIdx by remember { mutableIntStateOf(0) }
+    var fbProofDialogMounted by remember { mutableStateOf(false) }
+    var fbProofDialogShow by remember { mutableStateOf(false) }
 
     suspend fun reloadAll(showSpinner: Boolean = true) {
         if (showSpinner && queue.isEmpty() && feedbacks.isEmpty()) loading = true
@@ -318,23 +329,7 @@ fun LiveryModerationScreen() {
                                 }
 
                                 items(queue, key = { it.id }) { sub ->
-                                    val (claimBadge, claimBg, claimFg) = when {
-                                        sub.claimedByMe -> Triple(
-                                            "我已认领",
-                                            colorScheme.primary.copy(alpha = 0.16f),
-                                            colorScheme.primary,
-                                        )
-                                        sub.status == "claimed" -> Triple(
-                                            "其他审核已认领",
-                                            Color(0xFFD97706).copy(alpha = 0.16f),
-                                            Color(0xFFD97706),
-                                        )
-                                        else -> Triple(
-                                            "待认领",
-                                            colorScheme.error.copy(alpha = 0.16f),
-                                            colorScheme.error,
-                                        )
-                                    }
+                                    val (claimBadge, claimBg, claimFg) = resolveModClaimPill(sub.status, sub.claimedByMe)
                                     val isUpdate = !sub.targetPackId.isNullOrBlank()
                                     Card(
                                         modifier = Modifier
@@ -445,6 +440,12 @@ fun LiveryModerationScreen() {
                                 }
                             } else {
                                 items(feedbacks, key = { it.id }) { fb ->
+                                    val isSponsor = fb.feedbackType == "sponsor_proof"
+                                    val isClaimed = fb.status == "claimed"
+                                    val isClaimedByOther = isClaimed && !fb.claimedByMe
+                                    val (pillText, pillBg, pillFg) = resolveModClaimPill(fb.status, fb.claimedByMe)
+                                    val rowBusy = fbBusy || claimingFbId == fb.id
+
                                     Card(modifier = Modifier.fillMaxWidth()) {
                                         Column(
                                             modifier = Modifier.padding(14.dp),
@@ -455,19 +456,19 @@ fun LiveryModerationScreen() {
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 Text(
-                                                    text = fb.packTitle.ifBlank { "已下架涂装" },
+                                                    text = if (isSponsor) "赞助提额审核" else fb.packTitle.ifBlank { "已下架涂装" },
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 16.sp,
                                                     modifier = Modifier.weight(1f),
                                                 )
                                                 LiveryStatusPill(
-                                                    text = "待核查",
-                                                    containerColor = colorScheme.primary.copy(alpha = 0.14f),
-                                                    contentColor = colorScheme.primary,
+                                                    text = pillText,
+                                                    containerColor = pillBg,
+                                                    contentColor = pillFg,
                                                 )
                                             }
                                             Text(
-                                                text = "反馈人：${fb.reporterUsername}",
+                                                text = if (isSponsor) "赞助用户：${fb.reporterUsername}" else "反馈人：${fb.reporterUsername}",
                                                 fontSize = 12.5.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
                                             )
@@ -476,45 +477,146 @@ fun LiveryModerationScreen() {
                                                 fontSize = 12.5.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
                                             )
-                                            Text(
-                                                text = "问题描述：${fb.content}",
-                                                fontSize = 13.sp,
-                                                color = colorScheme.onSurface,
-                                            )
-                                            if (fb.reporterViolations.isNotEmpty()) {
-                                                Text(
-                                                    text = "违规记录：${fb.reporterViolations.joinToString("；")}",
-                                                    fontSize = 12.5.sp,
-                                                    color = colorScheme.error,
-                                                )
-                                            }
-                                            Spacer(Modifier.height(2.dp))
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                if (!fb.packId.isNullOrBlank()) {
-                                                    TextButton(
-                                                        text = "查看涂装",
-                                                        enabled = !fbBusy,
-                                                        modifier = Modifier.weight(1f),
-                                                        onClick = { navigator.push(Route.LiveryDetail(fb.packId)) },
+                                            if (isSponsor) {
+                                                if (fb.content.isNotBlank()) {
+                                                    Text(
+                                                        text = "审核备注：${fb.content}",
+                                                        fontSize = 13.sp,
+                                                        color = colorScheme.onSurface,
                                                     )
                                                 }
-                                                TextButton(
-                                                    text = "处理",
-                                                    enabled = !fbBusy,
-                                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                    modifier = Modifier.weight(1f),
-                                                    onClick = {
-                                                        fbTarget = fb
-                                                        fbModeIdx = 0
-                                                        fbPenaltyIdx = 0
-                                                        fbAuthorPenaltyIdx = 1
-                                                        fbCooldownDaysIdx = 0
-                                                        fbDeletePack = true
-                                                        fbNote = ""
-                                                        fbMounted = true
-                                                        fbShow = true
-                                                    },
+                                                if (fb.proofs.isNotEmpty()) {
+                                                    LiveryPurePreviewStrip(
+                                                        urls = fb.proofs.map { it.thumbUrl },
+                                                        requiresAuth = true,
+                                                        onImageClick = { idx, _ ->
+                                                            viewingFbProofUrls = fb.proofs.map { it.fullUrl }
+                                                            viewingFbProofIdx = idx
+                                                            fbProofDialogMounted = true
+                                                            fbProofDialogShow = true
+                                                        },
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = "问题描述：${fb.content}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.onSurface,
                                                 )
+                                                if (fb.reporterViolations.isNotEmpty()) {
+                                                    Text(
+                                                        text = "违规记录：${fb.reporterViolations.joinToString("；")}",
+                                                        fontSize = 12.5.sp,
+                                                        color = colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            when {
+                                                fb.status == "pending" -> {
+                                                    if (isSponsor) {
+                                                        TextButton(
+                                                            text = if (claimingFbId == fb.id) "认领中…" else "认领",
+                                                            enabled = !rowBusy,
+                                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    claimingFbId = fb.id
+                                                                    val r = withContext(Dispatchers.IO) { LiveryClient.claimModFeedback(fb.id) }
+                                                                    claimingFbId = null
+                                                                    when (r) {
+                                                                        is LiveryClient.Result.Ok -> reloadAll(showSpinner = false)
+                                                                        is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    } else {
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                            if (!fb.packId.isNullOrBlank()) {
+                                                                TextButton(
+                                                                    text = "查看涂装",
+                                                                    enabled = !rowBusy,
+                                                                    modifier = Modifier.weight(1f),
+                                                                    onClick = { navigator.push(Route.LiveryDetail(fb.packId)) },
+                                                                )
+                                                            }
+                                                            TextButton(
+                                                                text = if (claimingFbId == fb.id) "认领中…" else "认领",
+                                                                enabled = !rowBusy,
+                                                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                                modifier = Modifier.weight(1f),
+                                                                onClick = {
+                                                                    scope.launch {
+                                                                        claimingFbId = fb.id
+                                                                        val r = withContext(Dispatchers.IO) { LiveryClient.claimModFeedback(fb.id) }
+                                                                        claimingFbId = null
+                                                                        when (r) {
+                                                                            is LiveryClient.Result.Ok -> reloadAll(showSpinner = false)
+                                                                            is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                                                        }
+                                                                    }
+                                                                },
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                isClaimed && fb.claimedByMe -> {
+                                                    if (!isSponsor && !fb.packId.isNullOrBlank()) {
+                                                        TextButton(
+                                                            text = "查看涂装",
+                                                            enabled = !rowBusy,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            onClick = { navigator.push(Route.LiveryDetail(fb.packId)) },
+                                                        )
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        TextButton(
+                                                            text = if (claimingFbId == fb.id) "释放中…" else "释放",
+                                                            enabled = !rowBusy,
+                                                            modifier = Modifier.weight(1f),
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    claimingFbId = fb.id
+                                                                    val r = withContext(Dispatchers.IO) { LiveryClient.unclaimModFeedback(fb.id) }
+                                                                    claimingFbId = null
+                                                                    when (r) {
+                                                                        is LiveryClient.Result.Ok -> reloadAll(showSpinner = false)
+                                                                        is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                        TextButton(
+                                                            text = "处理",
+                                                            enabled = !rowBusy,
+                                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                            modifier = Modifier.weight(1f),
+                                                            onClick = {
+                                                                fbTarget = fb
+                                                                fbModeIdx = 0
+                                                                fbPenaltyIdx = 0
+                                                                fbAuthorPenaltyIdx = 1
+                                                                fbCooldownDaysIdx = 0
+                                                                fbDeletePack = true
+                                                                fbSponsorAmountText = ""
+                                                                fbNote = ""
+                                                                fbMounted = true
+                                                                fbShow = true
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                                isClaimedByOther -> {
+                                                    TextButton(
+                                                        text = otherModClaimedLabel(fb.claimedUsername),
+                                                        enabled = false,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        onClick = { },
+                                                    )
+                                                }
+                                                else -> Unit
                                             }
                                         }
                                     }
@@ -529,175 +631,360 @@ fun LiveryModerationScreen() {
 
     if (fbMounted && fbTarget != null) {
         val target = fbTarget!!
-        val actionPairs = remember(target.packIsOriginal) {
-            if (target.packIsOriginal) {
+        if (target.feedbackType == "sponsor_proof") {
+            val sponsorActions = remember {
                 listOf(
-                    "反馈给作者" to "forwarded_to_author",
-                    "不予受理" to "rejected",
-                    "处罚作者" to "author_punished",
-                    "处罚反馈人" to "invalid_punished",
-                )
-            } else {
-                listOf(
-                    "核实并已处理" to "resolved",
-                    "不予受理" to "rejected",
-                    "处罚反馈人" to "invalid_punished",
+                    "核实并提额" to "sponsor_approved",
+                    "暂无法验证" to "sponsor_unverified",
                 )
             }
-        }
-        val safeModeIdx = fbModeIdx.coerceIn(0, actionPairs.lastIndex)
-        val selectedAction = actionPairs[safeModeIdx].second
-        OverlayDialog(
-            show = fbShow,
-            title = "处理问题反馈",
-            onDismissRequest = { if (!fbBusy) fbShow = false },
-            onDismissFinished = { fbMounted = false },
-            content = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(),
-                ) {
-                    OverlaySpinnerPreference(
-                        items = actionPairs.map { DropdownItem(it.first) },
-                        selectedIndex = safeModeIdx,
-                        title = "处理结果",
-                        onSelectedIndexChange = { fbModeIdx = it },
-                        renderInRootScaffold = false,
-                    )
-                    AnimatedVisibility(
-                        visible = selectedAction == "invalid_punished" || selectedAction == "author_punished",
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+            val safeModeIdx = fbModeIdx.coerceIn(0, sponsorActions.lastIndex)
+            val selectedAction = sponsorActions[safeModeIdx].second
+            val rateMb = (LiveryStore.currentQuota()?.sponsorBonusMbPerYuan ?: 20L).coerceAtLeast(1L)
+            val parsedCents = LiveryQuotaInfo.parseYuanToCents(fbSponsorAmountText)
+            val previewBonusBytes = parsedCents?.let { LiveryQuotaInfo.calcSponsorBonusBytes(it, rateMb) } ?: 0L
+
+            OverlayDialog(
+                show = fbShow,
+                title = "核实赞助证明",
+                onDismissRequest = { if (!fbBusy) fbShow = false },
+                onDismissFinished = { fbMounted = false },
+                content = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Spacer(Modifier.height(10.dp))
-                            if (selectedAction == "author_punished") {
-                                OverlaySpinnerPreference(
-                                    items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
-                                    selectedIndex = fbAuthorPenaltyIdx,
-                                    title = "处罚方式",
-                                    onSelectedIndexChange = { fbAuthorPenaltyIdx = it },
-                                    renderInRootScaffold = false,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState())
+                                .animateContentSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "核验提醒：请点开大图仔细检查付款截图各项信息是否清晰无涂改，确认支付金额、订单号完整及付款时间（如是否最近 1 天内订单），防范重复提交。",
+                                fontSize = 12.5.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                            if (target.content.isNotBlank()) {
+                                Text(
+                                    text = "用户备注：${target.content}",
+                                    fontSize = 13.sp,
+                                    color = colorScheme.onSurface,
                                 )
-                                AnimatedVisibility(
-                                    visible = LIVERY_PENALTY_KIND_VALUES[fbAuthorPenaltyIdx] == "cooldown",
-                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-                                ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Spacer(Modifier.height(10.dp))
-                                        OverlaySpinnerPreference(
-                                            items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
-                                            selectedIndex = fbCooldownDaysIdx,
-                                            title = "冷却天数",
-                                            onSelectedIndexChange = { fbCooldownDaysIdx = it },
-                                            renderInRootScaffold = false,
-                                        )
-                                    }
+                            }
+                            if (target.proofs.isNotEmpty()) {
+                                LiveryPurePreviewStrip(
+                                    urls = target.proofs.map { it.thumbUrl },
+                                    requiresAuth = true,
+                                    onImageClick = { idx, _ ->
+                                        viewingFbProofUrls = target.proofs.map { it.fullUrl }
+                                        viewingFbProofIdx = idx
+                                        fbProofDialogMounted = true
+                                        fbProofDialogShow = true
+                                    },
+                                )
+                            }
+                            OverlaySpinnerPreference(
+                                items = sponsorActions.map { DropdownItem(it.first) },
+                                selectedIndex = safeModeIdx,
+                                title = "处理结果",
+                                onSelectedIndexChange = { fbModeIdx = it },
+                                renderInRootScaffold = false,
+                            )
+                            if (selectedAction == "sponsor_approved") {
+                                TextField(
+                                    value = fbSponsorAmountText,
+                                    onValueChange = { raw ->
+                                        if (raw.length <= 12 && raw.all { ch -> ch in '0'..'9' || ch == '.' }) {
+                                            fbSponsorAmountText = raw
+                                        }
+                                    },
+                                    label = "实付赞助金额（元，最多两位小数）",
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (parsedCents != null) {
+                                    Text(
+                                        text = "预计永久提额：+${LiveryConstants.formatMb2(previewBonusBytes)}/月（每元 +${rateMb}MB）",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colorScheme.primary,
+                                    )
+                                } else if (fbSponsorAmountText.isNotBlank()) {
+                                    Text(
+                                        text = "请输入大于 0 的有效金额（最多两位小数）",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.error,
+                                    )
                                 }
-                                Spacer(Modifier.height(10.dp))
-                                SwitchPreference(
-                                    title = "同时下架该涂装",
-                                    checked = fbDeletePack,
-                                    onCheckedChange = { fbDeletePack = it },
+                                TextField(
+                                    value = fbNote,
+                                    onValueChange = { fbNote = it },
+                                    label = "核验备注（可选）",
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             } else {
-                                OverlaySpinnerPreference(
-                                    items = remember { FEEDBACK_PENALTY_LABELS.map { DropdownItem(it) } },
-                                    selectedIndex = fbPenaltyIdx,
-                                    title = "处罚方式",
-                                    onSelectedIndexChange = { fbPenaltyIdx = it },
-                                    renderInRootScaffold = false,
+                                TextField(
+                                    value = fbNote,
+                                    onValueChange = { fbNote = it },
+                                    label = "暂无法验证原因（必填）",
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                                AnimatedVisibility(
-                                    visible = FEEDBACK_PENALTY_VALUES[fbPenaltyIdx] == "feedback_cooldown",
-                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-                                ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Spacer(Modifier.height(10.dp))
+                            }
+                        }
+                        val canSubmit = !fbBusy && if (selectedAction == "sponsor_approved") {
+                            parsedCents != null
+                        } else {
+                            fbNote.trim().isNotEmpty()
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            TextButton(
+                                text = "取消",
+                                enabled = !fbBusy,
+                                onClick = { fbShow = false },
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(16.dp))
+                            TextButton(
+                                text = if (fbBusy) "提交中…" else "确认提交",
+                                enabled = canSubmit,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    scope.launch {
+                                        fbBusy = true
+                                        try {
+                                            val r = withContext(Dispatchers.IO) {
+                                                LiveryClient.handleModFeedback(
+                                                    feedbackId = target.id,
+                                                    status = selectedAction,
+                                                    handleNote = fbNote.trim(),
+                                                    sponsorAmountCents = if (selectedAction == "sponsor_approved") parsedCents else null,
+                                                )
+                                            }
+                                            when (r) {
+                                                is LiveryClient.Result.Ok -> {
+                                                    fbShow = false
+                                                    Toast.makeText(context, "赞助证明已处理", Toast.LENGTH_SHORT).show()
+                                                    reloadAll(showSpinner = false)
+                                                }
+                                                is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                            }
+                                        } finally {
+                                            fbBusy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+        } else {
+            val actionPairs = remember(target.packIsOriginal) {
+                if (target.packIsOriginal) {
+                    listOf(
+                        "反馈给作者" to "forwarded_to_author",
+                        "不予受理" to "rejected",
+                        "处罚作者" to "author_punished",
+                        "处罚反馈人" to "invalid_punished",
+                    )
+                } else {
+                    listOf(
+                        "核实并已处理" to "resolved",
+                        "不予受理" to "rejected",
+                        "处罚反馈人" to "invalid_punished",
+                    )
+                }
+            }
+            val safeModeIdx = fbModeIdx.coerceIn(0, actionPairs.lastIndex)
+            val selectedAction = actionPairs[safeModeIdx].second
+            OverlayDialog(
+                show = fbShow,
+                title = "处理问题反馈",
+                onDismissRequest = { if (!fbBusy) fbShow = false },
+                onDismissFinished = { fbMounted = false },
+                content = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState())
+                                .animateContentSize(),
+                        ) {
+                            if (target.content.isNotBlank()) {
+                                Text(
+                                    text = "反馈内容：${target.content}",
+                                    fontSize = 12.5.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            OverlaySpinnerPreference(
+                                items = actionPairs.map { DropdownItem(it.first) },
+                                selectedIndex = safeModeIdx,
+                                title = "处理结果",
+                                onSelectedIndexChange = { fbModeIdx = it },
+                                renderInRootScaffold = false,
+                            )
+                            AnimatedVisibility(
+                                visible = selectedAction == "invalid_punished" || selectedAction == "author_punished",
+                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    if (selectedAction == "author_punished") {
                                         OverlaySpinnerPreference(
-                                            items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
-                                            selectedIndex = fbCooldownDaysIdx,
-                                            title = "冷却天数",
-                                            onSelectedIndexChange = { fbCooldownDaysIdx = it },
+                                            items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
+                                            selectedIndex = fbAuthorPenaltyIdx,
+                                            title = "处罚方式",
+                                            onSelectedIndexChange = { fbAuthorPenaltyIdx = it },
                                             renderInRootScaffold = false,
                                         )
+                                        AnimatedVisibility(
+                                            visible = LIVERY_PENALTY_KIND_VALUES[fbAuthorPenaltyIdx] == "cooldown",
+                                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Spacer(Modifier.height(10.dp))
+                                                OverlaySpinnerPreference(
+                                                    items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                                    selectedIndex = fbCooldownDaysIdx,
+                                                    title = "冷却天数",
+                                                    onSelectedIndexChange = { fbCooldownDaysIdx = it },
+                                                    renderInRootScaffold = false,
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        SwitchPreference(
+                                            title = "同时下架该涂装",
+                                            checked = fbDeletePack,
+                                            onCheckedChange = { fbDeletePack = it },
+                                        )
+                                    } else {
+                                        OverlaySpinnerPreference(
+                                            items = remember { FEEDBACK_PENALTY_LABELS.map { DropdownItem(it) } },
+                                            selectedIndex = fbPenaltyIdx,
+                                            title = "处罚方式",
+                                            onSelectedIndexChange = { fbPenaltyIdx = it },
+                                            renderInRootScaffold = false,
+                                        )
+                                        AnimatedVisibility(
+                                            visible = FEEDBACK_PENALTY_VALUES[fbPenaltyIdx] == "feedback_cooldown",
+                                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Spacer(Modifier.height(10.dp))
+                                                OverlaySpinnerPreference(
+                                                    items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                                    selectedIndex = fbCooldownDaysIdx,
+                                                    title = "冷却天数",
+                                                    onSelectedIndexChange = { fbCooldownDaysIdx = it },
+                                                    renderInRootScaffold = false,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(10.dp))
+                            TextField(
+                                value = fbNote,
+                                onValueChange = { fbNote = it },
+                                label = when (selectedAction) {
+                                    "resolved" -> "处理答复（可选）"
+                                    "forwarded_to_author" -> "给作者的说明（必填）"
+                                    "rejected" -> "不予受理原因（必填）"
+                                    else -> "处罚原因（必填）"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            TextButton(
+                                text = "取消",
+                                enabled = !fbBusy,
+                                onClick = { fbShow = false },
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(16.dp))
+                            TextButton(
+                                text = if (fbBusy) "提交中…" else "确认提交",
+                                enabled = !fbBusy && (selectedAction == "resolved" || fbNote.trim().isNotEmpty()),
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val pKind = when (selectedAction) {
+                                        "invalid_punished" -> FEEDBACK_PENALTY_VALUES[fbPenaltyIdx]
+                                        "author_punished" -> LIVERY_PENALTY_KIND_VALUES[fbAuthorPenaltyIdx]
+                                        else -> "none"
+                                    }
+                                    val pDays = if (pKind == "feedback_cooldown" || pKind == "cooldown") COOLDOWN_DAY_OPTIONS[fbCooldownDaysIdx] else 0
+                                    val delPackArg = if (selectedAction == "author_punished") fbDeletePack else null
+                                    scope.launch {
+                                        fbBusy = true
+                                        try {
+                                            val r = withContext(Dispatchers.IO) {
+                                                LiveryClient.handleModFeedback(
+                                                    feedbackId = target.id,
+                                                    status = selectedAction,
+                                                    handleNote = fbNote.trim(),
+                                                    penaltyKind = pKind,
+                                                    penaltyDays = pDays,
+                                                    deletePack = delPackArg,
+                                                )
+                                            }
+                                            when (r) {
+                                                is LiveryClient.Result.Ok -> {
+                                                    fbShow = false
+                                                    Toast.makeText(context, "问题反馈已处理", Toast.LENGTH_SHORT).show()
+                                                    reloadAll(showSpinner = false)
+                                                }
+                                                is LiveryClient.Result.Err -> {
+                                                    Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        } finally {
+                                            fbBusy = false
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    TextField(
-                        value = fbNote,
-                        onValueChange = { fbNote = it },
-                        label = when (selectedAction) {
-                            "resolved" -> "处理答复（可选）"
-                            "forwarded_to_author" -> "给作者的说明（必填）"
-                            "rejected" -> "不予受理原因（必填）"
-                            else -> "处罚原因（必填）"
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        TextButton(
-                            text = "取消",
-                            enabled = !fbBusy,
-                            onClick = { fbShow = false },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(16.dp))
-                        TextButton(
-                            text = if (fbBusy) "提交中…" else "确认提交",
-                            enabled = !fbBusy && (selectedAction == "resolved" || fbNote.trim().isNotEmpty()),
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                val pKind = when (selectedAction) {
-                                    "invalid_punished" -> FEEDBACK_PENALTY_VALUES[fbPenaltyIdx]
-                                    "author_punished" -> LIVERY_PENALTY_KIND_VALUES[fbAuthorPenaltyIdx]
-                                    else -> "none"
-                                }
-                                val pDays = if (pKind == "feedback_cooldown" || pKind == "cooldown") COOLDOWN_DAY_OPTIONS[fbCooldownDaysIdx] else 0
-                                val delPackArg = if (selectedAction == "author_punished") fbDeletePack else null
-                                scope.launch {
-                                    fbBusy = true
-                                    try {
-                                        val r = withContext(Dispatchers.IO) {
-                                            LiveryClient.handleModFeedback(
-                                                feedbackId = target.id,
-                                                status = selectedAction,
-                                                handleNote = fbNote.trim(),
-                                                penaltyKind = pKind,
-                                                penaltyDays = pDays,
-                                                deletePack = delPackArg,
-                                            )
-                                        }
-                                        when (r) {
-                                            is LiveryClient.Result.Ok -> {
-                                                fbShow = false
-                                                Toast.makeText(context, "问题反馈已处理", Toast.LENGTH_SHORT).show()
-                                                reloadAll(showSpinner = false)
-                                            }
-                                            is LiveryClient.Result.Err -> {
-                                                Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    } finally {
-                                        fbBusy = false
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            },
+                },
+            )
+        }
+    }
+
+    if (fbProofDialogMounted && viewingFbProofUrls.isNotEmpty()) {
+        LiveryProofFullImageDialog(
+            show = fbProofDialogShow,
+            urls = viewingFbProofUrls,
+            initialIndex = viewingFbProofIdx,
+            onDismissRequest = { fbProofDialogShow = false },
+            onDismissFinished = { fbProofDialogMounted = false },
         )
     }
 }
@@ -728,7 +1015,8 @@ fun LiveryModerationDetailScreen(submissionId: String) {
     var decideShow by remember { mutableStateOf(false) }
 
     var onlyHighlightContent by remember(submissionId) { mutableStateOf(true) }
-    var viewingProofUrl by remember { mutableStateOf<String?>(null) }
+    var viewingProofUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewingProofIdx by remember { mutableIntStateOf(0) }
     var proofDialogMounted by remember { mutableStateOf(false) }
     var proofDialogShow by remember { mutableStateOf(false) }
 
@@ -898,7 +1186,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                 )
                             } else {
                                 TextButton(
-                                    text = "其他审核已认领",
+                                    text = otherModClaimedLabel(current.claimedUsername),
                                     enabled = false,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {},
@@ -1010,23 +1298,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                     }
 
                     item(key = "mod_detail_summary") {
-                        val (claimBadge, claimBg, claimFg) = when {
-                            s.claimedByMe -> Triple(
-                                "我已认领",
-                                colorScheme.primary.copy(alpha = 0.16f),
-                                colorScheme.primary,
-                            )
-                            s.status == "claimed" -> Triple(
-                                "其他审核已认领",
-                                Color(0xFFD97706).copy(alpha = 0.16f),
-                                Color(0xFFD97706),
-                            )
-                            else -> Triple(
-                                "待认领",
-                                colorScheme.error.copy(alpha = 0.16f),
-                                colorScheme.error,
-                            )
-                        }
+                        val (claimBadge, claimBg, claimFg) = resolveModClaimPill(s.status, s.claimedByMe)
                         val catLabel = when (s.category) {
                             "real_regular" -> "现实涂装 · 常规涂装"
                             "real_special" -> "现实涂装 · 分站特殊涂装"
@@ -1137,9 +1409,10 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                         urls = s.proofs.map { it.thumbUrl },
                                         requiresAuth = true,
                                         onImageClick = { idx, _ ->
-                                            val full = s.proofs.getOrNull(idx)?.fullUrl
-                                            if (!full.isNullOrBlank()) {
-                                                viewingProofUrl = full
+                                            val allFulls = s.proofs.map { it.fullUrl }.filter { it.isNotBlank() }
+                                            if (allFulls.isNotEmpty()) {
+                                                viewingProofUrls = allFulls
+                                                viewingProofIdx = idx
                                                 proofDialogMounted = true
                                                 proofDialogShow = true
                                             }
@@ -1294,57 +1567,61 @@ fun LiveryModerationDetailScreen(submissionId: String) {
             onDismissRequest = { decideShow = false },
             onDismissFinished = { decideMounted = false },
             content = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(),
-                ) {
-                    OverlaySpinnerPreference(
-                        items = remember { listOf(DropdownItem("通过上架"), DropdownItem("打回编辑"), DropdownItem("违规删除并处罚")) },
-                        selectedIndex = decideModeIdx,
-                        title = "裁决结果",
-                        onSelectedIndexChange = { decideModeIdx = it },
-                        renderInRootScaffold = false,
-                    )
-                    AnimatedVisibility(
-                        visible = decideModeIdx == 2,
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .animateContentSize(),
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Spacer(Modifier.height(10.dp))
-                            OverlaySpinnerPreference(
-                                items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
-                                selectedIndex = penaltyIdx,
-                                title = "处罚方式",
-                                onSelectedIndexChange = { penaltyIdx = it },
-                                renderInRootScaffold = false,
-                            )
-                            AnimatedVisibility(
-                                visible = LIVERY_PENALTY_KIND_VALUES[penaltyIdx] == "cooldown",
-                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Spacer(Modifier.height(10.dp))
-                                    OverlaySpinnerPreference(
-                                        items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
-                                        selectedIndex = cooldownDaysIdx,
-                                        title = "冷却天数",
-                                        onSelectedIndexChange = { cooldownDaysIdx = it },
-                                        renderInRootScaffold = false,
-                                    )
+                        OverlaySpinnerPreference(
+                            items = remember { listOf(DropdownItem("通过上架"), DropdownItem("打回编辑"), DropdownItem("违规删除并处罚")) },
+                            selectedIndex = decideModeIdx,
+                            title = "裁决结果",
+                            onSelectedIndexChange = { decideModeIdx = it },
+                            renderInRootScaffold = false,
+                        )
+                        AnimatedVisibility(
+                            visible = decideModeIdx == 2,
+                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(Modifier.height(10.dp))
+                                OverlaySpinnerPreference(
+                                    items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
+                                    selectedIndex = penaltyIdx,
+                                    title = "处罚方式",
+                                    onSelectedIndexChange = { penaltyIdx = it },
+                                    renderInRootScaffold = false,
+                                )
+                                AnimatedVisibility(
+                                    visible = LIVERY_PENALTY_KIND_VALUES[penaltyIdx] == "cooldown",
+                                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        OverlaySpinnerPreference(
+                                            items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                            selectedIndex = cooldownDaysIdx,
+                                            title = "冷却天数",
+                                            onSelectedIndexChange = { cooldownDaysIdx = it },
+                                            renderInRootScaffold = false,
+                                        )
+                                    }
                                 }
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
+                        TextField(
+                            value = decideReason,
+                            onValueChange = { decideReason = it },
+                            label = if (decideModeIdx == 0) "审核备注（可选）" else "详细打回/处罚原因（必填）",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    TextField(
-                        value = decideReason,
-                        onValueChange = { decideReason = it },
-                        label = if (decideModeIdx == 0) "审核备注（可选）" else "详细打回/处罚原因（必填）",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                     Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1383,13 +1660,13 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     }
                                     when (r) {
                                         is LiveryClient.Result.Ok -> {
-                                            val qRes = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }
-                                            if (qRes is LiveryClient.Result.Ok) {
-                                                LiveryStore.cacheModQueue(qRes.data)
-                                                LiveryStore.updateModPendingFromQueue(qRes.data)
-                                            }
                                             trialBusy = false
-                                            Toast.makeText(context, "裁决完成，试用槽已自动清理", Toast.LENGTH_SHORT).show()
+                                            val tip = if (decision == "approve") {
+                                                "审核通过，正在后台缓存节点"
+                                            } else {
+                                                "裁决完成，试用槽已自动清理"
+                                            }
+                                            Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                                             navigator.setResult(RESULT_KEY_MOD_CHANGED, true)
                                         }
                                         is LiveryClient.Result.Err -> {
@@ -1406,10 +1683,11 @@ fun LiveryModerationDetailScreen(submissionId: String) {
         )
     }
 
-    if (proofDialogMounted && !viewingProofUrl.isNullOrBlank()) {
+    if (proofDialogMounted && viewingProofUrls.isNotEmpty()) {
         LiveryProofFullImageDialog(
             show = proofDialogShow,
-            fullUrl = viewingProofUrl!!,
+            urls = viewingProofUrls,
+            initialIndex = viewingProofIdx,
             onDismissRequest = { proofDialogShow = false },
             onDismissFinished = { proofDialogMounted = false },
         )
@@ -1441,8 +1719,31 @@ private fun ActiveTrialBannerCard(
             )
             TextButton(
                 text = "退出试用并清理试用槽",
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onClearTrial,
             )
         }
     }
 }
+
+@Composable
+private fun resolveModClaimPill(status: String, claimedByMe: Boolean): Triple<String, Color, Color> = when {
+    claimedByMe -> Triple(
+        "我已认领",
+        colorScheme.primary.copy(alpha = 0.16f),
+        colorScheme.primary,
+    )
+    status == "claimed" -> Triple(
+        "其他审核已认领",
+        Color(0xFFD97706).copy(alpha = 0.16f),
+        Color(0xFFD97706),
+    )
+    else -> Triple(
+        "待认领",
+        colorScheme.error.copy(alpha = 0.16f),
+        colorScheme.error,
+    )
+}
+
+private fun otherModClaimedLabel(claimedUsername: String): String =
+    claimedUsername.trim().takeIf { it.isNotEmpty() }?.let { "已被 $it 认领" } ?: "其他审核已认领"

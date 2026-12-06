@@ -137,7 +137,13 @@ object LiveryClient {
 
     sealed class Result<out T> {
         data class Ok<T>(val data: T) : Result<T>()
-        data class Err(val message: String, val code: Int = 0) : Result<Nothing>()
+        data class Err(
+            val message: String,
+            val code: Int = 0,
+            val quotaExceeded: Boolean = false,
+            val requiredBytes: Long = 0L,
+            val quota: LiveryQuotaInfo? = null,
+        ) : Result<Nothing>()
     }
 
     @Volatile internal var baseUrlOverrideForTest: String? = null
@@ -277,6 +283,50 @@ object LiveryClient {
         }
     }
 
+    private fun parseQuotaJson(obj: JSONObject?): LiveryQuotaInfo? {
+        if (obj == null) return null
+        return LiveryQuotaInfo(
+            yearMonth = if (obj.isNull("year_month")) "" else obj.optString("year_month", ""),
+            unlimited = obj.optBoolean("unlimited", false),
+            baseQuotaMb = obj.optLong("base_quota_mb", 200L),
+            contribBonusMb = obj.optLong("contrib_bonus_mb", 20L),
+            sponsorBonusMbPerYuan = obj.optLong("sponsor_bonus_mb_per_yuan", 20L),
+            baseBytes = obj.optLong("base_bytes", 200L * 1024L * 1024L),
+            contribCount = obj.optLong("contrib_count", 0L),
+            contribBonusBytes = obj.optLong("contrib_bonus_bytes", 0L),
+            sponsorTotalCents = obj.optLong("sponsor_total_cents", 0L),
+            sponsorBonusBytes = obj.optLong("sponsor_bonus_bytes", 0L),
+            limitBytes = obj.optLong("limit_bytes", 200L * 1024L * 1024L),
+            usedBytes = obj.optLong("used_bytes", 0L),
+            remainingBytes = obj.optLong("remaining_bytes", 0L),
+        )
+    }
+
+    private fun parseHttpError(code: Int, raw: String): Result.Err {
+        val msg = jsonErr(code, raw)
+        if (code == 429) {
+            try {
+                val obj = JSONObject(raw)
+                if (obj.optString("code", "") == "quota_exceeded") {
+                    val reqBytes = obj.optLong("required_bytes", 0L)
+                    val qObj = parseQuotaJson(obj.optJSONObject("quota"))
+                    if (qObj != null) {
+                        LiveryStore.updateQuota(qObj)
+                    }
+                    return Result.Err(
+                        message = msg,
+                        code = code,
+                        quotaExceeded = true,
+                        requiredBytes = reqBytes,
+                        quota = qObj,
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return Result.Err(msg, code)
+    }
+
     private fun jsonGet(pathAndQuery: String): Result<JSONObject> {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
         return try {
@@ -311,7 +361,7 @@ object LiveryClient {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    Result.Err(jsonErr(resp.code, raw), resp.code)
+                    parseHttpError(resp.code, raw)
                 } else {
                     Result.Ok(if (raw.isBlank()) JSONObject() else JSONObject(raw))
                 }
@@ -664,7 +714,23 @@ object LiveryClient {
                     feedbackBanReason = if (pObj.isNull("feedback_ban_reason")) "" else pObj.optString("feedback_ban_reason", ""),
                     feedbackBanMessage = if (pObj.isNull("feedback_ban_message")) "" else pObj.optString("feedback_ban_message", ""),
                 )
-                Result.Ok(LiveryCatalogResponse(seasons = seasons, permissions = perms))
+                val quotaInfo = parseQuotaJson(obj.optJSONObject("quota"))
+                if (quotaInfo != null) {
+                    LiveryStore.updateQuota(quotaInfo)
+                }
+                Result.Ok(LiveryCatalogResponse(seasons = seasons, permissions = perms, quota = quotaInfo))
+            }
+        }
+    }
+
+    fun fetchQuota(): Result<LiveryQuotaInfo> {
+        return when (val r = jsonGet("/v1/liveries/quota")) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val quotaInfo = parseQuotaJson(r.data.optJSONObject("quota"))
+                    ?: return Result.Err("响应缺少 quota 字段")
+                LiveryStore.updateQuota(quotaInfo)
+                Result.Ok(quotaInfo)
             }
         }
     }
@@ -838,6 +904,10 @@ object LiveryClient {
                 canCollaborate = p.optBoolean("can_collaborate", false),
                 isModerator = p.optBoolean("is_moderator", false),
                 hasPendingUpdate = p.optBoolean("has_pending_update", false),
+                totalBlobSize = p.optLong("total_blob_size", 0L),
+                uniqueContributorCount = p.optInt("unique_contributor_count", 0),
+                soleContributorUserId = if (p.isNull("sole_contributor_user_id")) "" else p.optString("sole_contributor_user_id", ""),
+                isSoleContributorSelf = p.optBoolean("is_sole_contributor_self", false),
                 items = items,
             )
         )
@@ -893,14 +963,9 @@ object LiveryClient {
         val reusedCount: Int,
     )
 
-    /** 下载整个涂装包或同步更新到本地密文信箱 (.aliv)，按 (blob_sha256, blob_size) 增量复用已有未变更密文。 */
-    fun downloadPackToLocalWithOutcome(
-        context: Context,
-        packId: String,
-        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): Result<DownloadPackOutcome> {
-        val prevPacks = LiveryStore.loadDownloads(context)
-        val oldPack = prevPacks.firstOrNull { it.packId == packId }
+    private fun buildVerifiedLocalBlobIndex(
+        prevPacks: List<DownloadedPackRecord>,
+    ): HashMap<Pair<String, Int>, String> {
         val localBlobIndex = HashMap<Pair<String, Int>, String>()
         for (p in prevPacks) {
             for (slot in p.items) {
@@ -914,10 +979,52 @@ object LiveryClient {
                 }
             }
         }
+        return localBlobIndex
+    }
 
-        val manifestRes = jsonPost("/v1/liveries/packs/$packId/download", JSONObject())
+    /** 估算下载/同步某涂装包实际尚缺的字节数（跳过本地已完整持有的同 SHA-256 密文）。 */
+    fun estimateMissingDownloadBytes(
+        context: Context,
+        items: List<LiveryItemDetail>,
+    ): Long {
+        if (items.isEmpty()) return 0L
+        val prevPacks = LiveryStore.loadDownloads(context)
+        val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks)
+        var missing = 0L
+        for (item in items) {
+            val sz = item.blobSize.toLong().coerceAtLeast(0L)
+            if (sz <= 0L) continue
+            val sha = item.blobSha256.trim().lowercase()
+            if (sha.isNotBlank() && localBlobIndex.containsKey(sha to item.blobSize)) continue
+            val directRel = "liveries/blobs/${item.id}.aliv"
+            val directOk = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                CrossPkgMailbox.fileLength(pkg, directRel) == sz
+            }
+            if (!directOk) missing += sz
+        }
+        return missing
+    }
+
+    /** 下载整个涂装包或同步更新到本地密文信箱 (.aliv)，按 (blob_sha256, blob_size) 增量复用已有未变更密文。 */
+    fun downloadPackToLocalWithOutcome(
+        context: Context,
+        packId: String,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<DownloadPackOutcome> {
+        val prevPacks = LiveryStore.loadDownloads(context)
+        val oldPack = prevPacks.firstOrNull { it.packId == packId }
+        val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks)
+        val heldShas = localBlobIndex.keys.map { it.first }.distinct()
+        val manifestBody = JSONObject().apply {
+            if (heldShas.isNotEmpty()) {
+                put("have_sha256s", JSONArray().apply { heldShas.forEach { put(it) } })
+            }
+        }
+
+        val manifestRes = jsonPost("/v1/liveries/packs/$packId/download", manifestBody)
         if (manifestRes is Result.Err) return manifestRes
         val root = (manifestRes as Result.Ok).data
+        parseQuotaJson(root.optJSONObject("quota"))?.let { LiveryStore.updateQuota(it) }
 
         val title = root.optString("title", "")
         val category = root.optString("category", "")
@@ -1427,6 +1534,7 @@ object LiveryClient {
                         deletedSlotKeys = deletedKeys,
                         flagOverrides = flagOverrides,
                         requireUpdateNote = meta.optBoolean("require_update_note", false),
+                        skipProofRequirement = o.optBoolean("skip_proof_requirement", false),
                         itemCount = o.optInt("item_count", 0),
                         slots = parseSlotPreviews(o.optJSONArray("slots")),
                         previewUrls = parseStringList(o.optJSONArray("preview_urls")),
@@ -1669,23 +1777,45 @@ object LiveryClient {
         }
     }
 
+    fun authorWithdrawPack(packId: String, saveToDraft: Boolean): Result<String?> {
+        val body = JSONObject().put("save_to_draft", saveToDraft)
+        return when (val r = jsonPost("/v1/liveries/packs/$packId/withdraw", body)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                invalidatePackDetail(packId)
+                invalidateMarketCache()
+                val draftId = if (r.data.isNull("draft_submission_id")) null
+                else r.data.optString("draft_submission_id", "").takeIf { it.isNotBlank() }
+                Result.Ok(draftId)
+            }
+        }
+    }
+
     fun modPackRuling(
         packId: String,
-        reason: String,
+        action: String,
+        saveToDraft: Boolean = false,
+        reason: String = "",
         penaltyKind: String = "cooldown",
         penaltyDays: Int = 3,
-    ): Result<Unit> {
+    ): Result<String?> {
         val body = JSONObject().apply {
+            put("action", action)
+            put("save_to_draft", saveToDraft)
             put("reason", reason.trim())
-            put("penalty_kind", penaltyKind)
-            put("penalty_days", penaltyDays)
+            if (action == "punish") {
+                put("penalty_kind", penaltyKind)
+                put("penalty_days", penaltyDays)
+            }
         }
         return when (val r = jsonPost("/v1/liveries/mod/packs/$packId/ruling", body)) {
             is Result.Err -> r
             is Result.Ok -> {
                 invalidatePackDetail(packId)
                 invalidateMarketCache()
-                Result.Ok(Unit)
+                val draftId = if (r.data.isNull("draft_submission_id")) null
+                else r.data.optString("draft_submission_id", "").takeIf { it.isNotBlank() }
+                Result.Ok(draftId)
             }
         }
     }
@@ -1707,6 +1837,10 @@ object LiveryClient {
                 packTitle = o.optString("pack_title", ""),
                 source = if (o.isNull("source")) "user" else o.optString("source", "user"),
                 packIsOriginal = o.optBoolean("pack_is_original", false),
+                feedbackType = if (o.isNull("feedback_type")) "pack_issue" else o.optString("feedback_type", "pack_issue").ifBlank { "pack_issue" },
+                proofs = parseProofImages(o.optJSONArray("proofs")),
+                sponsorAmountCents = o.optInt("sponsor_amount_cents", 0),
+                grantedBonusBytes = o.optLong("granted_bonus_bytes", 0L),
                 content = o.optString("content", ""),
                 status = o.optString("status", "pending"),
                 handleNote = if (o.isNull("handle_note")) "" else o.optString("handle_note", ""),
@@ -1750,6 +1884,52 @@ object LiveryClient {
         }
     }
 
+    fun submitSponsorProof(
+        imageBytes: ByteArray,
+        mimeType: String = "image/jpeg",
+        fileName: String = "sponsor_proof.jpg",
+        note: String = "",
+    ): Result<String> {
+        val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        return try {
+            val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart(
+                    "file",
+                    fileName,
+                    imageBytes.toRequestBody(mimeType.toMediaType()),
+                )
+                .addFormDataPart("note", note.trim())
+                .build()
+            val req = Request.Builder()
+                .url("${baseUrl()}/v1/liveries/sponsor-proofs")
+                .header("Authorization", "Bearer $tok")
+                .post(mp)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    parseHttpError(resp.code, raw)
+                } else {
+                    Result.Ok(JSONObject(raw).optString("id", ""))
+                }
+            }
+        } catch (e: Throwable) {
+            Result.Err("提交赞助证明失败: ${e.message}")
+        }
+    }
+
+    fun claimModFeedback(feedbackId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/mod/feedbacks/$feedbackId/claim", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
+    fun unclaimModFeedback(feedbackId: String): Result<Unit> =
+        when (val r = jsonPost("/v1/liveries/mod/feedbacks/$feedbackId/unclaim", JSONObject())) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+
     fun fetchModFeedbacks(status: String = "pending"): Result<List<ModFeedbackInfo>> {
         return when (val r = jsonGet("/v1/liveries/mod/feedbacks?status=$status")) {
             is Result.Err -> r
@@ -1762,6 +1942,13 @@ object LiveryClient {
                         packId = if (o.isNull("pack_id")) null else o.optString("pack_id", "").takeIf { it.isNotBlank() },
                         packTitle = o.optString("pack_title", ""),
                         packIsOriginal = o.optBoolean("pack_is_original", false),
+                        feedbackType = if (o.isNull("feedback_type")) "pack_issue" else o.optString("feedback_type", "pack_issue").ifBlank { "pack_issue" },
+                        proofs = parseProofImages(o.optJSONArray("proofs")),
+                        sponsorAmountCents = o.optInt("sponsor_amount_cents", 0),
+                        grantedBonusBytes = o.optLong("granted_bonus_bytes", 0L),
+                        claimedByMe = o.optBoolean("claimed_by_me", false),
+                        claimedUsername = if (o.isNull("claimed_username")) "" else o.optString("claimed_username", ""),
+                        claimExpiresAt = if (o.isNull("claim_expires_at")) null else o.optString("claim_expires_at", "").takeIf { it.isNotBlank() },
                         reporterId = o.optString("reporter_id", ""),
                         reporterUsername = o.optString("reporter_username", ""),
                         reporterViolations = parseStringList(o.optJSONArray("reporter_violations")),
@@ -1788,6 +1975,7 @@ object LiveryClient {
         penaltyKind: String = "none",
         penaltyDays: Int = 0,
         deletePack: Boolean? = null,
+        sponsorAmountCents: Int? = null,
     ): Result<Unit> {
         val body = JSONObject().apply {
             put("status", status)
@@ -1796,6 +1984,9 @@ object LiveryClient {
             put("penalty_days", penaltyDays)
             if (deletePack != null) {
                 put("delete_pack", deletePack)
+            }
+            if (sponsorAmountCents != null) {
+                put("sponsor_amount_cents", sponsorAmountCents)
             }
         }
         return when (val r = jsonPost("/v1/liveries/mod/feedbacks/$feedbackId/handle", body)) {

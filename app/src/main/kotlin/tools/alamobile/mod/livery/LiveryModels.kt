@@ -117,6 +117,11 @@ object LiveryConstants {
         }
     }
 
+    fun formatMb2(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return String.format(Locale.US, "%.2fMB", safe / (1024.0 * 1024.0))
+    }
+
     fun teamsForEra(era: Int): List<LiveryTeamMeta> = TEAMS.filter { it.era == era }
 
     fun findTeam(teamId: Int): LiveryTeamMeta? = TEAMS.firstOrNull { it.teamId == teamId }
@@ -191,9 +196,53 @@ data class LiveryPermissions(
     val feedbackBanMessage: String = "",
 )
 
+data class LiveryQuotaInfo(
+    val yearMonth: String = "",
+    val unlimited: Boolean = false,
+    val baseQuotaMb: Long = 200L,
+    val contribBonusMb: Long = 20L,
+    val sponsorBonusMbPerYuan: Long = 20L,
+    val baseBytes: Long = 200L * 1024L * 1024L,
+    val contribCount: Long = 0L,
+    val contribBonusBytes: Long = 0L,
+    val sponsorTotalCents: Long = 0L,
+    val sponsorBonusBytes: Long = 0L,
+    val limitBytes: Long = 200L * 1024L * 1024L,
+    val usedBytes: Long = 0L,
+    val remainingBytes: Long = 200L * 1024L * 1024L,
+) {
+    companion object {
+        private val AMOUNT_REGEX = Regex("^\\d+(?:\\.\\d{1,2})?$")
+
+        /** 按分计算永久每月流量提升字节数（与服务端 Service CalcSponsorBonusBytes 完全一致）。 */
+        fun calcSponsorBonusBytes(amountCents: Int, bonusMbPerYuan: Long): Long {
+            if (amountCents <= 0 || bonusMbPerYuan <= 0L) return 0L
+            return (amountCents.toLong() * bonusMbPerYuan * 1024L * 1024L + 50L) / 100L
+        }
+
+        /** 解析最多两位小数的正人民币金额为分（上限 100,000 元），非法或 <=0 返回 null。 */
+        fun parseYuanToCents(input: String): Int? {
+            val trimmed = input.trim()
+            if (!AMOUNT_REGEX.matches(trimmed)) return null
+            val parts = trimmed.split('.')
+            val yuan = parts[0].toLongOrNull() ?: return null
+            if (yuan > 100_000L) return null
+            val frac = when {
+                parts.size == 1 -> 0L
+                parts[1].length == 1 -> (parts[1].toLongOrNull() ?: return null) * 10L
+                else -> parts[1].toLongOrNull() ?: return null
+            }
+            val totalCents = yuan * 100L + frac
+            if (totalCents <= 0L || totalCents > 10_000_000L) return null
+            return totalCents.toInt()
+        }
+    }
+}
+
 data class LiveryCatalogResponse(
     val seasons: List<CatalogSeason>,
     val permissions: LiveryPermissions,
+    val quota: LiveryQuotaInfo? = null,
 )
 
 data class MarketPackSummary(
@@ -264,6 +313,10 @@ data class PackDetailResponse(
     val canCollaborate: Boolean,
     val isModerator: Boolean = false,
     val hasPendingUpdate: Boolean = false,
+    val totalBlobSize: Long = 0L,
+    val uniqueContributorCount: Int = 0,
+    val soleContributorUserId: String = "",
+    val isSoleContributorSelf: Boolean = false,
     val items: List<LiveryItemDetail>,
 )
 
@@ -354,6 +407,7 @@ data class MySubmissionInfo(
     val deletedSlotKeys: List<String> = emptyList(),
     val flagOverrides: List<SlotFlagOverridePayload> = emptyList(),
     val requireUpdateNote: Boolean = false,
+    val skipProofRequirement: Boolean = false,
     val itemCount: Int,
     val slots: List<SubmissionSlotPreview>,
     val previewUrls: List<String> = emptyList(),
@@ -398,6 +452,10 @@ data class MyFeedbackInfo(
     val packTitle: String,
     val source: String = "user",
     val packIsOriginal: Boolean = false,
+    val feedbackType: String = "pack_issue",
+    val proofs: List<SubmissionProofImage> = emptyList(),
+    val sponsorAmountCents: Int = 0,
+    val grantedBonusBytes: Long = 0L,
     val content: String,
     val status: String,
     val handleNote: String,
@@ -423,6 +481,13 @@ data class ModFeedbackInfo(
     val packId: String?,
     val packTitle: String,
     val packIsOriginal: Boolean = false,
+    val feedbackType: String = "pack_issue",
+    val proofs: List<SubmissionProofImage> = emptyList(),
+    val sponsorAmountCents: Int = 0,
+    val grantedBonusBytes: Long = 0L,
+    val claimedByMe: Boolean = false,
+    val claimedUsername: String = "",
+    val claimExpiresAt: String? = null,
     val reporterId: String,
     val reporterUsername: String,
     val reporterViolations: List<String> = emptyList(),

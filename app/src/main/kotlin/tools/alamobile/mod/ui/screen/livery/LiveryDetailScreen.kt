@@ -7,6 +7,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,12 +25,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -102,7 +109,13 @@ fun LiveryDetailScreen(packId: String) {
     var feedbackText by remember { mutableStateOf("") }
     var submittingFeedback by remember { mutableStateOf(false) }
 
-    // 审核员针对他人原创涂装的“处理涂装”弹窗组：向作者反馈 / 审核裁决（下架并处罚）
+    // 作者/审核员“处理涂装”弹窗组：撤回下架 / 向作者反馈 / 审核裁决
+    var ownChoiceMounted by remember { mutableStateOf(false) }
+    var ownChoiceShow by remember { mutableStateOf(false) }
+    var ownWithdrawMounted by remember { mutableStateOf(false) }
+    var ownWithdrawShow by remember { mutableStateOf(false) }
+    var ownWithdrawBusy by remember { mutableStateOf(false) }
+
     var modChoiceMounted by remember { mutableStateOf(false) }
     var modChoiceShow by remember { mutableStateOf(false) }
     var modAuthorFbMounted by remember { mutableStateOf(false) }
@@ -111,10 +124,14 @@ fun LiveryDetailScreen(packId: String) {
     var modAuthorFbBusy by remember { mutableStateOf(false) }
     var modRulingMounted by remember { mutableStateOf(false) }
     var modRulingShow by remember { mutableStateOf(false) }
-    var modRulingPenaltyIdx by remember { mutableIntStateOf(1) }
+    var modRulingActionIdx by remember { mutableIntStateOf(0) } // 0=withdraw, 1=punish
+    var modRulingSaveToDraft by remember { mutableStateOf(true) }
+    var modRulingPenaltyIdx by remember { mutableIntStateOf(0) }
     var modRulingDaysIdx by remember { mutableIntStateOf(0) }
     var modRulingReason by remember { mutableStateOf("") }
     var modRulingBusy by remember { mutableStateOf(false) }
+
+    val quotaFlowState = rememberLiveryQuotaFlowState()
 
     suspend fun refreshLocal() {
         localRecord = withContext(Dispatchers.IO) {
@@ -207,12 +224,25 @@ fun LiveryDetailScreen(packId: String) {
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(d.title, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = "下载次数：${d.downloadCount}    更新时间：${d.updatedAt}",
-                                    fontSize = 12.5.sp,
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                    style = TextStyle(fontFeatureSettings = "tnum"),
-                                )
+                                val totalPackBytes = if (d.totalBlobSize > 0L) {
+                                    d.totalBlobSize
+                                } else {
+                                    d.items.sumOf { it.blobSize.toLong() }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "更新时间：${d.updatedAt}",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.onSurfaceVariantSummary,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                    Text(
+                                        text = "大小：${LiveryConstants.formatMb2(totalPackBytes)}    下载次数：${d.downloadCount}",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.onSurfaceVariantSummary,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                }
                                 Text(
                                     text = "简介：${d.description.ifBlank { "暂无" }}",
                                     fontSize = 13.sp,
@@ -227,6 +257,15 @@ fun LiveryDetailScreen(packId: String) {
 
                                 val triggerDownload: () -> Unit = {
                                     scope.launch {
+                                        val curQuota = LiveryStore.currentQuota()
+                                            ?: (withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } as? LiveryClient.Result.Ok)?.data
+                                        val neededBytes = withContext(Dispatchers.IO) {
+                                            LiveryClient.estimateMissingDownloadBytes(context, d.items)
+                                        }
+                                        if (curQuota != null && !curQuota.unlimited && neededBytes > 0L && neededBytes > curQuota.remainingBytes) {
+                                            quotaFlowState.openInsufficient(neededBytes, curQuota)
+                                            return@launch
+                                        }
                                         downloading = true
                                         dlProgress = ""
                                         try {
@@ -250,7 +289,13 @@ fun LiveryDetailScreen(packId: String) {
                                                     }
                                                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 }
-                                                is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                                is LiveryClient.Result.Err -> {
+                                                    if (r.quotaExceeded) {
+                                                        quotaFlowState.openInsufficient(r.requiredBytes, r.quota ?: curQuota)
+                                                    } else {
+                                                        Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
                                             }
                                         } finally {
                                             downloading = false
@@ -276,28 +321,20 @@ fun LiveryDetailScreen(packId: String) {
                                     )
                                 } else {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        val modProcessOtherOriginal = d.isModerator && isOriginalFictional && !d.canOwnerEdit
-                                        val canDirectEdit = (isOriginalFictional && d.canOwnerEdit) || (d.isModerator && !isOriginalFictional)
+                                        val isOwnOriginal = isOriginalFictional && d.canOwnerEdit
                                         when {
-                                            canDirectEdit -> {
+                                            isOwnOriginal -> {
                                                 TextButton(
-                                                    text = "编辑涂装",
+                                                    text = "处理涂装",
                                                     enabled = !downloading,
                                                     modifier = Modifier.weight(1f),
                                                     onClick = {
-                                                        navigator.push(
-                                                            Route.LiveryUploadComposer(
-                                                                prefillTargetPackId = d.id,
-                                                                prefillCategory = d.category,
-                                                                prefillEra = d.era,
-                                                                prefillYear = d.seasonYear,
-                                                                prefillGpId = d.gpId,
-                                                            )
-                                                        )
+                                                        ownChoiceMounted = true
+                                                        ownChoiceShow = true
                                                     },
                                                 )
                                             }
-                                            modProcessOtherOriginal -> {
+                                            d.isModerator -> {
                                                 TextButton(
                                                     text = "处理涂装",
                                                     enabled = !downloading,
@@ -459,19 +496,27 @@ fun LiveryDetailScreen(packId: String) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "请详细描述您发现的问题：",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
-                    TextField(
-                        value = feedbackText,
-                        onValueChange = { feedbackText = it },
-                        label = "问题描述（2–500 字）",
-                        singleLine = false,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "请详细描述您发现的问题：",
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurface,
+                        )
+                        TextField(
+                            value = feedbackText,
+                            onValueChange = { feedbackText = it },
+                            label = "问题描述（2–500 字）",
+                            singleLine = false,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     TextButton(
                         text = if (submittingFeedback) "提交中…" else "提交反馈",
                         enabled = !submittingFeedback && feedbackText.trim().length >= 2,
@@ -501,7 +546,102 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
+    if (ownChoiceMounted && detail != null) {
+        val d = detail!!
+        OverlayDialog(
+            show = ownChoiceShow,
+            onDismissRequest = { ownChoiceShow = false },
+            onDismissFinished = { ownChoiceMounted = false },
+            content = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "处理涂装",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "您可以继续编辑并更新这套原创涂装，或直接将其从市场撤回下架（可选择保存到草稿或彻底删除）。",
+                        fontSize = 13.5.sp,
+                        color = colorScheme.onSurface,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(
+                            text = "撤回下架",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                ownChoiceShow = false
+                                ownWithdrawMounted = true
+                                ownWithdrawShow = true
+                            },
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        TextButton(
+                            text = "编辑涂装",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                ownChoiceShow = false
+                                navigator.push(
+                                    Route.LiveryUploadComposer(
+                                        prefillTargetPackId = d.id,
+                                        prefillCategory = d.category,
+                                        prefillEra = d.era,
+                                        prefillYear = d.seasonYear,
+                                        prefillGpId = d.gpId,
+                                    )
+                                )
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    if (ownWithdrawMounted && detail != null) {
+        val d = detail!!
+        LiveryWithdrawPackDialog(
+            show = ownWithdrawShow,
+            packTitle = d.title,
+            draftOptionLabel = "保存到草稿",
+            submitting = ownWithdrawBusy,
+            onDismissRequest = { if (!ownWithdrawBusy) ownWithdrawShow = false },
+            onDismissFinished = { ownWithdrawMounted = false },
+            onConfirm = { saveToDraft ->
+                scope.launch {
+                    ownWithdrawBusy = true
+                    try {
+                        val r = withContext(Dispatchers.IO) {
+                            LiveryClient.authorWithdrawPack(d.id, saveToDraft)
+                        }
+                        when (r) {
+                            is LiveryClient.Result.Ok -> {
+                                ownWithdrawShow = false
+                                val tip = if (saveToDraft) "已撤回下架并保存至草稿" else "已彻底下架删除该涂装"
+                                Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                                navigator.pop()
+                            }
+                            is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                        }
+                    } finally {
+                        ownWithdrawBusy = false
+                    }
+                }
+            },
+        )
+    }
+
     if (modChoiceMounted && detail != null) {
+        val d = detail!!
+        val isOrigChoice = d.category == "fictional" && d.isOriginal
         OverlayDialog(
             show = modChoiceShow,
             onDismissRequest = { modChoiceShow = false },
@@ -519,7 +659,11 @@ fun LiveryDetailScreen(packId: String) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "你可以直接向该原创涂装作者发送修改反馈，或对违规涂装进行下架裁决与处罚。",
+                        text = if (isOrigChoice) {
+                            "你可以直接向该原创涂装作者发送修改反馈，或对违规涂装进行审核裁决。"
+                        } else {
+                            "你可以直接编辑修改此常规/特殊涂装，或对其执行审核裁决（撤回下架 / 处罚）。"
+                        },
                         fontSize = 13.5.sp,
                         color = colorScheme.onSurface,
                     )
@@ -527,16 +671,35 @@ fun LiveryDetailScreen(packId: String) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        TextButton(
-                            text = "向作者反馈",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                modChoiceShow = false
-                                modAuthorFbText = ""
-                                modAuthorFbMounted = true
-                                modAuthorFbShow = true
-                            },
-                        )
+                        if (isOrigChoice) {
+                            TextButton(
+                                text = "向作者反馈",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    modChoiceShow = false
+                                    modAuthorFbText = ""
+                                    modAuthorFbMounted = true
+                                    modAuthorFbShow = true
+                                },
+                            )
+                        } else {
+                            TextButton(
+                                text = "编辑涂装",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    modChoiceShow = false
+                                    navigator.push(
+                                        Route.LiveryUploadComposer(
+                                            prefillTargetPackId = d.id,
+                                            prefillCategory = d.category,
+                                            prefillEra = d.era,
+                                            prefillYear = d.seasonYear,
+                                            prefillGpId = d.gpId,
+                                        )
+                                    )
+                                },
+                            )
+                        }
                         Spacer(Modifier.width(14.dp))
                         TextButton(
                             text = "审核裁决",
@@ -544,7 +707,9 @@ fun LiveryDetailScreen(packId: String) {
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 modChoiceShow = false
-                                modRulingPenaltyIdx = 1
+                                modRulingActionIdx = 0
+                                modRulingSaveToDraft = !isOrigChoice
+                                modRulingPenaltyIdx = 0
                                 modRulingDaysIdx = 0
                                 modRulingReason = ""
                                 modRulingMounted = true
@@ -575,19 +740,27 @@ fun LiveryDetailScreen(packId: String) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "请说明需要作者核查或修改的内容（将直达原作者反馈中心）：",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
-                    TextField(
-                        value = modAuthorFbText,
-                        onValueChange = { modAuthorFbText = it },
-                        label = "给作者的反馈说明（2–500 字）",
-                        singleLine = false,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "请说明需要作者核查或修改的内容（将直达原作者反馈中心）：",
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurface,
+                        )
+                        TextField(
+                            value = modAuthorFbText,
+                            onValueChange = { modAuthorFbText = it },
+                            label = "给作者的反馈说明（2–500 字）",
+                            singleLine = false,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -632,15 +805,17 @@ fun LiveryDetailScreen(packId: String) {
 
     if (modRulingMounted && detail != null) {
         val d = detail!!
+        val isOrigPack = d.category == "fictional" && d.isOriginal
+        val canPunish = isOrigPack || (d.uniqueContributorCount == 1 && !d.isSoleContributorSelf)
+        val effectiveAction = if (canPunish && modRulingActionIdx == 1) "punish" else "withdraw"
+
         OverlayDialog(
             show = modRulingShow,
             onDismissRequest = { if (!modRulingBusy) modRulingShow = false },
             onDismissFinished = { modRulingMounted = false },
             content = {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
@@ -650,39 +825,122 @@ fun LiveryDetailScreen(packId: String) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "执行裁决将直接下架该涂装，并按所选处罚对作者记录违规：",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
-                    OverlaySpinnerPreference(
-                        items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
-                        selectedIndex = modRulingPenaltyIdx,
-                        title = "处罚方式",
-                        onSelectedIndexChange = { modRulingPenaltyIdx = it },
-                        renderInRootScaffold = false,
-                    )
-                    AnimatedVisibility(
-                        visible = LIVERY_PENALTY_KIND_VALUES[modRulingPenaltyIdx] == "cooldown",
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .animateContentSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OverlaySpinnerPreference(
-                            items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
-                            selectedIndex = modRulingDaysIdx,
-                            title = "冷却天数",
-                            onSelectedIndexChange = { modRulingDaysIdx = it },
-                            renderInRootScaffold = false,
-                        )
+                        if (canPunish) {
+                            OverlaySpinnerPreference(
+                                items = remember { listOf("撤回下架", "违规处罚并下架").map { DropdownItem(it) } },
+                                selectedIndex = modRulingActionIdx,
+                                title = "处理方式",
+                                onSelectedIndexChange = { modRulingActionIdx = it },
+                                renderInRootScaffold = false,
+                            )
+                        } else {
+                            Text(
+                                text = if (!isOrigPack && d.isSoleContributorSelf) {
+                                    "当前常规/特殊涂装全部槽位由您本人贡献，仅可执行撤回下架。"
+                                } else {
+                                    "该常规/特殊涂装包含多位贡献者（当前 ${d.uniqueContributorCount} 人），按规则仅可执行撤回下架，不对单一账号记罚。"
+                                },
+                                fontSize = 12.5.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+
+                        if (effectiveAction == "withdraw") {
+                            if (!isOrigPack) {
+                                Text(
+                                    text = "选择撤回下架后槽位处理方式：",
+                                    fontSize = 13.sp,
+                                    color = colorScheme.onSurface,
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(true to "保存到我的草稿", false to "彻底删除").forEach { (saveDraft, label) ->
+                                        val selected = modRulingSaveToDraft == saveDraft
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (selected) colorScheme.primary.copy(alpha = 0.12f)
+                                                    else colorScheme.secondaryContainer,
+                                                )
+                                                .clickable(enabled = !modRulingBusy) { modRulingSaveToDraft = saveDraft }
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (saveDraft) colorScheme.onSurface else Color(0xFFE53935),
+                                            )
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "撤回下架将直接移除该原创涂装并通知作者。",
+                                    fontSize = 13.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            TextField(
+                                value = modRulingReason,
+                                onValueChange = { modRulingReason = it },
+                                label = "撤回说明（可选）",
+                                singleLine = false,
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            OverlaySpinnerPreference(
+                                items = remember { LIVERY_PACK_RULING_PENALTY_LABELS.map { DropdownItem(it) } },
+                                selectedIndex = modRulingPenaltyIdx,
+                                title = "处罚方式",
+                                onSelectedIndexChange = { modRulingPenaltyIdx = it },
+                                renderInRootScaffold = false,
+                            )
+                            AnimatedVisibility(
+                                visible = LIVERY_PACK_RULING_PENALTY_VALUES[modRulingPenaltyIdx] == "cooldown",
+                                enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                                exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                            ) {
+                                OverlaySpinnerPreference(
+                                    items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
+                                    selectedIndex = modRulingDaysIdx,
+                                    title = "冷却天数",
+                                    onSelectedIndexChange = { modRulingDaysIdx = it },
+                                    renderInRootScaffold = false,
+                                )
+                            }
+                            TextField(
+                                value = modRulingReason,
+                                onValueChange = { modRulingReason = it },
+                                label = "下架及处罚原因（必填）",
+                                singleLine = false,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
-                    TextField(
-                        value = modRulingReason,
-                        onValueChange = { modRulingReason = it },
-                        label = "下架及处罚原因（必填）",
-                        singleLine = false,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+
+                    val canConfirm = !modRulingBusy && (effectiveAction == "withdraw" || modRulingReason.trim().isNotEmpty())
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -695,23 +953,36 @@ fun LiveryDetailScreen(packId: String) {
                         )
                         Spacer(Modifier.width(14.dp))
                         TextButton(
-                            text = if (modRulingBusy) "执行中…" else "确认下架",
-                            enabled = !modRulingBusy && modRulingReason.trim().isNotEmpty(),
+                            text = if (modRulingBusy) "执行中…" else "确认执行",
+                            enabled = canConfirm,
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                val pKind = LIVERY_PENALTY_KIND_VALUES[modRulingPenaltyIdx]
-                                val pDays = if (pKind == "cooldown") COOLDOWN_DAY_OPTIONS[modRulingDaysIdx] else 0
+                                val pKind = if (effectiveAction == "punish") LIVERY_PACK_RULING_PENALTY_VALUES[modRulingPenaltyIdx] else "cooldown"
+                                val pDays = if (effectiveAction == "punish" && pKind == "cooldown") COOLDOWN_DAY_OPTIONS[modRulingDaysIdx] else 0
+                                val saveDraft = effectiveAction == "withdraw" && !isOrigPack && modRulingSaveToDraft
                                 scope.launch {
                                     modRulingBusy = true
                                     try {
                                         val r = withContext(Dispatchers.IO) {
-                                            LiveryClient.modPackRuling(d.id, modRulingReason.trim(), pKind, pDays)
+                                            LiveryClient.modPackRuling(
+                                                packId = d.id,
+                                                action = effectiveAction,
+                                                saveToDraft = saveDraft,
+                                                reason = modRulingReason.trim(),
+                                                penaltyKind = pKind,
+                                                penaltyDays = pDays,
+                                            )
                                         }
                                         when (r) {
                                             is LiveryClient.Result.Ok -> {
                                                 modRulingShow = false
-                                                Toast.makeText(context, "已下架该涂装", Toast.LENGTH_SHORT).show()
+                                                val msg = when {
+                                                    effectiveAction == "punish" -> "已下架并处罚作者"
+                                                    saveDraft -> "已撤回下架并保存至我的草稿"
+                                                    else -> "已撤回下架该涂装"
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 navigator.pop()
                                             }
                                             is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
@@ -727,4 +998,11 @@ fun LiveryDetailScreen(packId: String) {
             },
         )
     }
+
+    LiveryQuotaFlowHost(
+        state = quotaFlowState,
+        onSubmittedSuccess = {
+            scope.launch { withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } }
+        },
+    )
 }
