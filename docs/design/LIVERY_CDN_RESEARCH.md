@@ -1,7 +1,7 @@
 # 涂装市场低成本存储与 CDN 分发架构研究（Cloudflare R2 + EdgeOne / ESA / 商业 CDN）
 
-> 状态：**活跃（已上线并通过真机与跨运营商全链路实测）** · 最后编纂：2026-12-06
-> 一句话结论：采用 **Cloudflare R2（私有桶，APAC）作零出站费源站 + 腾讯云 EdgeOne 免费版（CNAME + S3 私有回源）作中国大陆主力分发 + 本地 Garage 仅承接草稿暂存与 `3 GiB` 有界应急热备 + 审批上架流水线重叠预热 EdgeOne Core Shield**；已上线运行，上架即刻 `t=0s` 全国主节点直命中 `HIT`（`0.25–0.43s`，6 并发全套下载 `10.4 MiB` 耗时 `1.134s`）且彻底零主下载流量回源 VPS。
+> 状态：**活跃（已上线并通过 `liveries19` 线上全网 25-VIP 高并发实测）** · 最后编纂：2026-12-06
+> 一句话结论：采用 **Cloudflare R2（私有桶，APAC）作零出站费源站 + 腾讯云 EdgeOne 免费版（CNAME + S3 私有回源）作中国大陆主力分发 + 本地 Garage 仅承接草稿暂存与 `3 GiB` 有界应急热备 + 审批异步态 `publishing` 驱动 `NationwidePublishWarmSession` 扫完全国主要单播 VIP 后再上架**；线上实测 4 作者 12 槽高并发提交过审后，`20` 个国内单播 VIP `t=0s` 达 `240/240` 预览 `100% HIT` 与 `125/126` `.aliv HIT`，彻底消除边缘冷 `MISS` 与 VPS 回源带宽占用。
 > **相关文档**：[`LIVERY_DESIGN.md`](LIVERY_DESIGN.md)、[`AVATAR_OSS.md`](AVATAR_OSS.md)、[`PADDOCK_PLAN.md`](PADDOCK_PLAN.md)
 > **证据图例**：`[V]` 官方一手文档 / 源码实证 · `[?]` 需实测观测项 · `[X]` 已证伪或被否决方案
 
@@ -152,10 +152,15 @@ flowchart LR
    - 实现 AWS4-HMAC-SHA256 S3 兼容客户端（path-style `https://<account_id>.r2.cloudflarestorage.com/<bucket>/<key>`，region 固定 `auto`，含 `PutObject` / `GetObject` / `HeadObject` / `DeleteObject`）；
    - 使用独立 `http.Transport`（**热切传输模式：`livery_r2_use_proxy` 支持后台在「直连绕过 `mihomo`」与「经容器代理」间免重启切换，默认直连**）+ **3 次幂等指数退避重试**；
    - **全链路一键自检**：测试按钮不仅校验 R2 读写删，而且**对比直连 vs 容器代理两种通路的 RTT**，若已填 `livery_public_base`（或 `livery_blob_public_base`）则写入临时探针对象并从服务端发起真实公网 HTTP 请求校验 EdgeOne / 备用 CDN 回源穿透状态。
-3. **涂装暂存 vs 正式发布与 Core Shield 重叠预热流水线（`service/livery_storage.go` & `service/cdn_warmup.go` & `service/livery_publish_sync.go` & `service/cdn_auth.go`）**：
-   - **暂存留本地 Garage、审核零跨洋**：开启 `r2` 模式后，投稿草稿与审核图（`liveries/staging/...`）留存 VPS 本地 Garage（国内上传与审核试用 0 跨洋 RTT）；
-   - **16 并发 Fail-Closed 写 R2 + 重叠 EdgeOne Core Shield 预热**：审批 `Approve` 开启 `16` 并发 worker 同步推送 R2（`CloseAndWait` 之前任一对象失败即完整回滚 R2 与 Garage 并返回 `502`）；每完成一个文件写 R2 即流式交由 `CoreShieldWarmSession`（1–2 个代表性电信核心 VIP，借助 EdgeOne 共享上层缓存扩散能力）与其余 R2 PUT 并行执行，直至所有 Core Shield 预热全部完成后才提交事务对外可见，随后异步 `EnqueueLiveryPublishWarmupWithCover` 扫温全国 25 个三网区域 VIP + `StartLiveryPreviewKeepWarmLoop` 定期保活；
-   - **`r2` 模式永不将主流量导回 VPS + `3 GiB` 有界应急热备**：已上架对象始终返回 CDN `cdn_url` / 预览直链（无预热阻塞门控），本地 Garage 仅保留受 `PruneGarageHotMirrorIfNeeded`（`DefaultMaxHotGarageMirrorBytes = 3 GiB`）自动淘汰约束的热备副本用于客户端 `?proxy=1` 紧急逃生；
+3. **涂装暂存 vs 异步 `publishing` 全网 25-VIP 预热流水线（`service/livery_storage.go` & `service/cdn_warmup.go` & `service/livery_crypto.go` & `controller/mobile_liveries.go`）**：
+   - **暂存留本地 Garage、审核零跨洋**：开启 `r2` 模式后，投稿草稿与审核图（`liveries/staging/...`）留存 VPS 本地 Garage（国内上传与审核试用 0 跨洋 RTT）；`service/livery_crypto.go` 通过 `liveryImageSem`（`2..4` worker 并发上限）约束 PNG/证明截图解码重压峰值内存，避免突发并发上传打爆小内存 VPS。
+   - **审批转 `publishing` 异步态 + `NationwidePublishWarmSession` 全网预热闸门**：点击通过后提交进入 `'publishing'`（「审核通过，正在缓存」，对市场隐藏、`uq_livery_submissions_one_active_update_per_pack` 仍占位），后台以 `16` 并发 Fail-Closed 写 R2 并流式驱动 `NationwidePublishWarmSession`：
+     - **Stage 1 健康种子预热 + 故障转移**（`bootstrapMu` + `preferredSeedOrder`）：先选 1 个健康 VIP 点亮 EdgeOne 共享上层 L2 护盾，若首 VIP 失败自动切至下一健康 VIP，杜绝多地域并发冷回源惊群；
+     - **Stage 2 封面/预览优先队列全网扫温**：封面与 `256×256` 预览入 `fanoutHigh`、`.aliv` 入 `fanoutLow`，以全局节流 `warmupPacingInterval = 80ms`（约 `12.5 req/s` < EdgeOne `150 req/10s`）与 `warmupPublishWorkers = 10` 推完全部 ~`24–25` 个国内单播三网 VIP；
+     - **死节点会话级 3 次熔断**：遇到持续不可达/握手超时的 EdgeOne 异常 VIP（`deadVIPStrikeThreshold = 3`，明确排除 `429` 限流），当场熔断跳过剩余对象与重试轮次，避免 20+ 对象拖死总闸；
+     - 全部完成后 `CloseAndWait()` 落 `'approved'` 对外上架；个别残留失败 VIP 再经 `EnqueueLiveryPublishWarmupTargets` 异步补温，配合 `StartLiveryPreviewKeepWarmLoop` 定期保活。
+   - **连接池防自死锁修复（`MobileLiveryPackDownload`）**：`model/db.go` `pgxpool` 上限 `MaxConns = 12`；下载等事务接口严禁在持有 `tx` 未提交期间再调入参为 `*pgxpool.Pool` 的辅助函数（如 `ResolveLiveryURLResolver`），所有 Pool 级读/删统一推迟到 `tx.Commit()` 之后。
+   - **`r2` 模式永不将主流量导回 VPS + `3 GiB` 有界应急热备**：已上架对象始终返回 CDN `cdn_url` / 预览直链，本地 Garage 仅保留受 `PruneGarageHotMirrorIfNeeded`（`DefaultMaxHotGarageMirrorBytes = 3 GiB`）自动淘汰约束的热备副本用于客户端 `?proxy=1` 紧急逃生；
    - **配置解耦、分域热切与 Type-A 鉴权（`service/cdn_auth.go`）**：独立 `livery_*` 配置（留空不泄漏 `.r2.cloudflarestorage.com` 私域），支持 `none` / `tencent_type_a` / `aliyun_type_a` / `doge_type_a` 仅签发于 `.aliv` 下载 `302` 与 `cdn_url` 目标。
 4. **安全两阶段存量迁移与 Garage 释放（`service/livery_r2_migrate.go`）**：
    - **阶段一（只迁移转正，绝不删源）**：扫描 `backend != 'r2'` 已发布封面与槽位，从 OSS/Garage 读取 → 写入 R2 → **`HeadObject` 验明存在** → 更新单行记录为 `'r2'`（跳过已存在对象，保持幂等）；
@@ -179,7 +184,9 @@ flowchart LR
 - `[X]` **使用 `pub-*.r2.dev` 作为国内 CDN 回源地址或直连**：官方明确仅限非生产测试且有限流，国内网络环境 SNI 阻断与丢包严重。不要再试。
 - `[X]` **用阿里云 ESA 免费版独挑数百 GB 涂装主下载流量**：实测峰值带宽约 `5 Mbps` 全站共享且缺少区域二级缓存，多用户并发下载即卡死。不要再试。
 - `[X]` **无上限把涂装全量长期副本双写广州 VPS 本地 Garage**：数十 GB 涂装会撑爆轻量 VPS 系统盘，因此引入 `DefaultMaxHotGarageMirrorBytes = 3 GiB` 自动淘汰旧副本的上限约束。不要无界双写。
-- `[X]` **通过 `MarkCDNKeysWarmingPending` 在预热完成前屏蔽 `cdn_url`、把 `t=0s` 主下载流导回 VPS**（2026-12-06 方案推翻）：轻度并发时看似免回源，但刚上架集中下载会直接把仅 ~54 Mbps 出站的 VPS 干限速；已替换为 R2 PUT 与 `CoreShieldWarmSession` 并行重叠预热共享上层 + 永不抑制 CDN URL。不要再试。
+- `[X]` **通过 `MarkCDNKeysWarmingPending` 在预热完成前屏蔽 `cdn_url`、把 `t=0s` 主下载流导回 VPS**（2026-12-06 方案推翻）：轻度并发时看似免回源，但刚上架集中下载会直接把仅 ~54 Mbps 出站的 VPS 干限速；已替换为 `publishing` 全网预热闸门 + 永不抑制 CDN URL。不要再试。
+- `[X]` **仅阻塞同步预热 1–2 个 Core Shield VIP、把全网 25 VIP 丢给上架后异步扩温**（2026-12-06 `liveries16` 被 4 张真机实测推翻）：虽已点亮部分共享上层，但过审后等十几秒立刻点开市场仍有 2 套边缘 `MISS` 龟速；已升级为 `publishing` 异步状态推进 `NationwidePublishWarmSession` 全网扫温完毕再切 `'approved'` 对外上架。不要退回单/双 VIP 闸门。
+- `[X]` **在持有 `pgxpool` 事务 `tx` 期间调用 `*pgxpool.Pool` 辅助函数**（2026-12-06 并发压测暴露）：`MaxConns = 12` 下 `12` 并发下载全部卡在事务内借第 13 条连接造成 120s 死锁 `500`；已移到 `tx.Commit()` 之后。不要回退。
 - `[X]` **把客户端慢速兜底设成过紧的 `3.5s / 200 KB/s`**：实测极少数冷门省市节点未提前扫中时 `MISS` 全程 ~`2.9–3.3s`（~`0.45 MiB/s`），过紧会导致健康的 EdgeOne 回源误切 VPS `?proxy=1`；已放宽至 `5.0s / 100 KB/s`（预览 `4.0s`）。不要设回过紧阈值。
 - `[X]` **头像与涂装继续绑定共用 `oss_public_base`**：无法单独对涂装执行 CDN 热切，且会把免费版 CDN 的风控与 SLA 风险传导给全站头像加载。不要再试。
 - `[X]` **给 `256×256` 预览图 URL 加上短时有效签名参数**：`LiveryClient.kt:L255` 以 `sha256String(rawUrl)` 作为磁盘缓存文件 key，签名参数变化会导致客户端每 10 分钟 100% 缓存失效重下；短时 URL 鉴权仅适用于 `.aliv` 下载 `302` 目标。不要再试。
@@ -189,14 +196,12 @@ flowchart LR
 
 ## 5. 实测验收与待观察项
 
-- `[V]` **VPS 直连 R2 16 并发上传与 `Approve` 重叠 Core Shield 预热链路（2026-12-06 `liveries16` 线上实测）**：
-  - `16` 并发 R2 PUT（`28.0 MiB / 16` 对象）耗时 `3.401s`（`8.23 MiB/s`），支持安全启用直连绕过宿主机代理；
-  - 客户端 `5` 并发上传 `11.05 MiB`（`8` 槽 + `2` 审核图）至本地 Garage 耗时 `1.464s`（`7.54 MiB/s`）；
-  - `Approve` 同步 16 并发推 R2 + 热备保留 + 重叠 `CoreShieldWarmSession` 耗时 `9.550s`（服务端 `9478.83ms`）。
-- `[V]` **腾讯云 EdgeOne `t=0s` 跨运营商缓存共享与 6 并发下载表现**：
-  - 审批返回 `0ms` 即刻探测：默认 DNS `blob[0]` `0.255s` (`EO=HIT`, `5.10 MiB/s`)；未直接打过的移动节点 `SH-CM` `0.363s` (`HIT`, `3.58 MiB/s`) 与 `GZ-CM` `0.427s` (`HIT`, `3.04 MiB/s`) 均即刻命中共享上层缓存；`BJ-CU` 首次 `MISS` 在 `2.877s` 完成未触发 VPS 回退；
-  - `6` 并发下载全部 `8` 个 `.aliv`（`10.40 MiB`）总计 `1.134s`（`9.17 MiB/s`），期间 `paddock-app-1` HTTP 日志零主下载请求；主动显式测试 `?proxy=1` 从本地 Garage 热备读出 `1.30 MiB` 耗时 `0.267s`（服务端 `14.13ms`）。
-- `[?]` **EdgeOne 免费版长期运行下 `500 GB+` / 纯图片 `.aliv` 负载风控阈值**：依赖线上试跑期间观测 EdgeOne 指标日志与限流情况，若出现限速或封停即刻切至备用域名。
+- `[V]` **`liveries19` 本地真库全网并发模拟压测（`TestLiveryHighLoadEndToEndNationwideSimulation`，2026-12-06）**：
+  - 本地 PG 17 + 真实 TCP Gin + Mock R2 + `25`-VIP EdgeOne 模拟器（含 `1` 慢死节点、429 突发、503 恢复、L2 Shield）：`6` 作者并发传 `6` 套 `32` 图 + `12` 证明、`3` 审核员并发审批，`publishing` 期间市场隐藏；切 `'approved'` 后 `t=0ms` 24 地域客户端与 `12` 并发下载全部一次命中（**`768/768` 预览 `HIT` + `128/128` `.aliv` 下载 `HIT`、`0` 个过审后 R2 回源**，整套端到端压测耗时 `16.67s`）；同期修复了 `MobileLiveryPackDownload` 的 `MaxConns=12` 连接池自死锁。
+- `[V]` **`paddock-api:2.0.0-liveries19` 广州 VPS 真实高强上线实测（2026-12-06）**：
+  - 真实 `4` 作者并发上传 `12` 槽高分图片至本地 Garage 耗时 `0.91s`；审批转 `publishing` 期间完成 `600/600` EdgeOne 预热探测（`failed = 0`）；上架瞬时从全国 `20` 个国内单播 VIP 直拨探测达到 **`240/240` 预览 `100% HIT`** 与 `125/126` `.aliv HIT`，且确认 `43.174.*` 属于 EdgeOne `NX-CT/Public-114` 海外/公共 Anycast 节点（非单播国内边缘）。压测后库表与 R2 零残留（`users=378`、`packs=6`、`items=19`、`stress_subs=0`）。
+- `[V]` **早期 `liveries16` 基准参考**：`16` 并发 R2 PUT `28.0 MiB` `3.401s`（`8.23 MiB/s`）；6 并发下载 8 `.aliv`（`10.40 MiB`）`1.134s`（`9.17 MiB/s`）；显式 `?proxy=1` 从 Garage 读 `1.30 MiB` `0.267s`（服务端 `14.13ms`）。
+- `[?]` **EdgeOne 免费版长期运行下 `500 GB+` / 纯图片 `.aliv` 负载风控阈值及 `43.174.*` Anycast 路由稳定性**：依赖线上试跑期间观测 EdgeOne 指标日志与限流情况，若出现限速或封停即刻切至备用域名。
 - `[?]` **若冷备选用阿里云 CDN / 多吉云回源 R2 Custom Domain 时的 WAF 兼容性**：依赖接入备域名时在 Cloudflare WAF 配置自定义回源 Secret Header 放行规则并做 `curl` 实测，确认无误拦 403。
 
 ---
