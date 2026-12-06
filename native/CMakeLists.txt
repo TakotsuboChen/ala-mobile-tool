@@ -41,5 +41,14 @@ add_library(
 )
 
 find_library(log-lib log)
+find_library(z-lib z)
 
 target_link_libraries(ala-core ${log-lib} shadowhook::shadowhook)
+
+add_library(
+    livery-png
+    SHARED
+    src/livery_png_fast.c
+)
+target_compile_options(livery-png PRIVATE -O3)
+target_link_libraries(livery-png ${z-lib} ${log-lib})

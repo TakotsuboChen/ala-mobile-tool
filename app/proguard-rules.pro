@@ -6,3 +6,6 @@
 -keep class tools.alamobile.mod.NativeBridge {
     native <methods>;
 }
+-keep class tools.alamobile.mod.livery.LiveryNativePng {
+    *;
+}

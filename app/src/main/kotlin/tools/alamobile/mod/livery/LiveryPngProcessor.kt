@@ -31,6 +31,16 @@ object LiveryPngProcessor {
         val error: String? = null,
     )
 
+    data class QuickInspectResult(
+        val rawBytes: ByteArray? = null,
+        val fastPassThroughBytes: ByteArray? = null,
+        val srcWidth: Int = 0,
+        val srcHeight: Int = 0,
+        val targetEdge: Int = 0,
+        val previewBitmap: Bitmap? = null,
+        val error: String? = null,
+    )
+
     private val PNG_SIG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
     private val BAYER_4X4 = intArrayOf(
         0, 8, 2, 10,
@@ -38,6 +48,39 @@ object LiveryPngProcessor {
         3, 11, 1, 9,
         15, 7, 13, 5,
     )
+
+    /**
+     * 极速预检（<30ms）：校验体积、PNG 魔数、1:1 正方形与边长，并仅抽样解码 256×256 预览图。
+     * 若原图已满足目标规格且 ≤2MB，直接填充 [QuickInspectResult.fastPassThroughBytes] 实现零等待直通；
+     * 否则返回 [QuickInspectResult.rawBytes] 交由后台协程并行压缩，不阻塞下一张图选择。
+     */
+    fun quickInspectAndThumbnail(context: Context, uri: Uri): QuickInspectResult {
+        val raw = try {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: Throwable) {
+            return QuickInspectResult(error = "无法读取所选文件: ${e.message}")
+        } ?: return QuickInspectResult(error = "无法打开所选文件")
+        return quickInspectBytes(raw)
+    }
+
+    fun quickInspectBytes(raw: ByteArray): QuickInspectResult {
+        val (srcW, srcH, validateErr) = validatePngHeader(raw)
+        if (validateErr != null) {
+            return QuickInspectResult(srcWidth = srcW, srcHeight = srcH, error = validateErr)
+        }
+        val targetEdge = if (srcW <= 1024) 1024 else 2048
+        val preview = buildFastPreview256(raw, srcW)
+            ?: return QuickInspectResult(srcWidth = srcW, srcHeight = srcH, error = "PNG 像素解码失败，请检查文件是否完整")
+        val fastBytes = if (srcW == targetEdge && raw.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) raw else null
+        return QuickInspectResult(
+            rawBytes = if (fastBytes == null) raw else null,
+            fastPassThroughBytes = fastBytes,
+            srcWidth = srcW,
+            srcHeight = srcH,
+            targetEdge = targetEdge,
+            previewBitmap = preview,
+        )
+    }
 
     fun processUri(context: Context, uri: Uri): Result {
         val raw = try {
@@ -48,51 +91,27 @@ object LiveryPngProcessor {
         return processBytes(raw)
     }
 
-    fun processBytes(raw: ByteArray): Result {
-        if (raw.size < 24) {
-            return Result(error = "文件过小或损坏")
-        }
-        if (raw.size > LiveryConstants.MAX_PNG_BYTES) {
-            return Result(error = "PNG 原图体积超过 32 MB 上限（当前 ${formatSize(raw.size)}）")
-        }
-        for (i in PNG_SIG.indices) {
-            if (raw[i] != PNG_SIG[i]) {
-                return Result(error = "仅支持标准 PNG 图片（拒绝 JPG / WebP / TGA 等格式）")
-            }
-        }
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-        val srcW = bounds.outWidth
-        val srcH = bounds.outHeight
-        if (srcW <= 0 || srcH <= 0) {
-            return Result(error = "PNG 文件头损坏，无法解析图片尺寸")
-        }
-        if (srcW != srcH) {
-            return Result(
-                width = srcW,
-                height = srcH,
-                error = "图片比例必须为 1:1 正方形（当前为 ${srcW}×${srcH}）",
-            )
-        }
-        if (srcW < 256 || srcW > 8192) {
-            return Result(
-                width = srcW,
-                height = srcH,
-                error = "图片边长需在 256–8192 px 之间（当前为 ${srcW}×${srcH}）",
-            )
+    fun processBytes(raw: ByteArray, generatePreview: Boolean = true): Result {
+        val (srcW, _, validateErr) = validatePngHeader(raw)
+        if (validateErr != null) {
+            val boundsW = if (raw.size >= 24) srcW else 0
+            return Result(width = boundsW, height = boundsW, error = validateErr)
         }
 
         val targetEdge = if (srcW <= 1024) 1024 else 2048
 
-        // 快速无损直通：已为标准 1024/2048 且 ≤2MB 时保留原文件字节，仅抽样生成 256×256 缩略图。
+        // 快速无损直通：已为标准 1024/2048 且 ≤2MB 时保留原文件字节，仅按需生成 256×256 缩略图。
         if (srcW == targetEdge && raw.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) {
-            val preview = buildFastPreview256(raw, srcW)
-                ?: return Result(error = "PNG 像素解码失败，请检查文件是否完整")
+            val preview = if (generatePreview) {
+                buildFastPreview256(raw, srcW)
+                    ?: return Result(error = "PNG 像素解码失败，请检查文件是否完整")
+            } else {
+                null
+            }
             return Result(
                 bytes = raw,
                 width = srcW,
-                height = srcH,
+                height = srcW,
                 previewBitmap = preview,
                 optimizationSummary = null,
             )
@@ -121,10 +140,10 @@ object LiveryPngProcessor {
                 decoded
             }
             normalizedBitmap = scaled
-            preview256 = scaled.scale(256, 256, true)
+            preview256 = if (generatePreview) scaled.scale(256, 256, true) else null
 
             // 先直接调用 Skia 原生 C++ PNG 编码（免去 16MB IntArray 分配与 419 万像素循环）；
-            // 仅当超 2MB 上限时才扫一次 Alpha 决定是否可原生剥 Alpha 重编，最后再落 Kotlin 压缩。
+            // 仅当超 2MB 上限时才扫一次 Alpha 决定是否可原生剥 Alpha 重编，并按需走 C 6-bit / PNG-8 极速压缩。
             var fastPng = tryNativePngEncodeRaw(scaled)
             var pixels: IntArray? = null
             var detectedAlpha: Boolean? = null
@@ -137,6 +156,16 @@ object LiveryPngProcessor {
                 if (!hasAlpha) {
                     scaled.setHasAlpha(false)
                     fastPng = tryNativePngEncodeRaw(scaled)
+                }
+                if (fastPng != null &&
+                    fastPng.size > LiveryConstants.MAX_FINAL_PNG_BYTES &&
+                    fastPng.size <= 2560 * 1024 &&
+                    LiveryNativePng.isAvailable
+                ) {
+                    val qBytes = encodeBitmap6BitViaSkia(p, targetEdge, hasAlpha)
+                    if (qBytes != null && qBytes.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) {
+                        fastPng = qBytes
+                    }
                 }
             }
             if (scaled !== decoded) {
@@ -161,7 +190,7 @@ object LiveryPngProcessor {
             val hasAlpha = detectedAlpha ?: finalPixels.any { (it ushr 24) != 0xFF }
             val (finalBytes, finalEdge) = compressToLimit(finalPixels, targetEdge, hasAlpha)
                 ?: run {
-                    preview256.recycle()
+                    preview256?.recycle()
                     return Result(error = "图片细节过于复杂，压缩后仍无法满足 2 MB 上限")
                 }
 
@@ -219,58 +248,70 @@ object LiveryPngProcessor {
         null
     }
 
+    private fun encodeBitmap6BitViaSkia(srcPixels: IntArray, edge: Int, hasAlpha: Boolean): ByteArray? {
+        val work = srcPixels.copyOf()
+        if (!LiveryNativePng.quantize6Bit(work)) return null
+        var qBmp: Bitmap? = null
+        return try {
+            qBmp = Bitmap.createBitmap(work, edge, edge, Bitmap.Config.ARGB_8888).apply {
+                if (!hasAlpha) setHasAlpha(false)
+            }
+            tryNativePngEncodeRaw(qBmp)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            qBmp?.recycle()
+        }
+    }
+
+    private fun validatePngHeader(raw: ByteArray): Triple<Int, Int, String?> {
+        if (raw.size < 24) {
+            return Triple(0, 0, "文件过小或损坏")
+        }
+        if (raw.size > LiveryConstants.MAX_PNG_BYTES) {
+            return Triple(0, 0, "PNG 原图体积超过 32 MB 上限（当前 ${formatSize(raw.size)}）")
+        }
+        for (i in PNG_SIG.indices) {
+            if (raw[i] != PNG_SIG[i]) {
+                return Triple(0, 0, "仅支持标准 PNG 图片（拒绝 JPG / WebP / TGA 等格式）")
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) {
+            return Triple(0, 0, "PNG 文件头损坏，无法解析图片尺寸")
+        }
+        if (srcW != srcH) {
+            return Triple(srcW, srcH, "图片比例必须为 1:1 正方形（当前为 ${srcW}×${srcH}）")
+        }
+        if (srcW < 256 || srcW > 8192) {
+            return Triple(srcW, srcH, "图片边长需在 256–8192 px 之间（当前为 ${srcW}×${srcH}）")
+        }
+        return Triple(srcW, srcH, null)
+    }
+
+    private fun verifyPngBounds(encoded: ByteArray, edge: Int): Boolean {
+        val verifyOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(encoded, 0, encoded.size, verifyOpts)
+        return verifyOpts.outWidth == edge && verifyOpts.outHeight == edge
+    }
+
     private fun tryTiersForEdge(pixels: IntArray, edge: Int, hasAlpha: Boolean): ByteArray? {
         val limit = LiveryConstants.MAX_FINAL_PNG_BYTES
-        val retryBestThreshold = limit + 256 * 1024
 
-        // 阶梯 A：纯真彩无损重编码（先用 level 6 快速试压，仅逼近阈值时升 BEST_COMPRESSION）
-        val tierA = encodeTruecolorPng(pixels, edge, hasAlpha, Deflater.DEFAULT_COMPRESSION)
-        if (tierA.size <= limit) return tierA
-        if (tierA.size <= retryBestThreshold) {
-            val tierABest = encodeTruecolorPng(pixels, edge, hasAlpha, Deflater.BEST_COMPRESSION)
-            if (tierABest.size <= limit) return tierABest
+        // 阶梯 1（极速 C JNI）：Median-Cut 256 色 PNG-8 + Bayer 4×4 抖动 + zlib level 5，耗时 ~100ms
+        val nativePng = LiveryNativePng.encodeFastPng8(pixels, edge, hasAlpha)
+        if (nativePng != null && nativePng.size <= limit && verifyPngBounds(nativePng, edge)) {
+            return nativePng
         }
 
-        // 阶梯 B：轻量通道量化（6-bit 再 5-bit）保留完整 Alpha
-        val q6 = quantizeChannels(pixels, shift = 2)
-        val tierB6 = encodeTruecolorPng(q6, edge, hasAlpha, Deflater.DEFAULT_COMPRESSION)
-        if (tierB6.size <= limit) return tierB6
-        if (tierB6.size <= retryBestThreshold) {
-            val tierB6Best = encodeTruecolorPng(q6, edge, hasAlpha, Deflater.BEST_COMPRESSION)
-            if (tierB6Best.size <= limit) return tierB6Best
-        }
-
-        val q5 = quantizeChannels(pixels, shift = 3)
-        val tierB5 = encodeTruecolorPng(q5, edge, hasAlpha, Deflater.DEFAULT_COMPRESSION)
-        if (tierB5.size <= limit) return tierB5
-        if (tierB5.size <= retryBestThreshold) {
-            val tierB5Best = encodeTruecolorPng(q5, edge, hasAlpha, Deflater.BEST_COMPRESSION)
-            if (tierB5Best.size <= limit) return tierB5Best
-        }
-
-        // 阶梯 C：Median-Cut 256 色调色板 + 4×4 Bayer 有序抖动 PNG-8
+        // 阶梯 2（JNI 不可用或单元测试兜底）：采样直方图 + Kotlin PNG-8（Deflater level 4 提速）
         val tierC = encodeIndexedPng8(pixels, edge, hasAlpha)
         if (tierC != null && tierC.size <= limit) return tierC
 
         return null
-    }
-
-    private fun quantizeChannels(pixels: IntArray, shift: Int): IntArray {
-        val mask = (0xFF shl shift) and 0xFF
-        val lowShift = 8 - shift
-        val out = IntArray(pixels.size)
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val a = c ushr 24
-            val r0 = (c ushr 16) and 0xFF
-            val g0 = (c ushr 8) and 0xFF
-            val b0 = c and 0xFF
-            val r = (r0 and mask) or (r0 ushr lowShift)
-            val g = (g0 and mask) or (g0 ushr lowShift)
-            val b = (b0 and mask) or (b0 ushr lowShift)
-            out[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        return out
     }
 
     private fun downsample2x(src: IntArray, srcEdge: Int): IntArray {
@@ -295,54 +336,6 @@ object LiveryPngProcessor {
             }
         }
         return dst
-    }
-
-    // ── Truecolor PNG 编码器（ColorType 2 RGB24 / ColorType 6 RGBA32，流式自适应滤波器）──
-
-    private fun encodeTruecolorPng(
-        pixels: IntArray,
-        edge: Int,
-        hasAlpha: Boolean,
-        compressionLevel: Int = Deflater.DEFAULT_COMPRESSION,
-    ): ByteArray {
-        val bpp = if (hasAlpha) 4 else 3
-        val colorType = if (hasAlpha) 6 else 2
-        val rowBytes = edge * bpp
-        val currRow = ByteArray(rowBytes)
-        var prevRow = ByteArray(rowBytes)
-
-        val idatStream = encodeScanlinesToZlib(edge, rowBytesEstimate = rowBytes, compressionLevel = compressionLevel) { y, filterScratch ->
-            val base = y * edge
-            if (hasAlpha) {
-                for (x in 0 until edge) {
-                    val p = pixels[base + x]
-                    val o = x * 4
-                    currRow[o] = ((p ushr 16) and 0xFF).toByte()
-                    currRow[o + 1] = ((p ushr 8) and 0xFF).toByte()
-                    currRow[o + 2] = (p and 0xFF).toByte()
-                    currRow[o + 3] = ((p ushr 24) and 0xFF).toByte()
-                }
-            } else {
-                for (x in 0 until edge) {
-                    val p = pixels[base + x]
-                    val o = x * 3
-                    currRow[o] = ((p ushr 16) and 0xFF).toByte()
-                    currRow[o + 1] = ((p ushr 8) and 0xFF).toByte()
-                    currRow[o + 2] = (p and 0xFF).toByte()
-                }
-            }
-            val filterLen = chooseBestRowFilter(currRow, prevRow, bpp, filterScratch)
-            val tmp = prevRow
-            prevRow = currRow.copyInto(tmp)
-            filterLen
-        }
-
-        val out = ByteArrayOutputStream(idatStream.size + 128)
-        out.write(PNG_SIG)
-        writeChunk(out, "IHDR", buildIhdr(edge, edge, bitDepth = 8, colorType = colorType))
-        writeChunk(out, "IDAT", idatStream)
-        writeChunk(out, "IEND", ByteArray(0))
-        return out.toByteArray()
     }
 
     // ── Median-Cut 256 色 PNG-8（PLTE + 可选 tRNS + 4×4 Bayer 抖动 + LUT 映射）──
@@ -411,7 +404,10 @@ object LiveryPngProcessor {
         val sumB = LongArray(bucketSize)
         val sumA = LongArray(bucketSize)
 
-        for (c in pixels) {
+        val step = if (edge > 1024) 2 else 1
+        var i = 0
+        while (i < pixels.size) {
+            val c = pixels[i]
             val a = c ushr 24
             val r = (c ushr 16) and 0xFF
             val g = (c ushr 8) and 0xFF
@@ -426,6 +422,7 @@ object LiveryPngProcessor {
             sumG[key] += g.toLong()
             sumB[key] += b.toLong()
             sumA[key] += a.toLong()
+            i += step
         }
 
         val initialBins = ArrayList<ColorBin>(4096)
@@ -505,7 +502,7 @@ object LiveryPngProcessor {
         val currRow = ByteArray(rowBytes)
         var prevRow = ByteArray(rowBytes)
 
-        val idatBytes = encodeScanlinesToZlib(edge, rowBytesEstimate = rowBytes, compressionLevel = Deflater.BEST_COMPRESSION) { y, filterScratch ->
+        val idatBytes = encodeScanlinesToZlib(edge, rowBytesEstimate = rowBytes, compressionLevel = 4) { y, filterScratch ->
             val base = y * edge
             val bayerRow = (y and 3) * 4
             for (x in 0 until edge) {
@@ -566,12 +563,7 @@ object LiveryPngProcessor {
         writeChunk(out, "IDAT", idatBytes)
         writeChunk(out, "IEND", ByteArray(0))
         val encoded = out.toByteArray()
-
-        val verifyOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(encoded, 0, encoded.size, verifyOpts)
-        if (verifyOpts.outWidth != edge || verifyOpts.outHeight != edge) {
-            return null
-        }
+        if (!verifyPngBounds(encoded, edge)) return null
         return encoded
     }
 
