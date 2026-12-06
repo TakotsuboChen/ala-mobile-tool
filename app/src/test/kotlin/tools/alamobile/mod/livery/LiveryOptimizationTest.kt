@@ -367,4 +367,67 @@ class LiveryOptimizationTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun sortModQueues_pinsClaimedByMeFirstThenPendingThenOthersByCreatedAt() {
+        fun mkSub(id: String, status: String, claimedByMe: Boolean, createdAt: String) = ModSubmissionInfo(
+            id = id,
+            submitterUsername = "u",
+            actionType = "create_pack",
+            targetPackId = null,
+            status = status,
+            category = "fictional",
+            packKind = "pack",
+            era = 1,
+            seasonYear = null,
+            gpName = "",
+            title = id,
+            itemCount = 1,
+            slots = emptyList(),
+            claimedUsername = if (status == "claimed" && !claimedByMe) "other" else "",
+            claimedByMe = claimedByMe,
+            claimExpiresAt = null,
+            createdAt = createdAt,
+        )
+
+        val rawSubs = listOf(
+            mkSub("p2", "pending", claimedByMe = false, "2026-12-06 10:02"),
+            mkSub("o1", "claimed", claimedByMe = false, "2026-12-06 09:50"),
+            mkSub("p1", "pending", claimedByMe = false, "2026-12-06 10:00"),
+            mkSub("me", "claimed", claimedByMe = true, "2026-12-06 10:05"),
+        )
+        assertEquals(listOf("me", "p1", "p2", "o1"), sortModQueueForDisplay(rawSubs).map { it.id })
+
+        fun mkFb(id: String, status: String, claimedByMe: Boolean, createdAt: String) = ModFeedbackInfo(
+            id = id,
+            packId = "p",
+            packTitle = "t",
+            claimedByMe = claimedByMe,
+            reporterId = "r",
+            reporterUsername = "r",
+            content = "c",
+            status = status,
+            handleNote = "",
+            handledUsername = "",
+            penaltyKind = "none",
+            penaltyDays = 0,
+            createdAt = createdAt,
+            updatedAt = createdAt,
+            handledAt = null,
+        )
+
+        val rawFbs = listOf(
+            mkFb("fp2", "pending", claimedByMe = false, "2026-12-06 11:02"),
+            mkFb("fo1", "claimed", claimedByMe = false, "2026-12-06 10:50"),
+            mkFb("fp1", "pending", claimedByMe = false, "2026-12-06 11:00"),
+            mkFb("fme", "claimed", claimedByMe = true, "2026-12-06 11:05"),
+        )
+        assertEquals(listOf("fme", "fp1", "fp2", "fo1"), sortModFeedbacksForDisplay(rawFbs).map { it.id })
+
+        // Releasing fme puts it back between fp1 and fp2 by createdAt
+        val released = rawFbs.map {
+            if (it.id == "fme") it.copy(status = "pending", claimedByMe = false) else it
+        }
+        assertEquals(listOf("fp1", "fp2", "fme", "fo1"), sortModFeedbacksForDisplay(released).map { it.id })
+    }
 }

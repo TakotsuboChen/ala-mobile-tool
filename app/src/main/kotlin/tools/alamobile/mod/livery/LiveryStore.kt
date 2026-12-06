@@ -33,6 +33,34 @@ import java.security.MessageDigest
  * - 游戏进程 `libala-core.so` 直接读取 `trial_override.json`（优先）与 `active_equipped.json`，
  *   在内存中完成 AES-GCM 解密并通过 Unity `Texture2D` / `ImageConversion.LoadImage` 注入。
  */
+internal fun sortModQueueForDisplay(list: List<ModSubmissionInfo>): List<ModSubmissionInfo> =
+    list.sortedWith(
+        compareBy<ModSubmissionInfo>(
+            {
+                when {
+                    it.claimedByMe -> 0
+                    it.status == "pending" -> 1
+                    else -> 2
+                }
+            },
+            { it.createdAt },
+        )
+    )
+
+internal fun sortModFeedbacksForDisplay(list: List<ModFeedbackInfo>): List<ModFeedbackInfo> =
+    list.sortedWith(
+        compareBy<ModFeedbackInfo>(
+            {
+                when {
+                    it.claimedByMe -> 0
+                    it.status == "pending" -> 1
+                    else -> 2
+                }
+            },
+            { it.createdAt },
+        )
+    )
+
 data class LiveryBadgeCounts(
     val downloadedCount: Int = 0,
     val downloadUpdates: Int = 0,
@@ -66,6 +94,25 @@ object LiveryStore {
 
     private val _quota = MutableStateFlow<LiveryQuotaInfo?>(null)
     val quota: StateFlow<LiveryQuotaInfo?> = _quota.asStateFlow()
+
+    private val _downloadsEpoch = MutableStateFlow(0L)
+    val downloadsEpoch: StateFlow<Long> = _downloadsEpoch.asStateFlow()
+
+    private val _remoteMutatedEpoch = MutableStateFlow(0L)
+    val remoteMutatedEpoch: StateFlow<Long> = _remoteMutatedEpoch.asStateFlow()
+
+    private val _modQueueSnapshot = MutableStateFlow<List<ModSubmissionInfo>>(emptyList())
+    val modQueueSnapshot: StateFlow<List<ModSubmissionInfo>> = _modQueueSnapshot.asStateFlow()
+
+    private val _modQueueEpoch = MutableStateFlow(0L)
+    val modQueueEpoch: StateFlow<Long> = _modQueueEpoch.asStateFlow()
+
+    private val _activeTrialState = MutableStateFlow<Pair<String, String>?>(null)
+    val activeTrialState: StateFlow<Pair<String, String>?> = _activeTrialState.asStateFlow()
+
+    fun notifyRemoteMutated() {
+        _remoteMutatedEpoch.update { it + 1L }
+    }
 
     private val NOTABLE_UPLOAD_STATUSES = setOf(
         "approved",
@@ -272,8 +319,27 @@ object LiveryStore {
         }
     }
 
-    fun cacheModQueue(queue: List<ModSubmissionInfo>) = synchronized(lock) {
-        cachedModQueue = queue.toList()
+    fun cacheModQueue(queue: List<ModSubmissionInfo>): Long {
+        val sorted = sortModQueueForDisplay(queue)
+        val nextEpoch: Long
+        synchronized(lock) {
+            cachedModQueue = sorted
+            _modQueueSnapshot.value = sorted
+            nextEpoch = _modQueueEpoch.value + 1L
+            _modQueueEpoch.value = nextEpoch
+        }
+        return nextEpoch
+    }
+
+    fun removeCachedModSubmission(id: String) {
+        val sorted: List<ModSubmissionInfo>
+        synchronized(lock) {
+            sorted = cachedModQueue.filterNot { it.id == id }
+            cachedModQueue = sorted
+            _modQueueSnapshot.value = sorted
+            _modQueueEpoch.value = _modQueueEpoch.value + 1L
+        }
+        updateModPendingFromQueue(sorted)
     }
 
     fun findCachedModSubmission(id: String): ModSubmissionInfo? = synchronized(lock) {
@@ -1058,6 +1124,11 @@ object LiveryStore {
             if (!CrossPkgMailbox.writeAtomic(pkg, MAILBOX_TRIAL_JSON, payload)) ok = false
         }
         pruneUnreferencedTrialBlobs(entries.map { it.blobRelPath }.toSet())
+        if (ok) {
+            _activeTrialState.value = submissionId to title
+        } else {
+            refreshActiveTrialState()
+        }
         return ok
     }
 
@@ -1106,6 +1177,12 @@ object LiveryStore {
     fun readActiveTrialSummary(): Pair<String, String>? {
         val info = readActiveTrialInfo() ?: return null
         return info.submissionId to info.title
+    }
+
+    fun refreshActiveTrialState(): Pair<String, String>? {
+        val summary = readActiveTrialSummary()
+        _activeTrialState.value = summary
+        return summary
     }
 
     fun purgeExpiredTrialIfLocalExpired() {
@@ -1168,6 +1245,7 @@ object LiveryStore {
             CrossPkgMailbox.clear(pkg, MAILBOX_TRIAL_JSON)
             CrossPkgMailbox.clearSubdir(pkg, "liveries/trial_blobs")
         }
+        _activeTrialState.value = null
     }
 
     // ── 持久化与 JSON 编解码 ──
@@ -1216,6 +1294,7 @@ object LiveryStore {
             )
         }
         writeAtomicLocal(File(context.filesDir, DOWNLOADS_FILE), arr.toString())
+        _downloadsEpoch.update { it + 1L }
     }
 
     private fun saveEquippedMapLocked(context: Context, map: Map<String, EquippedSlotRecord>): Boolean {

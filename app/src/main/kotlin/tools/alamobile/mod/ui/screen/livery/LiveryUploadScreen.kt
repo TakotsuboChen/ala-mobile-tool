@@ -1,5 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -50,11 +51,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -362,32 +365,23 @@ internal object LiveryUploadPreviewBridge {
 private val UPLOAD_FILTER_LABELS = listOf("全部", "待审核", "审核中", "审核通过，正在缓存", "已上架", "打回待编辑", "草稿待提交", "草稿已失效", "审核下架", "违规已删除", "已撤回")
 private val UPLOAD_FILTER_VALUES = listOf("all", "pending", "claimed", "publishing", "approved", "rejected_editable", "draft", "draft_expired", "mod_removed", "deleted_violation", "withdrawn")
 
-@Composable
-fun LiveryUploadScreen() {
-    val navigator = LocalNavigator.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+/**
+ * 上传涂装管理页 ViewModel（绑定 `Route.LiveryUpload` 导航条目生命周期）。
+ * 防止点击「已上架」卡片跳入涂装详情或编辑页再返回时，因局部 `remember` 重置触发首帧
+ * `loading` 占位将 `LazyListState` 滚动偏移 clamp 回 0 并丢失筛选条件。
+ */
+internal class LiveryUploadViewModel : ViewModel() {
+    var permissions by mutableStateOf(LiveryStore.currentPermissions())
+    var submissions by mutableStateOf<List<MySubmissionInfo>>(emptyList())
+    var statusFilterIdx by mutableIntStateOf(0)
+    var loadingList by mutableStateOf(true)
+    var everLoaded by mutableStateOf(false)
+    var isRefreshing by mutableStateOf(false)
+    var scrollResetSeq by mutableIntStateOf(0)
+    var lastRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
 
-    var permissions by remember { mutableStateOf(LiveryStore.currentPermissions()) }
-    var submissions by remember { mutableStateOf<List<MySubmissionInfo>>(emptyList()) }
-    var statusFilterIdx by remember { mutableIntStateOf(0) }
-    var loadingList by remember { mutableStateOf(true) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var actionBusyId by remember { mutableStateOf<String?>(null) }
-    var withdrawTargetSub by remember { mutableStateOf<MySubmissionInfo?>(null) }
-    var withdrawMounted by remember { mutableStateOf(false) }
-    var withdrawShow by remember { mutableStateOf(false) }
-    var withdrawBusy by remember { mutableStateOf(false) }
-
-    val filteredSubmissions = remember(submissions, statusFilterIdx) {
-        val code = UPLOAD_FILTER_VALUES[statusFilterIdx]
-        if (code == "all") submissions else submissions.filter { it.status == code }
-    }
-
-    suspend fun refreshList(showSpinner: Boolean = true) {
+    suspend fun refreshList(context: Context, showSpinner: Boolean = true) {
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
         if (showSpinner && submissions.isEmpty()) loadingList = true
         val catRes = withContext(Dispatchers.IO) { LiveryClient.fetchCatalog() }
         val loadedPerms = if (catRes is LiveryClient.Result.Ok) {
@@ -413,18 +407,55 @@ fun LiveryUploadScreen() {
             }
         }
         loadingList = false
+        everLoaded = true
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+    }
+}
+
+@Composable
+fun LiveryUploadScreen() {
+    val navigator = LocalNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+
+    val vm: LiveryUploadViewModel = viewModel { LiveryUploadViewModel() }
+    val listState = rememberLazyListState()
+    var actionBusyId by remember { mutableStateOf<String?>(null) }
+    var withdrawTargetSub by remember { mutableStateOf<MySubmissionInfo?>(null) }
+    var withdrawMounted by remember { mutableStateOf(false) }
+    var withdrawShow by remember { mutableStateOf(false) }
+    var withdrawBusy by remember { mutableStateOf(false) }
+
+    val filteredSubmissions = remember(vm.submissions, vm.statusFilterIdx) {
+        val code = UPLOAD_FILTER_VALUES[vm.statusFilterIdx]
+        if (code == "all") vm.submissions else vm.submissions.filter { it.status == code }
+    }
+
+    var handledScrollResetSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(vm.scrollResetSeq) {
+        if (vm.scrollResetSeq == handledScrollResetSeq) return@LaunchedEffect
+        handledScrollResetSeq = vm.scrollResetSeq
+        listState.requestScrollToItem(0)
     }
 
     LaunchedEffect(Unit) {
-        refreshList(showSpinner = true)
+        val curEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (!vm.everLoaded) {
+            vm.refreshList(context, showSpinner = true)
+        } else if (curEpoch != vm.lastRemoteEpoch) {
+            vm.refreshList(context, showSpinner = false)
+        }
     }
 
-    val hasPublishing = remember(submissions) { submissions.any { it.status == "publishing" } }
+    val hasPublishing = remember(vm.submissions) { vm.submissions.any { it.status == "publishing" } }
     LaunchedEffect(hasPublishing) {
         if (!hasPublishing) return@LaunchedEffect
         while (true) {
             delay(5_000L)
-            refreshList(showSpinner = false)
+            vm.refreshList(context, showSpinner = false)
         }
     }
 
@@ -432,7 +463,7 @@ fun LiveryUploadScreen() {
         navigator.observeResult<Boolean>(RESULT_KEY_UPLOAD_CHANGED).collect { changed ->
             if (changed) {
                 navigator.clearResult(RESULT_KEY_UPLOAD_CHANGED)
-                refreshList(showSpinner = false)
+                vm.refreshList(context, showSpinner = false)
             }
         }
     }
@@ -459,8 +490,8 @@ fun LiveryUploadScreen() {
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    if (permissions.banStatus != "active") {
-                        Toast.makeText(context, permissions.banMessage.ifBlank { "当前账号涂装上传权限受限" }, Toast.LENGTH_LONG).show()
+                    if (vm.permissions.banStatus != "active") {
+                        Toast.makeText(context, vm.permissions.banMessage.ifBlank { "当前账号涂装上传权限受限" }, Toast.LENGTH_LONG).show()
                     } else {
                         navigator.push(Route.LiveryUploadComposer())
                     }
@@ -489,10 +520,15 @@ fun LiveryUploadScreen() {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     OverlaySpinnerPreference(
                         items = remember { UPLOAD_FILTER_LABELS.map { DropdownItem(text = it) } },
-                        selectedIndex = statusFilterIdx,
+                        selectedIndex = vm.statusFilterIdx,
                         title = "上传状态",
                         dialogButtonString = "取消",
-                        onSelectedIndexChange = { statusFilterIdx = it },
+                        onSelectedIndexChange = {
+                            if (vm.statusFilterIdx != it) {
+                                vm.statusFilterIdx = it
+                                vm.scrollResetSeq++
+                            }
+                        },
                     )
                 }
             }
@@ -505,18 +541,22 @@ fun LiveryUploadScreen() {
                 val emptyMinHeight = (maxHeight - 16.dp).coerceAtLeast(220.dp)
                 PullToRefresh(
                     modifier = Modifier.fillMaxSize(),
-                    isRefreshing = isRefreshing,
+                    isRefreshing = vm.isRefreshing,
                     onRefresh = {
-                        isRefreshing = true
+                        vm.isRefreshing = true
                         scope.launch {
-                            refreshList(showSpinner = false)
-                            isRefreshing = false
+                            try {
+                                vm.refreshList(context, showSpinner = false)
+                            } finally {
+                                vm.isRefreshing = false
+                            }
                         }
                     },
                     refreshTexts = LIVERY_REFRESH_TEXTS,
                     topAppBarScrollBehavior = scrollBehavior,
                 ) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .scrollEndHaptic()
@@ -531,11 +571,11 @@ fun LiveryUploadScreen() {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         overscrollEffect = null,
                     ) {
-                        if (permissions.banStatus != "active" && permissions.banMessage.isNotBlank()) {
+                        if (vm.permissions.banStatus != "active" && vm.permissions.banMessage.isNotBlank()) {
                             item(key = "ban_notice") {
                                 Card(modifier = Modifier.fillMaxWidth()) {
                                     Text(
-                                        text = permissions.banMessage,
+                                        text = vm.permissions.banMessage,
                                         color = colorScheme.error,
                                         fontSize = 13.sp,
                                         modifier = Modifier.padding(14.dp),
@@ -544,7 +584,7 @@ fun LiveryUploadScreen() {
                             }
                         }
 
-                        if (loadingList && submissions.isEmpty()) {
+                        if (vm.loadingList && vm.submissions.isEmpty()) {
                             item(key = "loading") {
                                 Box(
                                     modifier = Modifier
@@ -558,7 +598,7 @@ fun LiveryUploadScreen() {
                         } else if (filteredSubmissions.isEmpty()) {
                             item(key = "empty") {
                                 LiveryEmptyState(
-                                    message = if (submissions.isEmpty()) {
+                                    message = if (vm.submissions.isEmpty()) {
                                         "暂无上传记录，点击右下角 + 发布作品"
                                     } else {
                                         "当前筛选条件下暂无上传记录"
@@ -711,10 +751,11 @@ fun LiveryUploadScreen() {
                                                                 actionBusyId = null
                                                                 if (r is LiveryClient.Result.Ok) {
                                                                     Toast.makeText(context, "已撤回上传", Toast.LENGTH_SHORT).show()
-                                                                    refreshList(showSpinner = false)
+                                                                    LiveryStore.notifyRemoteMutated()
+                                                                    vm.refreshList(context, showSpinner = false)
                                                                 } else if (r is LiveryClient.Result.Err) {
                                                                     Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
-                                                                    refreshList(showSpinner = false)
+                                                                    vm.refreshList(context, showSpinner = false)
                                                                 }
                                                             }
                                                         },
@@ -727,8 +768,8 @@ fun LiveryUploadScreen() {
                                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                                         modifier = Modifier.weight(1f),
                                                         onClick = {
-                                                            if (permissions.banStatus != "active") {
-                                                                Toast.makeText(context, permissions.banMessage.ifBlank { "当前账号涂装上传权限受限" }, Toast.LENGTH_LONG).show()
+                                                            if (vm.permissions.banStatus != "active") {
+                                                                Toast.makeText(context, vm.permissions.banMessage.ifBlank { "当前账号涂装上传权限受限" }, Toast.LENGTH_LONG).show()
                                                                 return@TextButton
                                                             }
                                                             if (sub.status == "pending") {
@@ -738,7 +779,8 @@ fun LiveryUploadScreen() {
                                                                     actionBusyId = null
                                                                     when (r) {
                                                                         is LiveryClient.Result.Ok -> {
-                                                                            refreshList(showSpinner = false)
+                                                                            LiveryStore.notifyRemoteMutated()
+                                                                            vm.refreshList(context, showSpinner = false)
                                                                             navigator.push(
                                                                                 Route.LiveryUploadComposer(
                                                                                     prefillSubmissionId = sub.id,
@@ -752,7 +794,7 @@ fun LiveryUploadScreen() {
                                                                         }
                                                                         is LiveryClient.Result.Err -> {
                                                                             Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
-                                                                            refreshList(showSpinner = false)
+                                                                            vm.refreshList(context, showSpinner = false)
                                                                         }
                                                                     }
                                                                 }
@@ -788,8 +830,8 @@ fun LiveryUploadScreen() {
                                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                                         modifier = Modifier.weight(1f),
                                                         onClick = {
-                                                            if (permissions.banStatus != "active") {
-                                                                Toast.makeText(context, permissions.banMessage.ifBlank { "当前账号涂装上传权限受限" }, Toast.LENGTH_LONG).show()
+                                                            if (vm.permissions.banStatus != "active") {
+                                                                Toast.makeText(context, vm.permissions.banMessage.ifBlank { "当前账号涂装上传权限受限" }, Toast.LENGTH_LONG).show()
                                                             } else {
                                                                 navigator.push(
                                                                     Route.LiveryUploadComposer(
@@ -837,7 +879,8 @@ fun LiveryUploadScreen() {
                                 withdrawShow = false
                                 val tip = if (saveToDraft) "已撤回下架并保存至草稿" else "已彻底下架删除"
                                 Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
-                                refreshList(showSpinner = false)
+                                LiveryStore.notifyRemoteMutated()
+                                vm.refreshList(context, showSpinner = false)
                             }
                             is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
                         }
@@ -1808,74 +1851,54 @@ fun LiveryUploadComposerScreen(
                     }
 
                     if (curTeam != null && activeEditEra != null) {
-                        val slotRows = listOf(
-                            listOf(LiveryConstants.SLOT_LIVERY, LiveryConstants.SLOT_SUIT),
-                            listOf(LiveryConstants.SLOT_HELMET_1, LiveryConstants.SLOT_HELMET_2),
-                        )
                         item(key = "team_slots_${activeEditEra}_${curTeam.teamId}") {
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    slotRows.forEach { rowSlots ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            rowSlots.forEach { slotType ->
-                                                val sKey = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, slotType)
-                                                val picked = vm.localPickedFiles[sKey]
-                                                val staged = vm.remoteStagedSlots[sKey]
-                                                val inherited = if (sKey !in vm.deletedInheritedKeys) vm.inheritedSlots[sKey] else null
-                                                LiveryUploadSlotGridCell(
-                                                    modifier = Modifier.weight(1f),
-                                                    slotType = slotType,
-                                                    picked = picked,
-                                                    staged = staged,
-                                                    inherited = inherited,
-                                                    onPick = {
-                                                        if (blockedByExistingPack) {
-                                                            openExistingPackDialog()
-                                                        } else if (cat == "fictional" && vm.fictionalKindIdx == 1 && allKeys.isNotEmpty() && sKey !in allKeys) {
-                                                            Toast.makeText(
-                                                                context,
-                                                                "虚构单张涂装每次只能选择 1 个槽位，请先移除已选槽位",
-                                                                Toast.LENGTH_LONG,
-                                                            ).show()
-                                                        } else {
-                                                            pendingPickTarget = Triple(activeEditEra, curTeam.teamId, slotType)
-                                                            pickerTrigger++
-                                                        }
-                                                    },
-                                                    onRemove = {
-                                                        if (blockedByExistingPack) {
-                                                            openExistingPackDialog()
-                                                        } else if (picked != null) {
-                                                            vm.slotCompressJobs.remove(sKey)?.cancel()
-                                                            vm.localPickedFiles.remove(sKey)
-                                                            if (staged == null && inherited == null) {
-                                                                vm.inheritedFlagOverrides.remove(sKey)
-                                                            }
-                                                            triggerImmediateDraftSync()
-                                                        } else if (staged != null) {
-                                                            vm.remoteStagedSlots.remove(sKey)
-                                                            triggerImmediateDraftSync { sid ->
-                                                                withContext(Dispatchers.IO) { LiveryClient.deleteDraftSlot(sid, sKey) }
-                                                            }
-                                                        } else if (inherited != null) {
-                                                            vm.deletedInheritedKeys[sKey] = true
-                                                            vm.inheritedFlagOverrides.remove(sKey)
-                                                            triggerImmediateDraftSync()
-                                                        }
-                                                    },
-                                                )
-                                            }
+                            LiveryDynamicSlotGridCard(slotTypes = LIVERY_SLOT_ORDER) { slotType, cellModifier ->
+                                val sKey = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, slotType)
+                                val picked = vm.localPickedFiles[sKey]
+                                val staged = vm.remoteStagedSlots[sKey]
+                                val inherited = if (sKey !in vm.deletedInheritedKeys) vm.inheritedSlots[sKey] else null
+                                LiveryUploadSlotGridCell(
+                                    modifier = cellModifier,
+                                    slotType = slotType,
+                                    picked = picked,
+                                    staged = staged,
+                                    inherited = inherited,
+                                    onPick = {
+                                        if (blockedByExistingPack) {
+                                            openExistingPackDialog()
+                                        } else if (cat == "fictional" && vm.fictionalKindIdx == 1 && allKeys.isNotEmpty() && sKey !in allKeys) {
+                                            Toast.makeText(
+                                                context,
+                                                "虚构单张涂装每次只能选择 1 个槽位，请先移除已选槽位",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        } else {
+                                            pendingPickTarget = Triple(activeEditEra, curTeam.teamId, slotType)
+                                            pickerTrigger++
                                         }
-                                    }
-                                }
+                                    },
+                                    onRemove = {
+                                        if (blockedByExistingPack) {
+                                            openExistingPackDialog()
+                                        } else if (picked != null) {
+                                            vm.slotCompressJobs.remove(sKey)?.cancel()
+                                            vm.localPickedFiles.remove(sKey)
+                                            if (staged == null && inherited == null) {
+                                                vm.inheritedFlagOverrides.remove(sKey)
+                                            }
+                                            triggerImmediateDraftSync()
+                                        } else if (staged != null) {
+                                            vm.remoteStagedSlots.remove(sKey)
+                                            triggerImmediateDraftSync { sid ->
+                                                withContext(Dispatchers.IO) { LiveryClient.deleteDraftSlot(sid, sKey) }
+                                            }
+                                        } else if (inherited != null) {
+                                            vm.deletedInheritedKeys[sKey] = true
+                                            vm.inheritedFlagOverrides.remove(sKey)
+                                            triggerImmediateDraftSync()
+                                        }
+                                    },
+                                )
                             }
                         }
 
@@ -2234,6 +2257,7 @@ fun LiveryUploadComposerScreen(
                                         exitBusy = false
                                     }
                                     exitDialogShow = false
+                                    LiveryStore.notifyRemoteMutated()
                                     navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
                                 }
                             },
@@ -2259,6 +2283,7 @@ fun LiveryUploadComposerScreen(
                                         exitBusy = false
                                     }
                                     exitDialogShow = false
+                                    LiveryStore.notifyRemoteMutated()
                                     navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
                                 }
                             },
@@ -2505,13 +2530,6 @@ fun LiveryUploadPreviewScreen() {
 
     BackHandler(enabled = submitting) {}
 
-    val slotRows = remember {
-        listOf(
-            listOf(LiveryConstants.SLOT_LIVERY, LiveryConstants.SLOT_SUIT),
-            listOf(LiveryConstants.SLOT_HELMET_1, LiveryConstants.SLOT_HELMET_2),
-        )
-    }
-
     Scaffold(
         topBar = {
             BlurredBar(backdrop) {
@@ -2709,6 +2727,7 @@ fun LiveryUploadPreviewScreen() {
                                                 }
                                                 LiveryUploadPreviewBridge.activePayload = null
                                                 Toast.makeText(context, "已提交涂装审核队列", Toast.LENGTH_SHORT).show()
+                                                LiveryStore.notifyRemoteMutated()
                                                 navigator.pop()
                                                 navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
                                             } else if (subRes is LiveryClient.Result.Err) {
@@ -2868,44 +2887,28 @@ fun LiveryUploadPreviewScreen() {
                         team.teamName
                     }
                     LiveryTeamSectionHeader(title = headerTitle)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            slotRows.forEach { rowSlots ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    rowSlots.forEach { slotType ->
-                                        val sKey = LiveryConstants.slotKey(team.era, team.teamId, slotType)
-                                        val picked = payload.localPickedSnapshot[sKey]
-                                        val staged = payload.remoteStagedSnapshot[sKey]
-                                        val inherited = payload.inheritedSnapshot[sKey]
-                                        val remoteUrl = when {
-                                            picked != null -> null
-                                            staged != null -> staged.previewUrl
-                                            inherited != null -> inherited.previewUrl
-                                            else -> null
-                                        }
-                                        val reqAuth = picked == null && staged != null
-                                        LiveryPreviewSlotGridCell(
-                                            modifier = Modifier.weight(1f),
-                                            slotType = slotType,
-                                            hasContent = picked != null || staged != null || inherited != null,
-                                            bitmap = picked?.previewBitmap,
-                                            remoteUrl = remoteUrl,
-                                            requiresAuth = reqAuth,
-                                            paintMetallic = picked?.paintMetallic ?: staged?.paintMetallic ?: inherited?.paintMetallic ?: 0,
-                                            finishMatte = picked?.finishMatte ?: staged?.finishMatte ?: inherited?.finishMatte ?: 0,
-                                        )
-                                    }
-                                }
-                            }
+                    LiveryDynamicSlotGridCard(slotTypes = LIVERY_SLOT_ORDER) { slotType, cellModifier ->
+                        val sKey = LiveryConstants.slotKey(team.era, team.teamId, slotType)
+                        val picked = payload.localPickedSnapshot[sKey]
+                        val staged = payload.remoteStagedSnapshot[sKey]
+                        val inherited = payload.inheritedSnapshot[sKey]
+                        val remoteUrl = when {
+                            picked != null -> null
+                            staged != null -> staged.previewUrl
+                            inherited != null -> inherited.previewUrl
+                            else -> null
                         }
+                        val reqAuth = picked == null && staged != null
+                        LiveryPreviewSlotGridCell(
+                            modifier = cellModifier,
+                            slotType = slotType,
+                            hasContent = picked != null || staged != null || inherited != null,
+                            bitmap = picked?.previewBitmap,
+                            remoteUrl = remoteUrl,
+                            requiresAuth = reqAuth,
+                            paintMetallic = picked?.paintMetallic ?: staged?.paintMetallic ?: inherited?.paintMetallic ?: 0,
+                            finishMatte = picked?.finishMatte ?: staged?.finishMatte ?: inherited?.finishMatte ?: 0,
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
                 }

@@ -1,5 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +91,48 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
+/**
+ * 涂装详情页 ViewModel（绑定 `Route.LiveryDetail(packId)` 导航条目生命周期）。
+ * 防止点击「编辑涂装」进入上传编辑页再返回时，因局部状态清空依赖内存 LRU 或 `localRecord`
+ * 为空导致按钮短暂闪烁成「下载涂装」及滚动位置重置隐患。
+ */
+internal class LiveryDetailViewModel(val packId: String) : ViewModel() {
+    var detail by mutableStateOf(LiveryClient.peekPackDetail(packId))
+    var localRecord by mutableStateOf<DownloadedPackRecord?>(null)
+    var loading by mutableStateOf(detail == null)
+    var everLoaded by mutableStateOf(false)
+    var errorMsg by mutableStateOf<String?>(null)
+    var lastDownloadsEpoch by mutableLongStateOf(LiveryStore.downloadsEpoch.value)
+    var lastRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
+
+    suspend fun refreshLocal(context: Context) {
+        localRecord = withContext(Dispatchers.IO) {
+            LiveryStore.loadDownloads(context).firstOrNull { it.packId == packId }
+        }
+        lastDownloadsEpoch = LiveryStore.downloadsEpoch.value
+    }
+
+    suspend fun loadDetail(context: Context) {
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (!everLoaded) {
+            LiveryClient.peekPackDetail(packId)?.let { cachedDetail ->
+                detail = cachedDetail
+                loading = false
+            }
+        }
+        refreshLocal(context)
+        if (detail == null) loading = true
+        val res = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId, context = context) }
+        loading = false
+        everLoaded = true
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        when (res) {
+            is LiveryClient.Result.Ok -> detail = res.data
+            is LiveryClient.Result.Err -> if (detail == null) errorMsg = res.message
+        }
+    }
+}
+
 @Composable
 fun LiveryDetailScreen(packId: String) {
     val navigator = LocalNavigator.current
@@ -95,10 +142,8 @@ fun LiveryDetailScreen(packId: String) {
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
     val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
-    var detail by remember(packId) { mutableStateOf(LiveryClient.peekPackDetail(packId)) }
-    var localRecord by remember(packId) { mutableStateOf<DownloadedPackRecord?>(null) }
-    var loading by remember(packId) { mutableStateOf(detail == null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val vm: LiveryDetailViewModel = viewModel(key = packId) { LiveryDetailViewModel(packId) }
+    val listState = rememberLazyListState()
     var downloading by remember { mutableStateOf(false) }
     var dlProgress by remember { mutableStateOf("") }
 
@@ -133,24 +178,18 @@ fun LiveryDetailScreen(packId: String) {
 
     val quotaFlowState = rememberLiveryQuotaFlowState()
 
-    suspend fun refreshLocal() {
-        localRecord = withContext(Dispatchers.IO) {
-            LiveryStore.loadDownloads(context).firstOrNull { it.packId == packId }
-        }
-    }
-
     LaunchedEffect(packId) {
-        LiveryClient.peekPackDetail(packId)?.let { cachedDetail ->
-            detail = cachedDetail
-            loading = false
-        }
-        refreshLocal()
-        if (detail == null) loading = true
-        val res = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId, context = context) }
-        loading = false
-        when (res) {
-            is LiveryClient.Result.Ok -> detail = res.data
-            is LiveryClient.Result.Err -> if (detail == null) errorMsg = res.message
+        val curDlEpoch = LiveryStore.downloadsEpoch.value
+        val curRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (!vm.everLoaded) {
+            vm.loadDetail(context)
+        } else {
+            if (curDlEpoch != vm.lastDownloadsEpoch) {
+                vm.refreshLocal(context)
+            }
+            if (curRemoteEpoch != vm.lastRemoteEpoch) {
+                vm.loadDetail(context)
+            }
         }
     }
 
@@ -177,20 +216,20 @@ fun LiveryDetailScreen(packId: String) {
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
-            val d = detail
-            if (loading && d == null) {
+            val d = vm.detail
+            if (vm.loading && d == null) {
                 Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
                     InfiniteProgressIndicator()
                 }
             } else if (d == null) {
                 LiveryEmptyState(
-                    message = errorMsg ?: "加载详情失败",
+                    message = vm.errorMsg ?: "加载详情失败",
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
                 )
             } else {
-                val local = localRecord
+                val local = vm.localRecord
                 val needsUpdate = local != null && d.bundleVersion > local.downloadedVersion
                 val isOriginalFictional = d.category == "fictional" && d.isOriginal
                 val itemByKey = remember(d.items) {
@@ -204,6 +243,7 @@ fun LiveryDetailScreen(packId: String) {
                 val contributorsText = d.contributors.ifEmpty { listOf(d.ownerUsername) }.joinToString("、")
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .scrollEndHaptic()
@@ -276,9 +316,10 @@ fun LiveryDetailScreen(packId: String) {
                                             }
                                             when (r) {
                                                 is LiveryClient.Result.Ok -> {
-                                                    localRecord = r.data.record
-                                                    detail = detail?.copy(
-                                                        bundleVersion = maxOf(detail?.bundleVersion ?: 1L, r.data.record.downloadedVersion),
+                                                    vm.localRecord = r.data.record
+                                                    vm.lastDownloadsEpoch = LiveryStore.downloadsEpoch.value
+                                                    vm.detail = vm.detail?.copy(
+                                                        bundleVersion = maxOf(vm.detail?.bundleVersion ?: 1L, r.data.record.downloadedVersion),
                                                         myDownloadedVersion = r.data.record.downloadedVersion,
                                                         hasUpdate = false,
                                                     )
@@ -417,8 +458,8 @@ fun LiveryDetailScreen(packId: String) {
         }
     }
 
-    if (feedbackChoiceMounted && detail != null) {
-        val d = detail!!
+    if (feedbackChoiceMounted && vm.detail != null) {
+        val d = vm.detail!!
         OverlayDialog(
             show = feedbackChoiceShow,
             onDismissRequest = { feedbackChoiceShow = false },
@@ -478,8 +519,8 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
-    if (feedbackInputMounted && detail != null) {
-        val d = detail!!
+    if (feedbackInputMounted && vm.detail != null) {
+        val d = vm.detail!!
         OverlayDialog(
             show = feedbackInputShow,
             onDismissRequest = { if (!submittingFeedback) feedbackInputShow = false },
@@ -532,6 +573,7 @@ fun LiveryDetailScreen(packId: String) {
                                 when (r) {
                                     is LiveryClient.Result.Ok -> {
                                         feedbackInputShow = false
+                                        LiveryStore.notifyRemoteMutated()
                                         Toast.makeText(context, "反馈已提交，审核员将尽快核查", Toast.LENGTH_SHORT).show()
                                     }
                                     is LiveryClient.Result.Err -> {
@@ -546,8 +588,8 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
-    if (ownChoiceMounted && detail != null) {
-        val d = detail!!
+    if (ownChoiceMounted && vm.detail != null) {
+        val d = vm.detail!!
         OverlayDialog(
             show = ownChoiceShow,
             onDismissRequest = { ownChoiceShow = false },
@@ -606,8 +648,8 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
-    if (ownWithdrawMounted && detail != null) {
-        val d = detail!!
+    if (ownWithdrawMounted && vm.detail != null) {
+        val d = vm.detail!!
         LiveryWithdrawPackDialog(
             show = ownWithdrawShow,
             packTitle = d.title,
@@ -627,6 +669,8 @@ fun LiveryDetailScreen(packId: String) {
                                 ownWithdrawShow = false
                                 val tip = if (saveToDraft) "已撤回下架并保存至草稿" else "已彻底下架删除该涂装"
                                 Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                                LiveryClient.invalidatePackDetail(d.id)
+                                LiveryStore.notifyRemoteMutated()
                                 navigator.pop()
                             }
                             is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
@@ -639,8 +683,8 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
-    if (modChoiceMounted && detail != null) {
-        val d = detail!!
+    if (modChoiceMounted && vm.detail != null) {
+        val d = vm.detail!!
         val isOrigChoice = d.category == "fictional" && d.isOriginal
         OverlayDialog(
             show = modChoiceShow,
@@ -722,8 +766,8 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
-    if (modAuthorFbMounted && detail != null) {
-        val d = detail!!
+    if (modAuthorFbMounted && vm.detail != null) {
+        val d = vm.detail!!
         OverlayDialog(
             show = modAuthorFbShow,
             onDismissRequest = { if (!modAuthorFbBusy) modAuthorFbShow = false },
@@ -747,11 +791,6 @@ fun LiveryDetailScreen(packId: String) {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "请说明需要作者核查或修改的内容（将直达原作者反馈中心）：",
-                            fontSize = 13.5.sp,
-                            color = colorScheme.onSurface,
-                        )
                         TextField(
                             value = modAuthorFbText,
                             onValueChange = { modAuthorFbText = it },
@@ -787,6 +826,7 @@ fun LiveryDetailScreen(packId: String) {
                                         when (r) {
                                             is LiveryClient.Result.Ok -> {
                                                 modAuthorFbShow = false
+                                                LiveryStore.notifyRemoteMutated()
                                                 Toast.makeText(context, "已发送给作者处理", Toast.LENGTH_SHORT).show()
                                             }
                                             is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
@@ -803,8 +843,8 @@ fun LiveryDetailScreen(packId: String) {
         )
     }
 
-    if (modRulingMounted && detail != null) {
-        val d = detail!!
+    if (modRulingMounted && vm.detail != null) {
+        val d = vm.detail!!
         val isOrigPack = d.category == "fictional" && d.isOriginal
         val canPunish = isOrigPack || (d.uniqueContributorCount == 1 && !d.isSoleContributorSelf)
         val effectiveAction = if (canPunish && modRulingActionIdx == 1) "punish" else "withdraw"
@@ -841,25 +881,10 @@ fun LiveryDetailScreen(packId: String) {
                                 onSelectedIndexChange = { modRulingActionIdx = it },
                                 renderInRootScaffold = false,
                             )
-                        } else {
-                            Text(
-                                text = if (!isOrigPack && d.isSoleContributorSelf) {
-                                    "当前常规/特殊涂装全部槽位由您本人贡献，仅可执行撤回下架。"
-                                } else {
-                                    "该常规/特殊涂装包含多位贡献者（当前 ${d.uniqueContributorCount} 人），按规则仅可执行撤回下架，不对单一账号记罚。"
-                                },
-                                fontSize = 12.5.sp,
-                                color = colorScheme.onSurfaceVariantSummary,
-                            )
                         }
 
                         if (effectiveAction == "withdraw") {
                             if (!isOrigPack) {
-                                Text(
-                                    text = "选择撤回下架后槽位处理方式：",
-                                    fontSize = 13.sp,
-                                    color = colorScheme.onSurface,
-                                )
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(true to "保存到我的草稿", false to "彻底删除").forEach { (saveDraft, label) ->
                                         val selected = modRulingSaveToDraft == saveDraft
@@ -893,12 +918,6 @@ fun LiveryDetailScreen(packId: String) {
                                         }
                                     }
                                 }
-                            } else {
-                                Text(
-                                    text = "撤回下架将直接移除该原创涂装并通知作者。",
-                                    fontSize = 13.sp,
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                )
                             }
                             TextField(
                                 value = modRulingReason,
@@ -983,6 +1002,8 @@ fun LiveryDetailScreen(packId: String) {
                                                     else -> "已撤回下架该涂装"
                                                 }
                                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                LiveryClient.invalidatePackDetail(d.id)
+                                                LiveryStore.notifyRemoteMutated()
                                                 navigator.pop()
                                             }
                                             is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()

@@ -1,5 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,9 +58,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,8 +79,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +98,8 @@ import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.isContainerLandscape
+import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -140,6 +149,216 @@ private val DOWNLOAD_BADGE_BG = Color.Black.copy(alpha = 0.56f)
 private val DOWNLOAD_BADGE_SHAPE = RoundedCornerShape(8.dp)
 private val CARD_TABULAR_STYLE = TextStyle(fontFeatureSettings = "tnum")
 
+/**
+ * 涂装主页及市场页 ViewModel（绑定 `Route.Livery` 导航条目生命周期）。
+ * 防止点击涂装卡片跳入详情再返回时：
+ * - 无条件执行 `gridState.requestScrollToItem(0)` 强制回顶；
+ * - 局部 `remember` 被销毁导致搜索词、筛选条件、已翻页结果、审核入口与试用槽横幅闪烁/丢失。
+ */
+internal class LiveryMainViewModel : ViewModel() {
+    var permissions by mutableStateOf(LiveryStore.currentPermissions())
+    var activeTrialTitle by mutableStateOf<String?>(null)
+    var mainBootstrapped by mutableStateOf(false)
+    var lastBootRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
+
+    private val initialWarm = LiveryClient.peekInMemoryHomeMarket()
+    var searchInput by mutableStateOf("")
+    var committedQuery by mutableStateOf("")
+    // sortIdx: 0=相关性(搜索默认), 1=更新时间, 2=下载量(市场默认)
+    var sortIdx by mutableIntStateOf(2)
+    var typeIdx by mutableIntStateOf(0)
+    var eraIdx by mutableIntStateOf(0)
+    var userPinnedSort by mutableStateOf(false)
+
+    var items by mutableStateOf(initialWarm?.items ?: emptyList())
+    var total by mutableIntStateOf(initialWarm?.total ?: 0)
+    var loading by mutableStateOf(items.isEmpty())
+    var everLoaded by mutableStateOf(false)
+    var isRefreshing by mutableStateOf(false)
+    var loadingMore by mutableStateOf(false)
+    var errorMsg by mutableStateOf<String?>(null)
+    var loadedFilterSig by mutableStateOf<String?>(null)
+    var scrollResetSeq by mutableIntStateOf(0)
+    var marketEpoch by mutableIntStateOf(0)
+    var lastMarketRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
+
+    private var bootstrapJob: Job? = null
+    private var firstPageJob: Job? = null
+    private var loadMoreJob: Job? = null
+
+    fun syncTrialBannerOnly() {
+        viewModelScope.launch {
+            activeTrialTitle = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary()?.second }
+        }
+    }
+
+    fun bootstrap(context: Context, checkDownloadUpdates: Boolean) {
+        val appContext = context.applicationContext
+        lastBootRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        mainBootstrapped = true
+        bootstrapJob?.cancel()
+        bootstrapJob = viewModelScope.launch {
+            if (checkDownloadUpdates) {
+                launch {
+                    delay(180)
+                    withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
+                    withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(appContext) }
+                    withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
+                }
+            }
+            launch {
+                activeTrialTitle = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary()?.second }
+            }
+            launch {
+                when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchCatalog(appContext) }) {
+                    is LiveryClient.Result.Ok -> {
+                        permissions = r.data.permissions
+                        withContext(Dispatchers.IO) {
+                            LiveryStore.reconcileTrialOverride(
+                                isModerator = r.data.permissions.isModerator,
+                                activeClaimedSubId = r.data.permissions.activeClaimedSubmissionId,
+                                activeClaimExpiresAtMs = r.data.permissions.activeClaimExpiresAtMs,
+                            )
+                            activeTrialTitle = LiveryStore.readActiveTrialSummary()?.second
+                            LiveryStore.updateUploadBadge(appContext, permissions = r.data.permissions)
+                        }
+                        if (r.data.permissions.isModerator) {
+                            LiveryStore.updateModPendingFromCatalog(
+                                subsCount = r.data.permissions.modPendingSubmissions,
+                                feedbacksCount = r.data.permissions.modPendingFeedbacks,
+                                totalCount = r.data.permissions.modPendingCount,
+                            )
+                            launch {
+                                when (val qRes = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }) {
+                                    is LiveryClient.Result.Ok -> {
+                                        LiveryStore.cacheModQueue(qRes.data)
+                                        LiveryStore.updateModPendingFromQueue(qRes.data)
+                                    }
+                                    is LiveryClient.Result.Err -> Unit
+                                }
+                            }
+                            launch {
+                                when (val fbModRes = withContext(Dispatchers.IO) { LiveryClient.fetchModFeedbacks("pending") }) {
+                                    is LiveryClient.Result.Ok -> LiveryStore.updateModPendingFeedbacksFromQueue(fbModRes.data)
+                                    is LiveryClient.Result.Err -> Unit
+                                }
+                            }
+                        } else {
+                            LiveryStore.updateModPendingFromCatalog(0, 0, 0)
+                        }
+                    }
+                    is LiveryClient.Result.Err -> Unit
+                }
+            }
+            launch {
+                delay(220)
+                when (val subRes = withContext(Dispatchers.IO) { LiveryClient.fetchMySubmissions() }) {
+                    is LiveryClient.Result.Ok -> {
+                        withContext(Dispatchers.IO) {
+                            LiveryStore.updateUploadBadge(appContext, submissions = subRes.data)
+                        }
+                    }
+                    is LiveryClient.Result.Err -> Unit
+                }
+            }
+            launch {
+                delay(260)
+                when (val fbRes = withContext(Dispatchers.IO) { LiveryClient.fetchMyFeedbacks() }) {
+                    is LiveryClient.Result.Ok -> {
+                        withContext(Dispatchers.IO) {
+                            LiveryStore.updateFeedbackBadge(appContext, fbRes.data.sentItems, fbRes.data.receivedItems)
+                        }
+                    }
+                    is LiveryClient.Result.Err -> Unit
+                }
+            }
+        }
+    }
+
+    fun loadInitial(context: Context, showSpinner: Boolean = true, forceRefresh: Boolean = false) {
+        val appContext = context.applicationContext
+        val epoch = ++marketEpoch
+        firstPageJob?.cancel()
+        loadMoreJob?.cancel()
+        loadingMore = false
+        lastMarketRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (showSpinner && items.isEmpty()) loading = true
+        errorMsg = null
+
+        val querySnap = committedQuery
+        val sortSnap = SORT_VALUES[sortIdx]
+        val typeSnap = TYPE_VALUES[typeIdx]
+        val eraSnap = ERA_VALUES[eraIdx]
+
+        firstPageJob = viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                LiveryClient.fetchMarket(
+                    query = querySnap,
+                    sort = sortSnap,
+                    type = typeSnap,
+                    era = eraSnap,
+                    offset = 0,
+                    limit = 20,
+                    forceRefresh = forceRefresh,
+                    context = appContext,
+                )
+            }
+            if (epoch != marketEpoch) return@launch
+            loading = false
+            isRefreshing = false
+            everLoaded = true
+            when (res) {
+                is LiveryClient.Result.Ok -> {
+                    items = res.data.items
+                    total = res.data.total
+                }
+                is LiveryClient.Result.Err -> errorMsg = res.message
+            }
+        }
+    }
+
+    fun refresh(context: Context) {
+        isRefreshing = true
+        loadInitial(context = context, showSpinner = false, forceRefresh = true)
+    }
+
+    fun loadMore(context: Context) {
+        if (!everLoaded || loading || loadingMore || items.size >= total) return
+        val appContext = context.applicationContext
+        val epoch = marketEpoch
+        val offset = items.size
+        val querySnap = committedQuery
+        val sortSnap = SORT_VALUES[sortIdx]
+        val typeSnap = TYPE_VALUES[typeIdx]
+        val eraSnap = ERA_VALUES[eraIdx]
+
+        loadingMore = true
+        loadMoreJob = viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    LiveryClient.fetchMarket(
+                        query = querySnap,
+                        sort = sortSnap,
+                        type = typeSnap,
+                        era = eraSnap,
+                        offset = offset,
+                        limit = 20,
+                        context = appContext,
+                    )
+                }
+                if (epoch != marketEpoch) return@launch
+                if (res is LiveryClient.Result.Ok) {
+                    val existingIds = items.asSequence().map { it.id }.toHashSet()
+                    items = items + res.data.items.filter { it.id !in existingIds }
+                    total = res.data.total
+                }
+            } finally {
+                if (epoch == marketEpoch) loadingMore = false
+            }
+        }
+    }
+}
+
 @Composable
 fun LiveryMainScreen() {
     val navigator = LocalNavigator.current
@@ -150,12 +369,11 @@ fun LiveryMainScreen() {
     val backdrop = rememberBlurBackdrop(enableBlur)
     val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
+    val vm: LiveryMainViewModel = viewModel { LiveryMainViewModel() }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { LiveryBottomTab.entries.size })
     val selectedTab by remember { derivedStateOf { pagerState.currentPage } }
 
     // Permissions & catalog state.
-    var permissions by remember { mutableStateOf(LiveryPermissions()) }
-    var activeTrialTitle by remember { mutableStateOf<String?>(null) }
     val badges by LiveryStore.badges.collectAsStateWithLifecycle()
     val quota by LiveryStore.quota.collectAsStateWithLifecycle()
     val quotaFlowState = rememberLiveryQuotaFlowState()
@@ -165,80 +383,17 @@ fun LiveryMainScreen() {
     var guideShow by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (!LiveryStore.hasAcceptedGuide(context)) {
-            guideMounted = true
-            guideShow = true
-        }
-        launch {
-            delay(180)
-            withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(context) }
-            withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-            withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(context) }
-        }
-        launch {
-            activeTrialTitle = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary()?.second }
-        }
-        launch {
-            when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchCatalog(context) }) {
-                is LiveryClient.Result.Ok -> {
-                    permissions = r.data.permissions
-                    withContext(Dispatchers.IO) {
-                        LiveryStore.reconcileTrialOverride(
-                            isModerator = r.data.permissions.isModerator,
-                            activeClaimedSubId = r.data.permissions.activeClaimedSubmissionId,
-                            activeClaimExpiresAtMs = r.data.permissions.activeClaimExpiresAtMs,
-                        )
-                        activeTrialTitle = LiveryStore.readActiveTrialSummary()?.second
-                        LiveryStore.updateUploadBadge(context, permissions = r.data.permissions)
-                    }
-                    if (r.data.permissions.isModerator) {
-                        LiveryStore.updateModPendingFromCatalog(
-                            subsCount = r.data.permissions.modPendingSubmissions,
-                            feedbacksCount = r.data.permissions.modPendingFeedbacks,
-                            totalCount = r.data.permissions.modPendingCount,
-                        )
-                        launch {
-                            when (val qRes = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }) {
-                                is LiveryClient.Result.Ok -> {
-                                    LiveryStore.cacheModQueue(qRes.data)
-                                    LiveryStore.updateModPendingFromQueue(qRes.data)
-                                }
-                                is LiveryClient.Result.Err -> Unit
-                            }
-                        }
-                        launch {
-                            when (val fbModRes = withContext(Dispatchers.IO) { LiveryClient.fetchModFeedbacks("pending") }) {
-                                is LiveryClient.Result.Ok -> LiveryStore.updateModPendingFeedbacksFromQueue(fbModRes.data)
-                                is LiveryClient.Result.Err -> Unit
-                            }
-                        }
-                    } else {
-                        LiveryStore.updateModPendingFromCatalog(0, 0, 0)
-                    }
-                }
-                is LiveryClient.Result.Err -> Unit
+        val curRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (!vm.mainBootstrapped) {
+            if (!LiveryStore.hasAcceptedGuide(context)) {
+                guideMounted = true
+                guideShow = true
             }
-        }
-        launch {
-            delay(220)
-            when (val subRes = withContext(Dispatchers.IO) { LiveryClient.fetchMySubmissions() }) {
-                is LiveryClient.Result.Ok -> {
-                    withContext(Dispatchers.IO) {
-                        LiveryStore.updateUploadBadge(context, submissions = subRes.data)
-                    }
-                }
-                is LiveryClient.Result.Err -> Unit
-            }
-        }
-        launch {
-            delay(260)
-            when (val fbRes = withContext(Dispatchers.IO) { LiveryClient.fetchMyFeedbacks() }) {
-                is LiveryClient.Result.Ok -> {
-                    withContext(Dispatchers.IO) {
-                        LiveryStore.updateFeedbackBadge(context, fbRes.data.sentItems, fbRes.data.receivedItems)
-                    }
-                }
-                is LiveryClient.Result.Err -> Unit
+            vm.bootstrap(context, checkDownloadUpdates = true)
+        } else {
+            vm.syncTrialBannerOnly()
+            if (curRemoteEpoch != vm.lastBootRemoteEpoch) {
+                vm.bootstrap(context, checkDownloadUpdates = false)
             }
         }
     }
@@ -293,6 +448,7 @@ fun LiveryMainScreen() {
             ) { page ->
                 when (page) {
                     0 -> LiveryMarketTab(
+                        vm = vm,
                         innerPadding = innerPadding,
                         scrollBehavior = scrollBehavior,
                         onOpenDetail = { packId -> navigator.push(Route.LiveryDetail(packId)) },
@@ -300,14 +456,14 @@ fun LiveryMainScreen() {
                     else -> LiveryMineTab(
                         innerPadding = innerPadding,
                         scrollBehavior = scrollBehavior,
-                        permissions = permissions,
+                        permissions = vm.permissions,
                         quota = quota,
                         localDownloadCount = badges.downloadedCount,
                         downloadUpdateCount = badges.downloadUpdates,
                         uploadAlertCount = badges.uploadAlerts,
                         feedbackAlertCount = badges.feedbackAlerts,
                         modPendingCount = badges.modPending,
-                        activeTrialTitle = activeTrialTitle,
+                        activeTrialTitle = vm.activeTrialTitle,
                         onQuotaClick = {
                             quotaFlowState.openQuotaInfo(quota)
                             scope.launch {
@@ -351,76 +507,66 @@ fun LiveryMainScreen() {
 
 @Composable
 private fun LiveryMarketTab(
+    vm: LiveryMainViewModel,
     innerPadding: PaddingValues,
     scrollBehavior: ScrollBehavior,
     onOpenDetail: (String) -> Unit,
 ) {
-    var searchInput by remember { mutableStateOf("") }
-    var committedQuery by remember { mutableStateOf("") }
-    // sortIdx: 0=相关性(搜索默认), 1=更新时间, 2=下载量(市场默认)
-    var sortIdx by remember { mutableIntStateOf(2) }
-    var typeIdx by remember { mutableIntStateOf(0) }
-    var eraIdx by remember { mutableIntStateOf(0) }
-    var userPinnedSort by remember { mutableStateOf(false) }
-
-    val initialWarm = remember { LiveryClient.peekInMemoryHomeMarket() }
-    var items by remember { mutableStateOf(initialWarm?.items ?: emptyList()) }
-    var total by remember { mutableIntStateOf(initialWarm?.total ?: 0) }
-    var loading by remember { mutableStateOf(items.isEmpty()) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
     // Filter dialog two-variable state + draft state matching DriverScreen.
     var filterMounted by remember { mutableStateOf(false) }
     var filterShow by remember { mutableStateOf(false) }
-    var draftSort by remember { mutableIntStateOf(sortIdx) }
-    var draftType by remember { mutableIntStateOf(typeIdx) }
-    var draftEra by remember { mutableIntStateOf(eraIdx) }
+    var draftSort by remember { mutableIntStateOf(vm.sortIdx) }
+    var draftType by remember { mutableIntStateOf(vm.typeIdx) }
+    var draftEra by remember { mutableIntStateOf(vm.eraIdx) }
 
     val context = LocalContext.current
     val gridState = rememberLazyGridState()
-    val scope = rememberCoroutineScope()
+    val isTablet = isTabletContainer()
+    val isLandscape = isContainerLandscape()
+    val gridColumns = if (isTablet) {
+        if (isLandscape) 6 else 4
+    } else {
+        2
+    }
+    val prefetchTail = maxOf(4, gridColumns)
+
+    // 仅在主动切换搜索/筛选条件时把网格滚回顶部；从详情返回时 handledScrollResetSeq == vm.scrollResetSeq，不回顶。
+    var handledScrollResetSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(vm.scrollResetSeq) {
+        if (vm.scrollResetSeq == handledScrollResetSeq) return@LaunchedEffect
+        handledScrollResetSeq = vm.scrollResetSeq
+        gridState.requestScrollToItem(0)
+    }
 
     // Debounce search text cleanly and auto-switch sort between 相关性 (query) and 下载量 (browse).
-    LaunchedEffect(searchInput) {
+    LaunchedEffect(vm.searchInput) {
+        if (vm.searchInput.trim() == vm.committedQuery) return@LaunchedEffect
         delay(320)
-        val trimmed = searchInput.trim()
-        if (trimmed != committedQuery) {
-            committedQuery = trimmed
-            if (!userPinnedSort) {
-                sortIdx = if (trimmed.isNotEmpty()) 0 else 2
+        val trimmed = vm.searchInput.trim()
+        if (trimmed != vm.committedQuery) {
+            vm.committedQuery = trimmed
+            if (!vm.userPinnedSort) {
+                vm.sortIdx = if (trimmed.isNotEmpty()) 0 else 2
             }
         }
     }
 
-    suspend fun loadInitial(showSpinner: Boolean = true, forceRefresh: Boolean = false) {
-        if (showSpinner && items.isEmpty()) loading = true
-        errorMsg = null
-        val res = withContext(Dispatchers.IO) {
-            LiveryClient.fetchMarket(
-                query = committedQuery,
-                sort = SORT_VALUES[sortIdx],
-                type = TYPE_VALUES[typeIdx],
-                era = ERA_VALUES[eraIdx],
-                offset = 0,
-                limit = 20,
-                forceRefresh = forceRefresh,
-                context = context,
-            )
-        }
-        loading = false
-        when (res) {
-            is LiveryClient.Result.Ok -> {
-                items = res.data.items
-                total = res.data.total
+    val filterSig = "${vm.committedQuery}|${vm.sortIdx}|${vm.typeIdx}|${vm.eraIdx}"
+    LaunchedEffect(filterSig) {
+        val curRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        val alreadyLoadedSameFilter = vm.everLoaded && vm.loadedFilterSig == filterSig
+        if (alreadyLoadedSameFilter) {
+            if (curRemoteEpoch != vm.lastMarketRemoteEpoch) {
+                vm.loadInitial(context, showSpinner = false, forceRefresh = true)
             }
-            is LiveryClient.Result.Err -> errorMsg = res.message
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(committedQuery, sortIdx, typeIdx, eraIdx) {
-        if (items.isEmpty() && committedQuery.isBlank() && sortIdx == 2 && typeIdx == 0 && eraIdx == 0) {
+        val isFilterChangeAfterInit = vm.loadedFilterSig != null && vm.loadedFilterSig != filterSig
+        vm.loadedFilterSig = filterSig
+        if (isFilterChangeAfterInit) {
+            vm.scrollResetSeq++
+        }
+        if (vm.items.isEmpty() && vm.committedQuery.isBlank() && vm.sortIdx == 2 && vm.typeIdx == 0 && vm.eraIdx == 0) {
             val cached = withContext(Dispatchers.IO) {
                 LiveryClient.peekPersistentHomeMarket(context)?.also { page ->
                     if (page.items.isNotEmpty()) {
@@ -429,45 +575,24 @@ private fun LiveryMarketTab(
                 }
             }
             if (cached != null && cached.items.isNotEmpty()) {
-                items = cached.items
-                total = cached.total
-                loading = false
+                vm.items = cached.items
+                vm.total = cached.total
+                vm.loading = false
             }
         }
-        gridState.requestScrollToItem(0)
-        loadInitial(showSpinner = items.isEmpty())
+        vm.loadInitial(context, showSpinner = vm.items.isEmpty())
     }
 
-    val shouldLoadMore by remember {
+    val shouldLoadMore by remember(vm, prefetchTail) {
         derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            !loading && !loadingMore && items.size < total && lastVisible >= items.size - 4
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
+            vm.everLoaded && !vm.loading && !vm.loadingMore && vm.items.size < vm.total && lastVisible >= vm.items.size - prefetchTail
         }
     }
 
     LaunchedEffect(shouldLoadMore) {
         if (!shouldLoadMore) return@LaunchedEffect
-        loadingMore = true
-        try {
-            val res = withContext(Dispatchers.IO) {
-                LiveryClient.fetchMarket(
-                    query = committedQuery,
-                    sort = SORT_VALUES[sortIdx],
-                    type = TYPE_VALUES[typeIdx],
-                    era = ERA_VALUES[eraIdx],
-                    offset = items.size,
-                    limit = 20,
-                    context = context,
-                )
-            }
-            if (res is LiveryClient.Result.Ok) {
-                val existingIds = items.asSequence().map { it.id }.toHashSet()
-                items = items + res.data.items.filter { it.id !in existingIds }
-                total = res.data.total
-            }
-        } finally {
-            loadingMore = false
-        }
+        vm.loadMore(context)
     }
 
     Column(
@@ -484,8 +609,8 @@ private fun LiveryMarketTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             TextField(
-                value = searchInput,
-                onValueChange = { searchInput = it },
+                value = vm.searchInput,
+                onValueChange = { vm.searchInput = it },
                 modifier = Modifier.weight(1f),
                 label = "搜索涂装",
                 singleLine = true,
@@ -497,8 +622,8 @@ private fun LiveryMarketTab(
                     )
                 },
                 trailingIcon = {
-                    if (searchInput.isNotEmpty()) {
-                        IconButton(onClick = { searchInput = "" }) {
+                    if (vm.searchInput.isNotEmpty()) {
+                        IconButton(onClick = { vm.searchInput = "" }) {
                             Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
                         }
                     }
@@ -506,11 +631,11 @@ private fun LiveryMarketTab(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = {
-                        val trimmed = searchInput.trim()
-                        if (trimmed != committedQuery) {
-                            committedQuery = trimmed
-                            if (!userPinnedSort) {
-                                sortIdx = if (trimmed.isNotEmpty()) 0 else 2
+                        val trimmed = vm.searchInput.trim()
+                        if (trimmed != vm.committedQuery) {
+                            vm.committedQuery = trimmed
+                            if (!vm.userPinnedSort) {
+                                vm.sortIdx = if (trimmed.isNotEmpty()) 0 else 2
                             }
                         }
                     },
@@ -518,9 +643,9 @@ private fun LiveryMarketTab(
             )
             IconButton(
                 onClick = {
-                    draftSort = sortIdx
-                    draftType = typeIdx
-                    draftEra = eraIdx
+                    draftSort = vm.sortIdx
+                    draftType = vm.typeIdx
+                    draftEra = vm.eraIdx
                     filterMounted = true
                     filterShow = true
                 },
@@ -537,7 +662,7 @@ private fun LiveryMarketTab(
             }
         }
 
-        // 双列涂装市场展示（支持下拉刷新 + 空态/错误页同样支持下拉刷新）
+        // 自适应涂装市场网格展示（手机 2 列；平板横屏 6 列 / 竖屏 4 列）
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -546,22 +671,13 @@ private fun LiveryMarketTab(
             val emptyMinHeight = (maxHeight - 16.dp).coerceAtLeast(220.dp)
             PullToRefresh(
                 modifier = Modifier.fillMaxSize(),
-                isRefreshing = isRefreshing,
-                onRefresh = {
-                    isRefreshing = true
-                    scope.launch {
-                        try {
-                            loadInitial(showSpinner = false, forceRefresh = true)
-                        } finally {
-                            isRefreshing = false
-                        }
-                    }
-                },
+                isRefreshing = vm.isRefreshing,
+                onRefresh = { vm.refresh(context) },
                 refreshTexts = LIVERY_REFRESH_TEXTS,
                 topAppBarScrollBehavior = scrollBehavior,
             ) {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Fixed(gridColumns),
                     state = gridState,
                     modifier = Modifier
                         .fillMaxSize()
@@ -578,8 +694,8 @@ private fun LiveryMarketTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     overscrollEffect = null,
                 ) {
-                    if (loading && items.isEmpty()) {
-                        item(key = "loading", span = { GridItemSpan(2) }) {
+                    if (vm.loading && vm.items.isEmpty()) {
+                        item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -589,18 +705,18 @@ private fun LiveryMarketTab(
                                 InfiniteProgressIndicator()
                             }
                         }
-                    } else if (errorMsg != null && items.isEmpty()) {
-                        item(key = "error", span = { GridItemSpan(2) }) {
+                    } else if (vm.errorMsg != null && vm.items.isEmpty()) {
+                        item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
                             LiveryEmptyState(
-                                message = errorMsg ?: "加载失败",
+                                message = vm.errorMsg ?: "加载失败",
                                 color = colorScheme.error,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(emptyMinHeight),
                             )
                         }
-                    } else if (items.isEmpty()) {
-                        item(key = "empty", span = { GridItemSpan(2) }) {
+                    } else if (vm.items.isEmpty()) {
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                             LiveryEmptyState(
                                 message = "暂无匹配的涂装",
                                 modifier = Modifier
@@ -609,11 +725,11 @@ private fun LiveryMarketTab(
                             )
                         }
                     } else {
-                        items(items, key = { it.id }) { pack ->
+                        items(vm.items, key = { it.id }) { pack ->
                             MarketPackCard(pack = pack, onClick = { onOpenDetail(pack.id) })
                         }
-                        if (loadingMore) {
-                            item(span = { GridItemSpan(2) }) {
+                        if (vm.loadingMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -685,14 +801,14 @@ private fun LiveryMarketTab(
                         TextButton(
                             text = "确认",
                             onClick = {
-                                if (draftSort != sortIdx) {
-                                    val isResetToAuto = (committedQuery.isBlank() && draftSort == 2) ||
-                                        (committedQuery.isNotBlank() && draftSort == 0)
-                                    userPinnedSort = !isResetToAuto
+                                if (draftSort != vm.sortIdx) {
+                                    val isResetToAuto = (vm.committedQuery.isBlank() && draftSort == 2) ||
+                                        (vm.committedQuery.isNotBlank() && draftSort == 0)
+                                    vm.userPinnedSort = !isResetToAuto
                                 }
-                                sortIdx = draftSort
-                                typeIdx = draftType
-                                eraIdx = draftEra
+                                vm.sortIdx = draftSort
+                                vm.typeIdx = draftType
+                                vm.eraIdx = draftEra
                                 filterShow = false
                             },
                             modifier = Modifier.weight(1f),

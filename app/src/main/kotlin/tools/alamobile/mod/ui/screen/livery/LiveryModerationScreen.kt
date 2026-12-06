@@ -4,6 +4,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -45,9 +48,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +65,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -71,6 +79,8 @@ import tools.alamobile.mod.livery.LiveryQuotaInfo
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.ModFeedbackInfo
 import tools.alamobile.mod.livery.ModSubmissionInfo
+import tools.alamobile.mod.livery.sortModFeedbacksForDisplay
+import tools.alamobile.mod.livery.sortModQueueForDisplay
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
@@ -101,6 +111,137 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 private const val RESULT_KEY_MOD_CHANGED = "livery_mod_changed"
 
+/**
+ * 涂装审核与反馈处理页 ViewModel（绑定 `Route.LiveryModeration` 导航条目生命周期）。
+ * 防止点击条目跳入审核预览或涂装详情再返回时，因局部状态重置触发首帧 `loading` 占位
+ * 而将对应 Tab 的 `LazyColumn` 滚动位置 clamp 回顶部。
+ */
+internal class LiveryModerationViewModel : ViewModel() {
+    var queue by mutableStateOf<List<ModSubmissionInfo>>(emptyList())
+    var feedbacks by mutableStateOf<List<ModFeedbackInfo>>(emptyList())
+    var loading by mutableStateOf(true)
+    var everLoaded by mutableStateOf(false)
+    var errorMsg by mutableStateOf<String?>(null)
+    var fbErrorMsg by mutableStateOf<String?>(null)
+    var activeTrial by mutableStateOf<Pair<String, String>?>(null)
+    var lastRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
+    var lastClaimedSubId by mutableStateOf<String?>(null)
+    var pinScrollSeq by mutableIntStateOf(0)
+
+    private var syncedModEpoch = LiveryStore.modQueueEpoch.value
+
+    init {
+        viewModelScope.launch {
+            LiveryStore.modQueueEpoch.collect { epoch ->
+                if (epoch > 0L && epoch != syncedModEpoch) {
+                    syncedModEpoch = epoch
+                    val nextQueue = LiveryStore.modQueueSnapshot.value
+                    queue = nextQueue
+                    val newClaimId = nextQueue.firstOrNull { it.claimedByMe }?.id
+                    if (everLoaded && newClaimId != null && newClaimId != lastClaimedSubId) {
+                        pinScrollSeq++
+                    }
+                    lastClaimedSubId = newClaimId
+                }
+            }
+        }
+        viewModelScope.launch {
+            LiveryStore.activeTrialState.collect { trial ->
+                if (everLoaded) {
+                    activeTrial = trial
+                }
+            }
+        }
+    }
+
+    fun applyFeedbackClaimLocal(feedbackId: String, claimed: Boolean) {
+        val updated = feedbacks.map { fb ->
+            if (fb.id != feedbackId) {
+                fb
+            } else if (claimed) {
+                fb.copy(status = "claimed", claimedByMe = true)
+            } else {
+                fb.copy(
+                    status = "pending",
+                    claimedByMe = false,
+                    claimedUsername = "",
+                    claimExpiresAt = null,
+                )
+            }
+        }
+        val sorted = sortModFeedbacksForDisplay(updated)
+        feedbacks = sorted
+        LiveryStore.updateModPendingFeedbacksFromQueue(sorted)
+    }
+
+    fun removeFeedbackLocal(feedbackId: String) {
+        val next = feedbacks.filterNot { it.id == feedbackId }
+        feedbacks = next
+        LiveryStore.updateModPendingFeedbacksFromQueue(next)
+    }
+
+    suspend fun reloadFeedbacksSilent() {
+        val fbRes = withContext(Dispatchers.IO) { LiveryClient.fetchModFeedbacks("pending") }
+        if (fbRes is LiveryClient.Result.Ok) {
+            val sortedFb = sortModFeedbacksForDisplay(fbRes.data)
+            feedbacks = sortedFb
+            LiveryStore.updateModPendingFeedbacksFromQueue(sortedFb)
+        }
+    }
+
+    suspend fun reloadAll(showSpinner: Boolean = true) {
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (showSpinner && queue.isEmpty() && feedbacks.isEmpty()) loading = true
+        errorMsg = null
+        fbErrorMsg = null
+        withContext(Dispatchers.IO) { LiveryStore.purgeExpiredTrialIfLocalExpired() }
+        val (subRes, fbRes) = withContext(Dispatchers.IO) {
+            kotlinx.coroutines.coroutineScope {
+                val sDef = async { LiveryClient.fetchModQueue() }
+                val fDef = async { LiveryClient.fetchModFeedbacks("pending") }
+                sDef.await() to fDef.await()
+            }
+        }
+        val wasLoaded = everLoaded
+        loading = false
+        everLoaded = true
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+        when (subRes) {
+            is LiveryClient.Result.Ok -> {
+                val sortedQueue = sortModQueueForDisplay(subRes.data)
+                val prevClaimId = lastClaimedSubId
+                val newClaimId = sortedQueue.firstOrNull { it.claimedByMe }?.id
+                queue = sortedQueue
+                lastClaimedSubId = newClaimId
+                if (wasLoaded && newClaimId != null && newClaimId != prevClaimId) {
+                    pinScrollSeq++
+                }
+                syncedModEpoch = LiveryStore.cacheModQueue(sortedQueue)
+                LiveryStore.updateModPendingFromQueue(sortedQueue)
+                withContext(Dispatchers.IO) {
+                    LiveryStore.reconcileTrialOverride(
+                        isModerator = true,
+                        activeClaimedSubId = newClaimId.orEmpty(),
+                    )
+                    activeTrial = LiveryStore.refreshActiveTrialState()
+                }
+            }
+            is LiveryClient.Result.Err -> {
+                activeTrial = withContext(Dispatchers.IO) { LiveryStore.refreshActiveTrialState() }
+                errorMsg = subRes.message
+            }
+        }
+        when (fbRes) {
+            is LiveryClient.Result.Ok -> {
+                val sortedFb = sortModFeedbacksForDisplay(fbRes.data)
+                feedbacks = sortedFb
+                LiveryStore.updateModPendingFeedbacksFromQueue(sortedFb)
+            }
+            is LiveryClient.Result.Err -> fbErrorMsg = fbRes.message
+        }
+    }
+}
+
 @Composable
 fun LiveryModerationScreen() {
     val navigator = LocalNavigator.current
@@ -110,16 +251,20 @@ fun LiveryModerationScreen() {
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
     val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
+    val vm: LiveryModerationViewModel = viewModel { LiveryModerationViewModel() }
     val badges by LiveryStore.badges.collectAsStateWithLifecycle()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val selectedTab by remember { derivedStateOf { pagerState.targetPage } }
-    var queue by remember { mutableStateOf<List<ModSubmissionInfo>>(emptyList()) }
-    var feedbacks by remember { mutableStateOf<List<ModFeedbackInfo>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    val subListState = rememberLazyListState()
+    val fbListState = rememberLazyListState()
     var isRefreshing by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var fbErrorMsg by remember { mutableStateOf<String?>(null) }
-    var activeTrial by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    var handledPinScrollSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(vm.pinScrollSeq) {
+        if (vm.pinScrollSeq == handledPinScrollSeq) return@LaunchedEffect
+        handledPinScrollSeq = vm.pinScrollSeq
+        subListState.requestScrollToItem(0)
+    }
 
     // Handle feedback dialog & claiming state
     var claimingFbId by remember { mutableStateOf<String?>(null) }
@@ -139,54 +284,64 @@ fun LiveryModerationScreen() {
     var fbProofDialogMounted by remember { mutableStateOf(false) }
     var fbProofDialogShow by remember { mutableStateOf(false) }
 
-    suspend fun reloadAll(showSpinner: Boolean = true) {
-        if (showSpinner && queue.isEmpty() && feedbacks.isEmpty()) loading = true
-        errorMsg = null
-        fbErrorMsg = null
-        withContext(Dispatchers.IO) { LiveryStore.purgeExpiredTrialIfLocalExpired() }
-        val (subRes, fbRes) = withContext(Dispatchers.IO) {
-            val sDef = async { LiveryClient.fetchModQueue() }
-            val fDef = async { LiveryClient.fetchModFeedbacks("pending") }
-            sDef.await() to fDef.await()
-        }
-        loading = false
-        when (subRes) {
-            is LiveryClient.Result.Ok -> {
-                queue = subRes.data
-                LiveryStore.cacheModQueue(subRes.data)
-                LiveryStore.updateModPendingFromQueue(subRes.data)
-                withContext(Dispatchers.IO) {
-                    val myClaim = subRes.data.firstOrNull { it.claimedByMe }
-                    LiveryStore.reconcileTrialOverride(
-                        isModerator = true,
-                        activeClaimedSubId = myClaim?.id.orEmpty(),
-                    )
-                    activeTrial = LiveryStore.readActiveTrialSummary()
+    fun claimFeedbackItem(fb: ModFeedbackInfo) {
+        scope.launch {
+            claimingFbId = fb.id
+            val r = withContext(Dispatchers.IO) { LiveryClient.claimModFeedback(fb.id) }
+            claimingFbId = null
+            when (r) {
+                is LiveryClient.Result.Ok -> {
+                    val wasNearTop = fbListState.firstVisibleItemIndex == 0 && fbListState.firstVisibleItemScrollOffset < 40
+                    vm.applyFeedbackClaimLocal(fb.id, claimed = true)
+                    LiveryStore.notifyRemoteMutated()
+                    vm.lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+                    launch { vm.reloadFeedbacksSilent() }
+                    if (wasNearTop) {
+                        fbListState.requestScrollToItem(0)
+                    } else {
+                        fbListState.animateScrollToItem(0)
+                    }
                 }
-            }
-            is LiveryClient.Result.Err -> {
-                activeTrial = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary() }
-                errorMsg = subRes.message
+                is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
             }
         }
-        when (fbRes) {
-            is LiveryClient.Result.Ok -> {
-                feedbacks = fbRes.data
-                LiveryStore.updateModPendingFeedbacksFromQueue(fbRes.data)
+    }
+
+    fun unclaimFeedbackItem(fb: ModFeedbackInfo) {
+        scope.launch {
+            claimingFbId = fb.id
+            val r = withContext(Dispatchers.IO) { LiveryClient.unclaimModFeedback(fb.id) }
+            claimingFbId = null
+            when (r) {
+                is LiveryClient.Result.Ok -> {
+                    val wasNearTop = fbListState.firstVisibleItemIndex == 0 && fbListState.firstVisibleItemScrollOffset < 40
+                    vm.applyFeedbackClaimLocal(fb.id, claimed = false)
+                    LiveryStore.notifyRemoteMutated()
+                    vm.lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+                    launch { vm.reloadFeedbacksSilent() }
+                    if (wasNearTop) {
+                        fbListState.requestScrollToItem(0)
+                    }
+                }
+                is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
             }
-            is LiveryClient.Result.Err -> fbErrorMsg = fbRes.message
         }
     }
 
     LaunchedEffect(Unit) {
-        reloadAll(showSpinner = true)
+        val curEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (!vm.everLoaded) {
+            vm.reloadAll(showSpinner = true)
+        } else if (curEpoch != vm.lastRemoteEpoch) {
+            vm.reloadAll(showSpinner = false)
+        }
     }
 
     LaunchedEffect(Unit) {
         navigator.observeResult<Boolean>(RESULT_KEY_MOD_CHANGED).collect { changed ->
             if (changed) {
                 navigator.clearResult(RESULT_KEY_MOD_CHANGED)
-                reloadAll(showSpinner = false)
+                vm.reloadAll(showSpinner = false)
             }
         }
     }
@@ -248,15 +403,20 @@ fun LiveryModerationScreen() {
                     onRefresh = {
                         isRefreshing = true
                         scope.launch {
-                            reloadAll(showSpinner = false)
-                            isRefreshing = false
+                            try {
+                                vm.reloadAll(showSpinner = false)
+                            } finally {
+                                isRefreshing = false
+                            }
                         }
                     },
                     contentPadding = innerPadding,
                     refreshTexts = LIVERY_REFRESH_TEXTS,
                     topAppBarScrollBehavior = scrollBehavior,
                 ) {
+                    val pageListState = if (page == 0) subListState else fbListState
                     LazyColumn(
+                        state = pageListState,
                         modifier = Modifier
                             .fillMaxSize()
                             .scrollEndHaptic()
@@ -272,7 +432,7 @@ fun LiveryModerationScreen() {
                         overscrollEffect = null,
                     ) {
                         if (page == 0) {
-                            if (loading && queue.isEmpty()) {
+                            if (vm.loading && vm.queue.isEmpty()) {
                                 item(key = "loading") {
                                     Box(
                                         modifier = Modifier.fillParentMaxSize(),
@@ -281,25 +441,25 @@ fun LiveryModerationScreen() {
                                         InfiniteProgressIndicator()
                                     }
                                 }
-                            } else if (errorMsg != null && queue.isEmpty()) {
+                            } else if (vm.errorMsg != null && vm.queue.isEmpty()) {
                                 item(key = "error") {
                                     LiveryEmptyState(
-                                        message = errorMsg ?: "加载失败",
+                                        message = vm.errorMsg ?: "加载失败",
                                         color = colorScheme.error,
                                         modifier = Modifier.fillParentMaxSize(),
                                     )
                                 }
-                            } else if (queue.isEmpty()) {
+                            } else if (vm.queue.isEmpty()) {
                                 item(key = "empty_queue") {
                                     Column(modifier = Modifier.fillParentMaxSize()) {
-                                        activeTrial?.let { (subId, trialTitle) ->
+                                        vm.activeTrial?.let { (subId, trialTitle) ->
                                             ActiveTrialBannerCard(
                                                 subId = subId,
                                                 trialTitle = trialTitle,
                                                 modifier = Modifier.fillMaxWidth(),
                                                 onClearTrial = {
                                                     LiveryStore.clearTrialOverride()
-                                                    activeTrial = null
+                                                    vm.activeTrial = null
                                                     Toast.makeText(context, "已恢复个人原涂装装配", Toast.LENGTH_SHORT).show()
                                                 },
                                             )
@@ -313,27 +473,45 @@ fun LiveryModerationScreen() {
                                     }
                                 }
                             } else {
-                                activeTrial?.let { (subId, trialTitle) ->
+                                vm.activeTrial?.let { (subId, trialTitle) ->
                                     item(key = "active_trial") {
                                         ActiveTrialBannerCard(
                                             subId = subId,
                                             trialTitle = trialTitle,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .animateItem(
+                                                    fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                    placementSpec = spring(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = Spring.StiffnessMediumLow,
+                                                    ),
+                                                    fadeOutSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                ),
                                             onClearTrial = {
                                                 LiveryStore.clearTrialOverride()
-                                                activeTrial = null
+                                                vm.activeTrial = null
                                                 Toast.makeText(context, "已恢复个人原涂装装配", Toast.LENGTH_SHORT).show()
                                             },
                                         )
                                     }
                                 }
 
-                                items(queue, key = { it.id }) { sub ->
+                                items(vm.queue, key = { it.id }) { sub ->
                                     val (claimBadge, claimBg, claimFg) = resolveModClaimPill(sub.status, sub.claimedByMe)
                                     val isUpdate = !sub.targetPackId.isNullOrBlank()
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .animateItem(
+                                                fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                placementSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                ),
+                                                fadeOutSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            )
+                                            .animateContentSize()
                                             .clip(RoundedCornerShape(16.dp))
                                             .clickable { navigator.push(Route.LiveryModerationDetail(sub.id)) },
                                     ) {
@@ -414,7 +592,7 @@ fun LiveryModerationScreen() {
                                 }
                             }
                         } else {
-                            if (loading && feedbacks.isEmpty()) {
+                            if (vm.loading && vm.feedbacks.isEmpty()) {
                                 item(key = "fb_loading") {
                                     Box(
                                         modifier = Modifier.fillParentMaxSize(),
@@ -423,15 +601,15 @@ fun LiveryModerationScreen() {
                                         InfiniteProgressIndicator()
                                     }
                                 }
-                            } else if (fbErrorMsg != null && feedbacks.isEmpty()) {
+                            } else if (vm.fbErrorMsg != null && vm.feedbacks.isEmpty()) {
                                 item(key = "fb_error") {
                                     LiveryEmptyState(
-                                        message = fbErrorMsg ?: "加载失败",
+                                        message = vm.fbErrorMsg ?: "加载失败",
                                         color = colorScheme.error,
                                         modifier = Modifier.fillParentMaxSize(),
                                     )
                                 }
-                            } else if (feedbacks.isEmpty()) {
+                            } else if (vm.feedbacks.isEmpty()) {
                                 item(key = "fb_empty") {
                                     LiveryEmptyState(
                                         message = "当前待处理问题反馈为空",
@@ -439,14 +617,26 @@ fun LiveryModerationScreen() {
                                     )
                                 }
                             } else {
-                                items(feedbacks, key = { it.id }) { fb ->
+                                items(vm.feedbacks, key = { it.id }) { fb ->
                                     val isSponsor = fb.feedbackType == "sponsor_proof"
                                     val isClaimed = fb.status == "claimed"
                                     val isClaimedByOther = isClaimed && !fb.claimedByMe
                                     val (pillText, pillBg, pillFg) = resolveModClaimPill(fb.status, fb.claimedByMe)
                                     val rowBusy = fbBusy || claimingFbId == fb.id
 
-                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                placementSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                ),
+                                                fadeOutSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            )
+                                            .animateContentSize(),
+                                    ) {
                                         Column(
                                             modifier = Modifier.padding(14.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -520,17 +710,7 @@ fun LiveryModerationScreen() {
                                                             enabled = !rowBusy,
                                                             colors = ButtonDefaults.textButtonColorsPrimary(),
                                                             modifier = Modifier.fillMaxWidth(),
-                                                            onClick = {
-                                                                scope.launch {
-                                                                    claimingFbId = fb.id
-                                                                    val r = withContext(Dispatchers.IO) { LiveryClient.claimModFeedback(fb.id) }
-                                                                    claimingFbId = null
-                                                                    when (r) {
-                                                                        is LiveryClient.Result.Ok -> reloadAll(showSpinner = false)
-                                                                        is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
-                                                                    }
-                                                                }
-                                                            },
+                                                            onClick = { claimFeedbackItem(fb) },
                                                         )
                                                     } else {
                                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -547,17 +727,7 @@ fun LiveryModerationScreen() {
                                                                 enabled = !rowBusy,
                                                                 colors = ButtonDefaults.textButtonColorsPrimary(),
                                                                 modifier = Modifier.weight(1f),
-                                                                onClick = {
-                                                                    scope.launch {
-                                                                        claimingFbId = fb.id
-                                                                        val r = withContext(Dispatchers.IO) { LiveryClient.claimModFeedback(fb.id) }
-                                                                        claimingFbId = null
-                                                                        when (r) {
-                                                                            is LiveryClient.Result.Ok -> reloadAll(showSpinner = false)
-                                                                            is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
-                                                                        }
-                                                                    }
-                                                                },
+                                                                onClick = { claimFeedbackItem(fb) },
                                                             )
                                                         }
                                                     }
@@ -576,17 +746,7 @@ fun LiveryModerationScreen() {
                                                             text = if (claimingFbId == fb.id) "释放中…" else "释放",
                                                             enabled = !rowBusy,
                                                             modifier = Modifier.weight(1f),
-                                                            onClick = {
-                                                                scope.launch {
-                                                                    claimingFbId = fb.id
-                                                                    val r = withContext(Dispatchers.IO) { LiveryClient.unclaimModFeedback(fb.id) }
-                                                                    claimingFbId = null
-                                                                    when (r) {
-                                                                        is LiveryClient.Result.Ok -> reloadAll(showSpinner = false)
-                                                                        is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
-                                                                    }
-                                                                }
-                                                            },
+                                                            onClick = { unclaimFeedbackItem(fb) },
                                                         )
                                                         TextButton(
                                                             text = "处理",
@@ -662,30 +822,6 @@ fun LiveryModerationScreen() {
                                 .animateContentSize(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "核验提醒：请点开大图仔细检查付款截图各项信息是否清晰无涂改，确认支付金额、订单号完整及付款时间（如是否最近 1 天内订单），防范重复提交。",
-                                fontSize = 12.5.sp,
-                                color = colorScheme.onSurfaceVariantSummary,
-                            )
-                            if (target.content.isNotBlank()) {
-                                Text(
-                                    text = "用户备注：${target.content}",
-                                    fontSize = 13.sp,
-                                    color = colorScheme.onSurface,
-                                )
-                            }
-                            if (target.proofs.isNotEmpty()) {
-                                LiveryPurePreviewStrip(
-                                    urls = target.proofs.map { it.thumbUrl },
-                                    requiresAuth = true,
-                                    onImageClick = { idx, _ ->
-                                        viewingFbProofUrls = target.proofs.map { it.fullUrl }
-                                        viewingFbProofIdx = idx
-                                        fbProofDialogMounted = true
-                                        fbProofDialogShow = true
-                                    },
-                                )
-                            }
                             OverlaySpinnerPreference(
                                 items = sponsorActions.map { DropdownItem(it.first) },
                                 selectedIndex = safeModeIdx,
@@ -776,7 +912,10 @@ fun LiveryModerationScreen() {
                                                 is LiveryClient.Result.Ok -> {
                                                     fbShow = false
                                                     Toast.makeText(context, "赞助证明已处理", Toast.LENGTH_SHORT).show()
-                                                    reloadAll(showSpinner = false)
+                                                    vm.removeFeedbackLocal(target.id)
+                                                    LiveryStore.notifyRemoteMutated()
+                                                    vm.lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+                                                    launch { vm.reloadFeedbacksSilent() }
                                                 }
                                                 is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
                                             }
@@ -823,16 +962,6 @@ fun LiveryModerationScreen() {
                                 .verticalScroll(rememberScrollState())
                                 .animateContentSize(),
                         ) {
-                            if (target.content.isNotBlank()) {
-                                Text(
-                                    text = "反馈内容：${target.content}",
-                                    fontSize = 12.5.sp,
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                            }
                             OverlaySpinnerPreference(
                                 items = actionPairs.map { DropdownItem(it.first) },
                                 selectedIndex = safeModeIdx,
@@ -959,7 +1088,10 @@ fun LiveryModerationScreen() {
                                                 is LiveryClient.Result.Ok -> {
                                                     fbShow = false
                                                     Toast.makeText(context, "问题反馈已处理", Toast.LENGTH_SHORT).show()
-                                                    reloadAll(showSpinner = false)
+                                                    vm.removeFeedbackLocal(target.id)
+                                                    LiveryStore.notifyRemoteMutated()
+                                                    vm.lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
+                                                    launch { vm.reloadFeedbacksSilent() }
                                                 }
                                                 is LiveryClient.Result.Err -> {
                                                     Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
@@ -1038,21 +1170,22 @@ fun LiveryModerationDetailScreen(submissionId: String) {
         loading = false
         when (r) {
             is LiveryClient.Result.Ok -> {
-                LiveryStore.cacheModQueue(r.data)
-                LiveryStore.updateModPendingFromQueue(r.data)
-                sub = r.data.firstOrNull { it.id == submissionId }
+                val sorted = sortModQueueForDisplay(r.data)
+                LiveryStore.cacheModQueue(sorted)
+                LiveryStore.updateModPendingFromQueue(sorted)
+                sub = sorted.firstOrNull { it.id == submissionId }
                 withContext(Dispatchers.IO) {
-                    val myClaim = r.data.firstOrNull { it.claimedByMe }
+                    val myClaim = sorted.firstOrNull { it.claimedByMe }
                     LiveryStore.reconcileTrialOverride(
                         isModerator = true,
                         activeClaimedSubId = myClaim?.id.orEmpty(),
                     )
-                    activeTrial = LiveryStore.readActiveTrialSummary()
+                    activeTrial = LiveryStore.refreshActiveTrialState()
                 }
                 errorMsg = null
             }
             is LiveryClient.Result.Err -> {
-                activeTrial = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary() }
+                activeTrial = withContext(Dispatchers.IO) { LiveryStore.refreshActiveTrialState() }
                 if (sub == null) errorMsg = r.message
             }
         }
@@ -1667,6 +1800,11 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                                 "裁决完成，试用槽已自动清理"
                                             }
                                             Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                                            if (LiveryStore.readActiveTrialSummary()?.first == target.id) {
+                                                LiveryStore.clearTrialOverride()
+                                            }
+                                            LiveryStore.removeCachedModSubmission(target.id)
+                                            LiveryStore.notifyRemoteMutated()
                                             navigator.setResult(RESULT_KEY_MOD_CHANGED, true)
                                         }
                                         is LiveryClient.Result.Err -> {

@@ -1,5 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -35,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +53,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,41 +87,29 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-@Composable
-fun LiveryMyFeedbacksScreen() {
-    val navigator = LocalNavigator.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+/**
+ * 反馈中心 ViewModel（绑定 `Route.LiveryMyFeedbacks` 导航条目生命周期）。
+ * 防止点击反馈内涂装跳入详情页再返回时，因局部 `remember` 重置而闪现加载圈并把
+ * `LazyColumn` 滚动偏移 clamp 回顶部。
+ */
+internal class LiveryFeedbackViewModel : ViewModel() {
+    var sentFeedbacks by mutableStateOf<List<MyFeedbackInfo>>(emptyList())
+    var receivedFeedbacks by mutableStateOf<List<MyFeedbackInfo>>(emptyList())
+    var banStatus by mutableStateOf("active")
+    var banMessage by mutableStateOf("")
+    var loading by mutableStateOf(true)
+    var everLoaded by mutableStateOf(false)
+    var errorMsg by mutableStateOf<String?>(null)
+    var lastRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
 
-    var sentFeedbacks by remember { mutableStateOf<List<MyFeedbackInfo>>(emptyList()) }
-    var receivedFeedbacks by remember { mutableStateOf<List<MyFeedbackInfo>>(emptyList()) }
-    var banStatus by remember { mutableStateOf("active") }
-    var banMessage by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    var authorTarget by remember { mutableStateOf<MyFeedbackInfo?>(null) }
-    var authorDialogMounted by remember { mutableStateOf(false) }
-    var authorDialogShow by remember { mutableStateOf(false) }
-    var authorStatus by remember { mutableStateOf("author_resolved") }
-    var authorReply by remember { mutableStateOf("") }
-    var authorBusy by remember { mutableStateOf(false) }
-
-    var viewingProofUrls by remember { mutableStateOf<List<String>>(emptyList()) }
-    var viewingProofIdx by remember { mutableIntStateOf(0) }
-    var proofDialogMounted by remember { mutableStateOf(false) }
-    var proofDialogShow by remember { mutableStateOf(false) }
-
-    suspend fun reloadFeedbacks(showSpinner: Boolean = true) {
+    suspend fun reloadFeedbacks(context: Context, showSpinner: Boolean = true) {
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
         if (showSpinner && sentFeedbacks.isEmpty() && receivedFeedbacks.isEmpty()) loading = true
         errorMsg = null
         val res = withContext(Dispatchers.IO) { LiveryClient.fetchMyFeedbacks() }
         loading = false
+        everLoaded = true
+        lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
         when (res) {
             is LiveryClient.Result.Ok -> {
                 sentFeedbacks = res.data.sentItems
@@ -130,9 +123,40 @@ fun LiveryMyFeedbacksScreen() {
             is LiveryClient.Result.Err -> errorMsg = res.message
         }
     }
+}
+
+@Composable
+fun LiveryMyFeedbacksScreen() {
+    val navigator = LocalNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = MiuixScrollBehavior()
+    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val vm: LiveryFeedbackViewModel = viewModel { LiveryFeedbackViewModel() }
+
+    var isRefreshing by remember { mutableStateOf(false) }
+
+    var authorTarget by remember { mutableStateOf<MyFeedbackInfo?>(null) }
+    var authorDialogMounted by remember { mutableStateOf(false) }
+    var authorDialogShow by remember { mutableStateOf(false) }
+    var authorStatus by remember { mutableStateOf("author_resolved") }
+    var authorReply by remember { mutableStateOf("") }
+    var authorBusy by remember { mutableStateOf(false) }
+
+    var viewingProofUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewingProofIdx by remember { mutableIntStateOf(0) }
+    var proofDialogMounted by remember { mutableStateOf(false) }
+    var proofDialogShow by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        reloadFeedbacks(showSpinner = true)
+        val curEpoch = LiveryStore.remoteMutatedEpoch.value
+        if (!vm.everLoaded) {
+            vm.reloadFeedbacks(context, showSpinner = true)
+        } else if (curEpoch != vm.lastRemoteEpoch) {
+            vm.reloadFeedbacks(context, showSpinner = false)
+        }
     }
 
     Scaffold(
@@ -155,7 +179,7 @@ fun LiveryMyFeedbacksScreen() {
             }
         },
         bottomBar = {
-            val pendingReceived = receivedFeedbacks.count { it.status == "forwarded_to_author" }
+            val pendingReceived = vm.receivedFeedbacks.count { it.status == "forwarded_to_author" }
             BlurredBar(backdrop) {
                 NavigationBar(color = barColor) {
                     NavigationBarItem(
@@ -184,7 +208,7 @@ fun LiveryMyFeedbacksScreen() {
                     isRefreshing = true
                     scope.launch {
                         try {
-                            reloadFeedbacks(showSpinner = false)
+                            vm.reloadFeedbacks(context, showSpinner = false)
                         } finally {
                             isRefreshing = false
                         }
@@ -198,10 +222,12 @@ fun LiveryMyFeedbacksScreen() {
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
-                    val list = if (page == 0) sentFeedbacks else receivedFeedbacks
-                    val showBanBanner = page == 0 && banStatus != "active" && banMessage.isNotBlank()
+                    val list = if (page == 0) vm.sentFeedbacks else vm.receivedFeedbacks
+                    val showBanBanner = page == 0 && vm.banStatus != "active" && vm.banMessage.isNotBlank()
+                    val pageListState = rememberLazyListState()
 
                     LazyColumn(
+                        state = pageListState,
                         modifier = Modifier
                             .fillMaxSize()
                             .scrollEndHaptic()
@@ -235,13 +261,13 @@ fun LiveryMyFeedbacksScreen() {
                                                 modifier = Modifier.weight(1f),
                                             )
                                             LiveryStatusPill(
-                                                text = if (banStatus == "feedback_ban") "永久封禁" else "冷却中",
+                                                text = if (vm.banStatus == "feedback_ban") "永久封禁" else "冷却中",
                                                 containerColor = colorScheme.error.copy(alpha = 0.16f),
                                                 contentColor = colorScheme.error,
                                             )
                                         }
                                         Text(
-                                            text = banMessage,
+                                            text = vm.banMessage,
                                             fontSize = 13.sp,
                                             color = colorScheme.error,
                                         )
@@ -250,7 +276,7 @@ fun LiveryMyFeedbacksScreen() {
                             }
                         }
 
-                        if (loading && list.isEmpty()) {
+                        if (vm.loading && list.isEmpty()) {
                             item(key = "loading_$page") {
                                 Box(
                                     modifier = if (showBanBanner) Modifier.fillMaxWidth().padding(vertical = 72.dp) else Modifier.fillParentMaxSize(),
@@ -259,10 +285,10 @@ fun LiveryMyFeedbacksScreen() {
                                     InfiniteProgressIndicator()
                                 }
                             }
-                        } else if (errorMsg != null && list.isEmpty()) {
+                        } else if (vm.errorMsg != null && list.isEmpty()) {
                             item(key = "error_$page") {
                                 LiveryEmptyState(
-                                    message = errorMsg ?: "加载失败",
+                                    message = vm.errorMsg ?: "加载失败",
                                     color = colorScheme.error,
                                     modifier = if (showBanBanner) Modifier.fillMaxWidth().padding(vertical = 72.dp) else Modifier.fillParentMaxSize(),
                                 )
@@ -328,11 +354,6 @@ fun LiveryMyFeedbacksScreen() {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = if (isResolve) "可附带处理答复告知审核员与反馈人：" else "请说明不予受理该反馈的原因：",
-                            fontSize = 13.5.sp,
-                            color = colorScheme.onSurface,
-                        )
                         TextField(
                             value = authorReply,
                             onValueChange = { authorReply = it },
@@ -370,7 +391,8 @@ fun LiveryMyFeedbacksScreen() {
                                             is LiveryClient.Result.Ok -> {
                                                 authorDialogShow = false
                                                 Toast.makeText(context, "已回复处理结果", Toast.LENGTH_SHORT).show()
-                                                reloadFeedbacks(showSpinner = false)
+                                                LiveryStore.notifyRemoteMutated()
+                                                vm.reloadFeedbacks(context, showSpinner = false)
                                             }
                                             is LiveryClient.Result.Err -> Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
                                         }

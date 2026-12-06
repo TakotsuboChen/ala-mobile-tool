@@ -102,6 +102,7 @@ import tools.alamobile.mod.livery.LiveryStockPreviews
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.LiveryTeamMeta
 import tools.alamobile.mod.ui.MarkdownText
+import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.util.Logger
 import top.yukonga.miuix.kmp.basic.Badge
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -1394,7 +1395,8 @@ fun LiveryDynamicSlotGridCard(
     slotTypes: List<String>,
     cellContent: @Composable (slotType: String, modifier: Modifier) -> Unit,
 ) {
-    val rows = remember(slotTypes) { slotTypes.chunked(2) }
+    val slotColumns = if (isTabletContainer()) 4 else 2
+    val rows = remember(slotTypes, slotColumns) { slotTypes.chunked(slotColumns) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -1410,8 +1412,11 @@ fun LiveryDynamicSlotGridCard(
                     rowSlots.forEach { slotType ->
                         cellContent(slotType, Modifier.weight(1f))
                     }
-                    if (rowSlots.size == 1) {
-                        Spacer(Modifier.weight(1f))
+                    val trailingEmpty = slotColumns - rowSlots.size
+                    if (trailingEmpty > 0) {
+                        repeat(trailingEmpty) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }

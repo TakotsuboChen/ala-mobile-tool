@@ -1,5 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,12 +22,14 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +45,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,6 +75,24 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
+/**
+ * 我的下载页 ViewModel（绑定 `Route.LiveryDownloads` 导航条目生命周期）。
+ * 防止点击条目进入涂装详情再返回时，因局部 `downloads` 重置为空列表而在首帧闪烁空态
+ * 并把 `LazyListState` 滚动位置 clamp 回顶部。
+ */
+internal class LiveryDownloadsViewModel : ViewModel() {
+    var downloads by mutableStateOf<List<DownloadedPackRecord>>(emptyList())
+    var everLoaded by mutableStateOf(false)
+    var lastDownloadsEpoch by mutableLongStateOf(LiveryStore.downloadsEpoch.value)
+
+    suspend fun reloadLocal(context: Context) {
+        val loaded = withContext(Dispatchers.IO) { LiveryStore.loadDownloads(context) }
+        downloads = loaded
+        everLoaded = true
+        lastDownloadsEpoch = LiveryStore.downloadsEpoch.value
+    }
+}
+
 @Composable
 fun LiveryDownloadsScreen() {
     val navigator = LocalNavigator.current
@@ -79,7 +102,8 @@ fun LiveryDownloadsScreen() {
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
     val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
-    var downloads by remember { mutableStateOf<List<DownloadedPackRecord>>(emptyList()) }
+    val vm: LiveryDownloadsViewModel = viewModel { LiveryDownloadsViewModel() }
+    val listState = rememberLazyListState()
     var updatingPackId by remember { mutableStateOf<String?>(null) }
     var updateProgress by remember { mutableStateOf("") }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -90,14 +114,15 @@ fun LiveryDownloadsScreen() {
 
     val quotaFlowState = rememberLiveryQuotaFlowState()
 
-    suspend fun reloadLocal() {
-        downloads = withContext(Dispatchers.IO) { LiveryStore.loadDownloads(context) }
-    }
-
     LaunchedEffect(Unit) {
-        reloadLocal()
-        withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-        reloadLocal()
+        val curDlEpoch = LiveryStore.downloadsEpoch.value
+        if (!vm.everLoaded) {
+            vm.reloadLocal(context)
+            withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
+            vm.reloadLocal(context)
+        } else if (curDlEpoch != vm.lastDownloadsEpoch) {
+            vm.reloadLocal(context)
+        }
     }
 
     Scaffold(
@@ -131,7 +156,7 @@ fun LiveryDownloadsScreen() {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-                            reloadLocal()
+                            vm.reloadLocal(context)
                         } finally {
                             isRefreshing = false
                         }
@@ -142,6 +167,7 @@ fun LiveryDownloadsScreen() {
                 topAppBarScrollBehavior = scrollBehavior,
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .scrollEndHaptic()
@@ -156,7 +182,9 @@ fun LiveryDownloadsScreen() {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     overscrollEffect = null,
                 ) {
-                    if (downloads.isEmpty()) {
+                    if (!vm.everLoaded) {
+                        // 等待首帧本地 JSON 读取完成，避免先渲染空态占位再切列表。
+                    } else if (vm.downloads.isEmpty()) {
                         item(key = "empty") {
                             LiveryEmptyState(
                                 message = "暂无已下载涂装，前往「市场」浏览下载吧",
@@ -164,7 +192,7 @@ fun LiveryDownloadsScreen() {
                             )
                         }
                     } else {
-                        items(downloads, key = { it.packId }) { pack ->
+                        items(vm.downloads, key = { it.packId }) { pack ->
                             val hasUpdate = pack.remoteVersion > pack.downloadedVersion
                             val sizeLabel = LiveryConstants.formatByteSize(pack.items.sumOf { it.blobSize.toLong() })
                             val isUpdating = updatingPackId == pack.packId
@@ -254,7 +282,7 @@ fun LiveryDownloadsScreen() {
                                                                     updateProgress = "$d/$t"
                                                                 }
                                                             }
-                                                            reloadLocal()
+                                                            vm.reloadLocal(context)
                                                             when (res) {
                                                                 is LiveryClient.Result.Ok -> {
                                                                     val reused = res.data.reusedCount
@@ -350,7 +378,7 @@ fun LiveryDownloadsScreen() {
                                     withContext(Dispatchers.IO) {
                                         LiveryStore.removeDownloadedPack(context, target.packId, alsoUnequip = true)
                                     }
-                                    reloadLocal()
+                                    vm.reloadLocal(context)
                                     deleteShow = false
                                     Toast.makeText(context, "已删除缓存", Toast.LENGTH_SHORT).show()
                                 }

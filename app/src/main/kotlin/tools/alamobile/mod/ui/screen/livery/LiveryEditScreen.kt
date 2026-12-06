@@ -228,12 +228,6 @@ fun LiveryEditEraScreen(era: Int) {
     )
 
     val teams = remember(era) { LiveryConstants.teamsForEra(era) }
-    val slotRows = remember {
-        listOf(
-            listOf(LiveryConstants.SLOT_LIVERY, LiveryConstants.SLOT_SUIT),
-            listOf(LiveryConstants.SLOT_HELMET_1, LiveryConstants.SLOT_HELMET_2),
-        )
-    }
 
     Scaffold(
         topBar = {
@@ -274,46 +268,30 @@ fun LiveryEditEraScreen(era: Int) {
             ) {
                 items(teams, key = { it.teamId }) { team ->
                     LiveryTeamSectionHeader(title = team.teamName)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            slotRows.forEach { rowSlots ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    rowSlots.forEach { slotType ->
-                                        val cur = equippedMap[LiveryConstants.slotKey(era, team.teamId, slotType)]
-                                        LiveryEditSlotGridCell(
-                                            modifier = Modifier.weight(1f),
-                                            teamId = team.teamId,
-                                            slotType = slotType,
-                                            equipped = cur,
-                                            onOpenPicker = {
-                                                scope.launch {
-                                                    val candidates = withContext(Dispatchers.IO) {
-                                                        LiveryStore.findDownloadedItemsForSlot(
-                                                            context,
-                                                            era,
-                                                            team.teamId,
-                                                            slotType,
-                                                        )
-                                                    }
-                                                    pickerTarget = SlotPickerTarget(team, slotType)
-                                                    slotCandidates = candidates
-                                                    dialogMounted = true
-                                                    dialogShow = true
-                                                }
-                                            },
+                    LiveryDynamicSlotGridCard(slotTypes = LIVERY_SLOT_ORDER) { slotType, cellModifier ->
+                        val cur = equippedMap[LiveryConstants.slotKey(era, team.teamId, slotType)]
+                        LiveryEditSlotGridCell(
+                            modifier = cellModifier,
+                            teamId = team.teamId,
+                            slotType = slotType,
+                            equipped = cur,
+                            onOpenPicker = {
+                                scope.launch {
+                                    val candidates = withContext(Dispatchers.IO) {
+                                        LiveryStore.findDownloadedItemsForSlot(
+                                            context,
+                                            era,
+                                            team.teamId,
+                                            slotType,
                                         )
                                     }
+                                    pickerTarget = SlotPickerTarget(team, slotType)
+                                    slotCandidates = candidates
+                                    dialogMounted = true
+                                    dialogShow = true
                                 }
-                            }
-                        }
+                            },
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
                 }
