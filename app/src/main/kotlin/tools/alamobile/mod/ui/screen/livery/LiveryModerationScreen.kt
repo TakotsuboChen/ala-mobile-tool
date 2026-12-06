@@ -564,7 +564,7 @@ fun LiveryModerationScreen() {
                                             )
                                             if (sub.description.isNotBlank()) {
                                                 Text(
-                                                    text = "描述：${sub.description}",
+                                                    text = "简介：${sub.description}",
                                                     fontSize = 13.sp,
                                                     color = colorScheme.onSurface,
                                                 )
@@ -1499,7 +1499,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                 )
                                 if (s.description.isNotBlank()) {
                                     Text(
-                                        text = "描述：${s.description}",
+                                        text = "简介：${s.description}",
                                         fontSize = 13.sp,
                                         color = colorScheme.onSurface,
                                     )
