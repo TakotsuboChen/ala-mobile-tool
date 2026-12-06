@@ -26,12 +26,17 @@ typedef struct {
     uintptr_t player_prefs_get_int2_offset;
     uintptr_t player_prefs_has_key_offset;
     uintptr_t import_export_export_livery_offset;
+    uintptr_t event_system_update_offset;
+    uintptr_t input_mgr_focus_offset;
+    uintptr_t car_modifier_start_offset;
+    uintptr_t car_modifier_on_destroy_offset;
     const char *media_dir;
 } livery_hook_config_t;
 
 bool livery_install_hooks(const livery_hook_config_t *cfg);
 void livery_set_media_dir(const char *media_dir);
 void livery_reload_configs(void);
+void livery_notify_live_update(void);
 
 #ifdef __cplusplus
 }

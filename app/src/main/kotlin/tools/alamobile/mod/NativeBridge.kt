@@ -1063,6 +1063,10 @@ object NativeBridge {
         ppGetInt2: Long,
         ppHasKey: Long,
         exportLivery: Long,
+        eventSystemUpdate: Long,
+        inputMgrFocus: Long,
+        carModifierStart: Long,
+        carModifierOnDestroy: Long,
         mediaDir: String
     ): Boolean
 
@@ -1071,6 +1075,9 @@ object NativeBridge {
 
     @JvmStatic
     external fun reloadLiveries()
+
+    @JvmStatic
+    external fun notifyLiveryLiveUpdate()
 
     /** 安装涂装注入与导出防护 hooks（幂等；早期路径和 15s 延迟路径均可安全调用）。 */
     @JvmStatic
@@ -1086,6 +1093,10 @@ object NativeBridge {
                 ppGetInt2 = OffsetTable.UNITY_PLAYER_PREFS_GET_INT2,
                 ppHasKey = OffsetTable.UNITY_PLAYER_PREFS_HAS_KEY,
                 exportLivery = OffsetTable.IMPORT_EXPORT_CUSTOM_LIVERIES_EXPORT_LIVERY,
+                eventSystemUpdate = OffsetTable.EVENT_SYSTEM_UPDATE,
+                inputMgrFocus = OffsetTable.INPUT_MANAGER_BASE_ON_APPLICATION_FOCUS,
+                carModifierStart = OffsetTable.CAR_MODIFIER_START,
+                carModifierOnDestroy = OffsetTable.CAR_MODIFIER_ON_DESTROY,
                 mediaDir = mediaDir
             )
         } catch (e: Throwable) {
@@ -1094,7 +1105,7 @@ object NativeBridge {
         }
     }
 
-    /** 刷新涂装目录并立即重读配置（Context 就绪或配置广播到达时调用）。 */
+    /** 刷新涂装目录并在文件变更时触发场景更新（Context 就绪或配置广播到达时调用）。 */
     @JvmStatic
     fun refreshLiveriesSafe(mediaDir: String? = null) {
         if (!isAvailable) return
@@ -1105,6 +1116,20 @@ object NativeBridge {
             reloadLiveries()
         } catch (e: Throwable) {
             Logger.w(TAG, "refreshLiveries failed", e)
+        }
+    }
+
+    /** 收到涂装变更广播时重读配置并强制下一帧 UnityMain 实时刷新场景贴图/材质。 */
+    @JvmStatic
+    fun notifyLiveryUpdateSafe(mediaDir: String? = null) {
+        if (!isAvailable) return
+        try {
+            if (!mediaDir.isNullOrBlank()) {
+                setLiveryMediaDir(mediaDir)
+            }
+            notifyLiveryLiveUpdate()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "notifyLiveryUpdate failed", e)
         }
     }
 

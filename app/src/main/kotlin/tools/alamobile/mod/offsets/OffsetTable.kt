@@ -171,4 +171,10 @@ object OffsetTable {
     const val UNITY_PLAYER_PREFS_GET_INT2: Long = 0x332B0D4L
     const val UNITY_PLAYER_PREFS_HAS_KEY: Long = 0x332B3BCL
     const val IMPORT_EXPORT_CUSTOM_LIVERIES_EXPORT_LIVERY: Long = 0x1AD289CL
+
+    // 实时涂装切换场景刷新 hooks（UnityMain 调度 + 切前台重检 + 车手头盔原型快照）
+    const val EVENT_SYSTEM_UPDATE: Long = 0x3563C48L
+    const val INPUT_MANAGER_BASE_ON_APPLICATION_FOCUS: Long = 0x2C70F88L
+    const val CAR_MODIFIER_START: Long = 0x17A6B84L
+    const val CAR_MODIFIER_ON_DESTROY: Long = 0x17AF56CL
 }

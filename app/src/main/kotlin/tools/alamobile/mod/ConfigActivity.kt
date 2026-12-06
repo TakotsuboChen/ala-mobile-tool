@@ -66,6 +66,7 @@ class ConfigActivity : ComponentActivity() {
     @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        tools.alamobile.mod.livery.LiveryStore.bindAppContext(applicationContext)
 
         setContent {
             val viewModel = viewModel<MainActivityViewModel>()

@@ -1,6 +1,7 @@
 package tools.alamobile.mod.livery
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import tools.alamobile.mod.config.ConfigReceiver
 import tools.alamobile.mod.config.CrossPkgMailbox
 import tools.alamobile.mod.util.Logger
 import java.io.ByteArrayOutputStream
@@ -112,6 +114,32 @@ object LiveryStore {
 
     fun notifyRemoteMutated() {
         _remoteMutatedEpoch.update { it + 1L }
+    }
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun bindAppContext(context: Context) {
+        val resolved = context.applicationContext ?: context
+        appContext = resolved
+    }
+
+    private fun notifyLiveriesChanged(context: Context?) {
+        val ctx = context?.applicationContext ?: context ?: appContext
+        if (ctx == null) {
+            Logger.d(TAG, "notifyLiveriesChanged skipped: appContext unavailable")
+            return
+        }
+        appContext = context?.applicationContext ?: appContext ?: ctx
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            try {
+                val intent = Intent(ConfigReceiver.ACTION_LIVERY_UPDATE).setPackage(pkg)
+                ctx.sendBroadcast(intent)
+                Logger.i(TAG, "Livery update broadcast sent to $pkg")
+            } catch (e: Throwable) {
+                Logger.w(TAG, "Livery update broadcast to $pkg failed: ${e.message}")
+            }
+        }
     }
 
     private val NOTABLE_UPLOAD_STATUSES = setOf(
@@ -1126,6 +1154,7 @@ object LiveryStore {
         pruneUnreferencedTrialBlobs(entries.map { it.blobRelPath }.toSet())
         if (ok) {
             _activeTrialState.value = submissionId to title
+            notifyLiveriesChanged(appContext)
         } else {
             refreshActiveTrialState()
         }
@@ -1241,11 +1270,16 @@ object LiveryStore {
     }
 
     fun clearTrialOverride() {
+        val hadActiveTrial = _activeTrialState.value != null ||
+            CrossPkgMailbox.GAME_PACKAGES.any { CrossPkgMailbox.read(it, MAILBOX_TRIAL_JSON) != null }
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             CrossPkgMailbox.clear(pkg, MAILBOX_TRIAL_JSON)
             CrossPkgMailbox.clearSubdir(pkg, "liveries/trial_blobs")
         }
         _activeTrialState.value = null
+        if (hadActiveTrial) {
+            notifyLiveriesChanged(appContext)
+        }
     }
 
     // ── 持久化与 JSON 编解码 ──
@@ -1298,6 +1332,7 @@ object LiveryStore {
     }
 
     private fun saveEquippedMapLocked(context: Context, map: Map<String, EquippedSlotRecord>): Boolean {
+        bindAppContext(context)
         val arr = JSONArray()
         val mailboxArr = JSONArray()
         for (rec in map.values) {
@@ -1342,6 +1377,9 @@ object LiveryStore {
             if (!CrossPkgMailbox.writeAtomic(pkg, MAILBOX_ACTIVE_JSON, mailboxPayload)) {
                 syncOk = false
             }
+        }
+        if (syncOk) {
+            notifyLiveriesChanged(context)
         }
         return syncOk
     }

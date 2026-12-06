@@ -30,6 +30,7 @@ class ConfigReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_CONFIG_UPDATE = "tools.alamobile.mod.CONFIG_UPDATE"
+        const val ACTION_LIVERY_UPDATE = "tools.alamobile.mod.LIVERY_UPDATE"
         const val EXTRA_JSON = "json"
         private const val FILE_NAME = "ala_tool_config.json"
         private const val TAG = "AlaMobileTool"
@@ -41,6 +42,17 @@ class ConfigReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_LIVERY_UPDATE) {
+            Logger.i(TAG, "ConfigReceiver: received $ACTION_LIVERY_UPDATE in ${context.packageName}")
+            if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                tools.alamobile.mod.NativeBridge.notifyLiveryUpdateSafe(
+                    Logger.gameMediaDir(context).absolutePath
+                )
+            } else {
+                Logger.w(TAG, "ConfigReceiver: livery update ignored, NativeBridge unavailable")
+            }
+            return
+        }
         if (intent.action != ACTION_CONFIG_UPDATE) return
         val json = intent.getStringExtra(EXTRA_JSON)
         if (json.isNullOrEmpty()) {

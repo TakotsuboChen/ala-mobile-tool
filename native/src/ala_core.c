@@ -905,6 +905,8 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
                                                    jlong load_custom_helmet, jlong load_custom_suit,
                                                    jlong pp_get_int1, jlong pp_get_int2,
                                                    jlong pp_has_key, jlong export_livery,
+                                                   jlong event_system_update, jlong input_mgr_focus,
+                                                   jlong car_modifier_start, jlong car_modifier_on_destroy,
                                                    jstring media_dir) {
     (void) clazz;
     const char *dir = (media_dir != NULL) ? (*env)->GetStringUTFChars(env, media_dir, NULL) : NULL;
@@ -917,6 +919,10 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
         .player_prefs_get_int2_offset = (uintptr_t) pp_get_int2,
         .player_prefs_has_key_offset = (uintptr_t) pp_has_key,
         .import_export_export_livery_offset = (uintptr_t) export_livery,
+        .event_system_update_offset = (uintptr_t) event_system_update,
+        .input_mgr_focus_offset = (uintptr_t) input_mgr_focus,
+        .car_modifier_start_offset = (uintptr_t) car_modifier_start,
+        .car_modifier_on_destroy_offset = (uintptr_t) car_modifier_on_destroy,
         .media_dir = dir,
     };
     jboolean ok = livery_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
@@ -938,10 +944,18 @@ Java_tools_alamobile_mod_NativeBridge_setLiveryMediaDir(JNIEnv *env, jclass claz
     }
 }
 
-// 强制立即重读 active_equipped.json 与 trial_override.json。
+// 强制重读配置并在配置有变化时触发场景实时刷新。
 JNIEXPORT void JNICALL
 Java_tools_alamobile_mod_NativeBridge_reloadLiveries(JNIEnv *env, jclass clazz) {
     (void) env;
     (void) clazz;
     livery_reload_configs();
+}
+
+// 收到模块侧涂装变更广播后重读配置并强制下一帧 UnityMain 刷新当前场景。
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_notifyLiveryLiveUpdate(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    livery_notify_live_update();
 }

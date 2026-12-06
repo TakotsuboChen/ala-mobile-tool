@@ -418,7 +418,10 @@ class AlaMobileModule : XposedModule() {
         if (context != null && !isReceiverRegistered()) {
             try {
                 val receiver = ConfigReceiver()
-                val filter = android.content.IntentFilter(ConfigReceiver.ACTION_CONFIG_UPDATE)
+                val filter = android.content.IntentFilter().apply {
+                    addAction(ConfigReceiver.ACTION_CONFIG_UPDATE)
+                    addAction(ConfigReceiver.ACTION_LIVERY_UPDATE)
+                }
                 // RECEIVER_EXPORTED：广播来自模块进程（不同应用），跨应用派发，
                 // 必须用 EXPORTED 标志（Android 13+ 强制要求）。用 ContextCompat
                 // 重载：内部按 SDK_INT 自动分发旧/新 API，且对 lint 的
