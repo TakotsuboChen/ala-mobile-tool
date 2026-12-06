@@ -1,6 +1,6 @@
 # 云端涂装系统与本地涂装装配设计契约
 
-> 状态：**活跃（已上线并通过本地原生 C 加速、v4 全流程及 `liveries19` 25-VIP 高强压测）** · 最后编纂：2026-12-06
+> **状态**：活跃（已上线并通过本地原生 C 加速、v4 全流程、`liveries19` 25-VIP 高强压测及 `1.0.6 Beta 1` 双端真机实时切换验证） · 最后编纂：2026-12-06
 > 一句话结论：在「配置 → 涂装」交付双端联动的涂装市场与本地编辑生态（市场 / 我的下载 / 上传草稿 / 双向反馈中心 / 审核试用，以及涂装编辑本地图片直读），以 **R2 私有桶 + 异步 `publishing` 全网 25-VIP 预热闸门 CDN + 客户端 `6` 并发/本地 Garage `3 GiB` 断流应急热备** 实现全链路高速分发与月度下载流量配额体系，遵循游戏原生「每队 1 车贴 + 1 赛车服 + 2 头盔」槽位模型，以 **`256×256` 预览 + 原生 C `liblivery-png.so` + 全链路 `ALIV1` AES-256-GCM 密文与游戏内 `Texture2D` 纯内存注入** 保护云端创作。
 > **相关文档**：[`LIVERY_CDN_RESEARCH.md`](LIVERY_CDN_RESEARCH.md)、[`PADDOCK_PLAN.md`](PADDOCK_PLAN.md)、[`AVATAR_OSS.md`](AVATAR_OSS.md)、[`../notes/CAR_IDENTIFICATION.md`](../notes/CAR_IDENTIFICATION.md)
 > **证据图例**：`[V]` 源码 / 实测 / 命令实证 · `[?]` 窄分支待观察 · `[X]` 已证伪或被取代方案
@@ -30,7 +30,7 @@
    - **上传涂装**（[`LiveryUploadScreen.kt`](../../app/src/main/kotlin/tools/alamobile/mod/ui/screen/livery/LiveryUploadScreen.kt)）：顶部状态筛选下拉（全部 / 草稿 / 审核中 / 审核通过，正在缓存 `publishing` / 已上架 / 打回待编辑 / 违规删除 / 审核撤回等），保留全量提交历史并**全链路显示审核员备注 `review_note`**；仅「待审核/审核中/正在缓存」及「已上架且为当前市场最新版本」展示缩略图；待审支持左灰「撤回删除」与右蓝「重新编辑」，被认领审验中及缓存上架中锁定无按钮。退出试用时清理全部试用槽且「退出试用」按钮占满宽度。
      - 每次增删改实时自动防抖/串行保存草稿；编辑既有草稿/打回项走 `begin-edit` 快照，退出弹窗提示左灰「不保存」（`revert-edit`/`?discard=1`）右蓝「保存草稿」（`commit-edit`）；若目标市场涂装在架期间发生变更或删除，关联草稿自动置为 `draft_expired`（「草稿已失效」胶囊，无缩略图与操作按钮）。
    - **反馈中心**（[`LiveryFeedbackScreen.kt`](../../app/src/main/kotlin/tools/alamobile/mod/ui/screen/livery/LiveryFeedbackScreen.kt)）：底栏分「提交的反馈」与「收到的反馈」（空态「暂未收到用户和审核的反馈」），统筹包问题反馈与赞助提额证明（`feedback_type='sponsor_proof'`），并展示核验备注 `handle_note`；原创作者可在「收到的反馈」对用户/审核员转交的问题答复「核实并已处理」或「不予受理」。
-   - **涂装审核与反馈处理**（[`LiveryModerationScreen.kt`](../../app/src/main/kotlin/tools/alamobile/mod/ui/screen/livery/LiveryModerationScreen.kt)，仅审核员可见）：审核队列与反馈处理统一胶囊状态语义；审核详情默认开启「仅显示包含的涂装内容 / 仅显示变更内容」，反馈处理亦支持单审核员 `1h` 互斥认领/释放及赞助截图核验与永久提额结算。本人认领项在队列/反馈列表恒置顶（客户端 `sortModQueueForDisplay`/`sortModFeedbacksForDisplay` 确定性重排 + `animateItem()` 动效 + 顶部锚点保护与 `LiveryStore` 快照直驱，消除认领与返页闪现）。全部 `OverlayDialog` 统一为正文/表单区 `weight(1f, fill = false).verticalScroll(...)` 防止键盘弹起挤压按钮，输入框标签简洁，且**所有审核与处理反馈操作弹窗内严禁展示目标详情、反馈正文、用户备注或截图**（全部详情留在外层卡片/详情页）。全涂装 6 个二级页（广场/上传/下载/反馈中心/审核/详情）统一使用 `NavEntry` 级 `ViewModel` + `rememberSaveable` `scrollResetSeq` + `LiveryStore` epoch 增量校准，子页返回保留滚动与分页状态无闪现回顶。
+   - **涂装审核与反馈处理**（[`LiveryModerationScreen.kt`](../../app/src/main/kotlin/tools/alamobile/mod/ui/screen/livery/LiveryModerationScreen.kt)，仅审核员可见）：审核队列与反馈处理统一胶囊状态语义；审核列表卡片与审核预览页作品说明统一以「**简介：**」为前缀（对齐详情页/上传页/Web 后台）；审核详情默认开启「仅显示包含的涂装内容 / 仅显示变更内容」，反馈处理亦支持单审核员 `1h` 互斥认领/释放及赞助截图核验与永久提额结算。本人认领项在队列/反馈列表恒置顶（客户端 `sortModQueueForDisplay`/`sortModFeedbacksForDisplay` 确定性重排 + `animateItem()` 动效 + 顶部锚点保护与 `LiveryStore` 快照直驱，消除认领与返页闪现）。全部 `OverlayDialog` 统一为正文/表单区 `weight(1f, fill = false).verticalScroll(...)` 防止键盘弹起挤压按钮，输入框标签简洁，且**所有审核与处理反馈操作弹窗内严禁展示目标详情、反馈正文、用户备注或截图**（全部详情留在外层卡片/详情页）。全涂装 6 个二级页（广场/上传/下载/反馈中心/审核/详情）统一使用 `NavEntry` 级 `ViewModel` + `rememberSaveable` `scrollResetSeq` + `LiveryStore` epoch 增量校准，子页返回保留滚动与分页状态无闪现回顶。
 
 ---
 
@@ -52,6 +52,7 @@
 
 - **游戏原生加载链 `[V]`**：基于 `v8.1.0` `dump.cs` 与 `libil2cpp.so` 反汇编确认：车贴走 `CustomizedLiveries.GetLivery(teamId)` + `SaveLoadManager.loadSetLivery(teamId, out paint, out finish)`；头盔走 `PlayerPrefs("helmet" + driverId)` + `SaveLoadManager.loadCustomHelmet(driverId)`；赛车服走 `PlayerPrefs("suit" + teamId)` + `SaveLoadManager.loadCustomSuit(teamId)`（见 `OffsetTable.kt` 与 `CAR_IDENTIFICATION.md`）。`AssignCorrectMaterials` 会对车贴调用 `Texture2D.GetPixels32()`，故 `ImageConversion.LoadImage` 传入 `markNonReadable = false`。
 - **端到端防提取与双轨注入 `[V]`**：云端涂装全链路以 `AES-256-GCM` 密文容器 `ALIV1` 落盘（`.aliv`），`livery_hook.c` 仅在内存中解密并调用 IL2CPP `Texture2D..ctor(2,2)` + `ImageConversion.LoadImage` 构建纹理后即擦除明文字节；同时拦截 `importExportCustomLiveries.ExportLivery` 防止游戏内导出相册。本地自选图写入 `liveries/local/`，仅允许在 `active_equipped.json` 加载（`trial_override.json` 恒设 `allow_raw = false`）。
+- **跨进程即时切换与 `UnityMain` 运行期场景刷新 `[V]`**：`LiveryStore` 在 `saveEquippedMapLocked`、`installTrialOverride` 及有活跃试用时的 `clearTrialOverride` 后发送 `tools.alamobile.mod.LIVERY_UPDATE` 定向广播，游戏侧 `ConfigReceiver` 经 `NativeBridge.notifyLiveryLiveUpdate()` 触发重同步与 `UnityMain` 刷新；后台切回前台由 `Rewired.InputManager_Base.OnApplicationFocus`（`0x2C70F88`）复检文件指纹（含 `st_ino`）并交 `EventSystem.Update`（`0x3563C48`）按需调度刷新车库/发车格/赛中 7 类组件（详见 [`TECHNICAL_ANALYSIS.md`](../TECHNICAL_ANALYSIS.md) §6），禁止在 `UnityMain` 高频轮询 FUSE `stat()`。
 
 ---
 
@@ -80,10 +81,12 @@
 
 - **`[X]` 在 `r2` 模式下通过预热标记屏蔽 `cdn_url`、把刚上架下载流暂导回 VPS**：轻量 VPS 出站带宽仅 ~54 Mbps，集中下载必打满限速；必须始终直指 CDN 并靠 `publishing` 状态完成 `NationwidePublishWarmSession` 全网 25-VIP 预热后再切 `'approved'` 对外上架，详情见 [`LIVERY_CDN_RESEARCH.md`](LIVERY_CDN_RESEARCH.md)。
 - **`[X]` 在持有 `pgxpool` 事务 `tx` 期间调用需另借 `pool` 连接的辅助函数**：`model/db.go` `MaxConns=12`，12 并发 `POST /packs/:id/download` 会引发全池自死锁直到 120s context 超时 `500`；已将该类读取移至 `tx.Commit()` 之后。
+- **`[X]` 在运行期刷新车贴时清空 `_MainTex` 或不还原 `carModifier.Start` 头盔快照直接切回原厂**：游戏实际读取 `"_MainTex1"` + `"_BumpMap1"`（GOT 实证 `0x3735650`/`0x3739ff8`），清空 `_MainTex` 会继续命中 `sharedMaterialsManager` 早期跳过分支；赛中原厂头盔资产在替换后即被丢弃，不提前以 `GCHandle` 固定快照就无法运行期还原。
+- **`[X]` 不比对 `st_ino` 或在 `UnityMain` 每帧轮询 FUSE `stat()`**：原子替换写若碰巧秒级同 `mtime`+同长度会漏刷新，加 `st_ino` 并配合 `ACTION_LIVERY_UPDATE` 广播 + 单次切前台焦点复检即可兼顾零漏检与零卡顿。
 
 ---
 
 ## 5. 结论验收与待观察项
 
-- **已验证 `[V]`**：前后端编译（`bun run typecheck && bun run lint && bun run build` 0 errors）、`ala-mobile-paddock` 全套 PostgreSQL 17 串行集成/高强压测（`go vet ./... && go test -p 1 -count=1 ./...` 及 `-race` 全绿，`TestLiveryHighLoadEndToEndNationwideSimulation` `768/768` 预览 `HIT` + `128/128` 下载 `HIT`）、`:app:test`（`11/11 LiveryOptimizationTest`）/ `:app:lint` / `:app:assembleRelease` 通过；`paddock-api:2.0.0-liveries19` 线上 4 作者 12 槽实测 20 个国内单播 VIP `240/240` `t=0s` 预览 `HIT`、`125/126` `.aliv` `HIT`（`0` 库表/R2 残留），新版 Release APK（`106110`，含返回零回顶、平板 `6/4` 与一行 `4` 格适配、审核/反馈操作弹窗零信息展示及认领动画置顶）已双端安装至 `MEIZU_20` 与 `OPD2413`（一加平板 2 Pro）。
+- **已验证 `[V]`**：前后端编译（`bun run typecheck && bun run lint && bun run build` 0 errors）、`ala-mobile-paddock` 全套 PostgreSQL 17 串行集成/高强压测（`go vet ./... && go test -p 1 -count=1 ./...` 及 `-race` 全绿，`TestLiveryHighLoadEndToEndNationwideSimulation` `768/768` 预览 `HIT` + `128/128` 下载 `HIT`）、`:app:test`（`11/11 LiveryOptimizationTest`）/ `:app:lint` / `:app:assembleRelease` 通过；`paddock-api:2.0.0-liveries19` 线上 4 作者 12 槽实测 20 个国内单播 VIP `240/240` `t=0s` 预览 `HIT`、`125/126` `.aliv` `HIT`（`0` 库表/R2 残留），`1.0.6 Beta 1 (106210)` Release APK（含游戏内实时切换涂装、自定义↔原厂头盔与车贴可逆刷新及审核列表/预览页「简介：」文案对齐）已双端安装至 `MEIZU_20` 与 `OPD2413`（一加平板 2 Pro）实测通过并清理回空市场初始态。
 - **窄分支待观察 `[?]`**：EdgeOne 免费版在数百 GB/月纯图片 `.aliv` 负载下的长期风控表现及 `43.174.*` Anycast 节点的公网路由稳定性；服务端 [`mobile_liveries.go`](../../../ala-mobile-paddock/controller/mobile_liveries.go) / [`livery_feedbacks.go`](../../../ala-mobile-paddock/controller/livery_feedbacks.go) PostgreSQL `ORDER BY (claimed_by = $1) DESC` 在 `claimed_by IS NULL` 时因 `NULLS FIRST` 仍将未认领排在自己认领前的 SQL 排序待后续随服务端发版修正（客户端已通过 `sortModQueueForDisplay` / `sortModFeedbacksForDisplay` 兜底置顶）；部分冷门格式（如 HEIC）在低版本 Android 上的 `BitmapFactory`/`ImageDecoder` 兼容性；长期运行后 `livery_local_previews` 空间巡检。

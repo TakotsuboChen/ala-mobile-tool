@@ -12,7 +12,7 @@
 > 空气动力学与 DRS、传动与多线程轮子物理等为规划中的占位篇目（见各篇导语）。
 >
 > **版本适用性**：本文 §1–§4 RVA / 字段偏移 / 常数地址为 8.0.4 (200146) 基线；
-> §5 新增篇章为 8.1.0 (200151) 实证。升级目标版本时须按各篇验证清单重新验证。
+> §5–§6 新增篇章为 8.1.0 (200151) 实证。升级目标版本时须按各篇验证清单重新验证。
 
 ---
 
@@ -27,10 +27,11 @@
   - [3　车辆动力学：TC / ESC / 转向辅助](#3车辆动力学tc--esc--转向辅助)
   - [4　计时赛圈速与赛道识别](#4计时赛圈速与赛道识别)
   - [5　8.1.0 DLC 赛道加载与重开崩溃竞态](#5810-dlc-赛道加载与重开崩溃竞态)
+  - [6　8.1.0 涂装与头盔材质及运行期重载机制](#6810-涂装与头盔材质及运行期重载机制)
 - **规划中**（顺序与编号待成篇时确定）：
   - 空气动力学与 DRS
   - 传动与多线程轮子物理
-- **附录**：[A　ABS 篇证据置信度矩阵](#附录-aabs-篇证据置信度矩阵) · [B　ABS 篇关键常数与地址表](#附录-babs-篇关键常数与地址表) · [C　TC/ESC 篇证据置信度矩阵](#附录-ctcesc-篇证据置信度矩阵) · [D　TC/ESC 篇关键常数与地址表](#附录-dtcesc-篇关键常数与地址表) · [E　圈速篇证据置信度矩阵](#附录-e圈速篇证据置信度矩阵) · [F　圈速篇关键常数与地址表](#附录-f圈速篇关键常数与地址表) · [G　DLC 重开篇证据置信度矩阵](#附录-gdlc-重开篇证据置信度矩阵) · [H　DLC 重开篇关键地址表](#附录-hdlc-重开篇关键地址表)
+- **附录**：[A　ABS 篇证据置信度矩阵](#附录-aabs-篇证据置信度矩阵) · [B　ABS 篇关键常数与地址表](#附录-babs-篇关键常数与地址表) · [C　TC/ESC 篇证据置信度矩阵](#附录-ctcesc-篇证据置信度矩阵) · [D　TC/ESC 篇关键常数与地址表](#附录-dtcesc-篇关键常数与地址表) · [E　圈速篇证据置信度矩阵](#附录-e圈速篇证据置信度矩阵) · [F　圈速篇关键常数与地址表](#附录-f圈速篇关键常数与地址表) · [G　DLC 重开篇证据置信度矩阵](#附录-gdlc-重开篇证据置信度矩阵) · [H　DLC 重开篇关键地址表](#附录-hdlc-重开篇关键地址表) · [I　涂装重载篇证据置信度矩阵](#附录-i涂装重载篇证据置信度矩阵) · [J　涂装重载篇关键地址表](#附录-j涂装重载篇关键地址表)
 
 ---
 
@@ -1427,3 +1428,62 @@ loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()      [RVA 0x17EFFF8]
 | `GameDatabase.RegisterTrackDLC` | `0x1AB9864` | 登记 `TrackDLCManifest` DLC 场景名（模块 hook 采集点） |
 | `Application.CanStreamedLevelBeLoaded` | `0x32E4688` | 路由判断目标函数（模块 hook 拦截点） |
 | `CachedReader` 越界检查 / `SIGTRAP` 崩溃点 | `0x605E34`·`0x605F1C` / `0xD76614` | `libunity.so` 崩溃现场 |
+
+---
+
+# 6　8.1.0 涂装与头盔材质及运行期重载机制
+
+> 本文档分析基于 Ala Mobile `8.1.0`（`versionCode 200151`）`libil2cpp.so` 反汇编、`script.json` 与 `.rela.dyn` GOT 重定位解析及真机（`MEIZU_20` / `OPD2413`）运行期实测交叉验证。阐述游戏如何在材质属性、静态读取链与 `carModifier` 生命周期中消费自定义涂装、赛车服与头盔。
+
+## 6.1 着色器真实属性名：`_MainTex1` 与 `_BumpMap1`
+
+游戏用于车辆车身、赛车服及自定义头盔的着色器纹理槽位**不是** Unity 标准内置的 `"_MainTex"`：
+
+1. 经 `.rela.dyn` 重定位表反向解析 GOT 指针（`0x3735650` → stringliteral `0x385c710`；`0x3739ff8` → stringliteral `0x385bc40`），确认运行期 `Material.SetTexture` / `GetTexture` 写入与读取的纹理属性名分别为 **`"_MainTex1"`**（反照率/自定义涂装）与 **`"_BumpMap1"`**（法线/高光相关）。
+2. **`sharedMaterialsManager.AssignCorrectMaterials()` 的缓存跳过守卫（`0x1A90A10`）**：当 `raceLiveryCustomizer.liveryParts[]` 上对应渲染器的 `sharedMaterial` 仍持有非空 `"_MainTex1"` 或 `"_BumpMap1"`，且 `customizedLiveriesList` / `customizedDriverSuitesList` 仍有缓存纹理时，函数直接走早期跳过分支，不会重调 `SaveLoadManager.loadSetLivery` / `loadCustomSuit`。
+
+## 6.2 `carModifier` 头盔替换单向性与快照需求
+
+游戏原版逻辑仅面向“单次进赛道静态装配”，不具备运行期从自定义头盔直接卸回原厂头盔的能力：
+
+1. 在 `carModifier.Start`（`0x17A6B84`）中，仅当自定义头盔开关字段 `switchHelmet`（`+0x2E8`）置位时，才通过 `Resources.Load` 将 `helmetGo` 的 `MeshFilter.sharedMesh` 替换为 `"customRaceHelmet"`、渲染器材质替换为 `"helmetCustomRace"` 并为其设置 `"_MainTex1"`，同时依 `playercar`（`+0x9C`）布尔值将 `localEulerAngles` 设作 `(+90f, 0, 0)`（玩家车）或 `(-90f, 0, 0)`（AI 车）。
+2. **`carModifier` 自身不保留原厂头盔网格、材质与旋转角引用**；一旦进入赛中前已被替换成自定义头盔，运行期直接清除 `switchHelmet`/`customHelmetTex` 无法恢复原厂造型，必须在 `carModifier.Start` 进入原始替换前或首次刷新时，先对 `helmetGo` 的 `(sharedMesh, sharedMaterial, localEulerAngles)` 拍照并以 `GCHandle` 固定（`carModifier.OnDestroy` `0x17AF56C` 释放句柄）。
+
+## 6.3 运行期全场景消费者矩阵
+
+游戏内所有读涂装/赛车服/头盔的活跃组件可划分为七类场景脚本，均须在 Unity 主线程（`UnityMain`）调用其刷新方法：
+
+| 组件类 | 职责与场景位置 | 关键依赖与刷新前提 |
+|---|---|---|
+| `customLiverySetter` | 车库/菜单车模车贴 | 须先过滤 `carDefinition != null`，再调用 `SetLivery()` |
+| `DriversUpdater` | 车手界面队伍模型 | 激活对象且 `currentTeam >= 0`、`driversBodies != null`，调用 `UpdateDriversMaterials(currentTeam)` |
+| `EnableCar` | 车库/展示台车手服与双头盔切换 | 清旧 `customSuitTexture` / `customHelmetTexture`；切回原厂时手动显隐 `driverHelmets[0/1]` 后调 `InitializeDriverMaterials()` |
+| `DriverAppearance` | 车手外观展示 | 清旧 `customSuitTexture` / `customHelmetTexture` 后调 `InitializeDriverMaterials()` |
+| `sharedMaterialsManager` + `raceLiveryCustomizer` | 赛中车贴与赛车服主管理器 | 须先逐一清空 `liveryParts[]`（`_MainTex1`+`_BumpMap1`）与 `driverParts[]`（`_MainTex1`）的 `sharedMaterial` 纹理属性及 `customizedDriverSuitesList` / `customizedLiveriesList`，再调 `AssignCorrectMaterials()` |
+| `SetCustomHelmet` | 菜单/过渡场景独立头盔 | 按 `GlobalVariables.raceMode`（`2`→`GlobalVariables.currentDriver`；`0`→`ChampionshipData.currentDriver`；否则回落 `GetComponentInParent<carModifier>().carNumber`）取 `driverId`，清 `customHelmetTex` 后分流 `SetProperHelmet(driverId)` 或切回 `standardHelmet` |
+| `carModifier` | 赛中全部实车（`!isSafetyCar`） | 以 `carNumber`（`+0x68`）作 `driverId`；自定义时载入 `customRaceHelmet` / `helmetCustomRace` 并写 `inst_mat._MainTex1` 与 `±90°` 旋转；切回原厂时还原快照 `(sharedMesh, sharedMaterial, localEulerAngles)` |
+
+## 6.4 全局帧循环与切前台 hook 选型
+
+- **`EventSystem.Update`（`0x3563C48`）**：`Rewired.Integration.UnityUI.RewiredEventSystem.Update`（`0x195E97C`）亦会直接调用基类 `EventSystem.Update`，在全游戏生命期（菜单/车库/赛道）恒定运行于 `UnityMain` 线程，可作为零轮询 FUSE 的场景重载调度入口。
+- **`Rewired.InputManager_Base.OnApplicationFocus`（`0x2C70F88`）**：挂接于 `_dontDestroyOnLoad` 常驻输入管理器，用于替代指令体过短（仅 20 字节不宜安全 inline hook）的 `EventSystem.OnApplicationFocus`（`0x3563C34`），在用户从外部切回游戏焦点时置位一次 `stat`（含 `st_ino`）复检标记，避免每帧系统调用带来卡顿。
+
+## 附录 I：涂装重载篇证据置信度矩阵
+
+| 结论 | 置信度 | 证据 |
+|---|---|---|
+| 游戏材质读写 `"_MainTex1"` 与 `"_BumpMap1"` 而非 `"_MainTex"` | [V] | `.rela.dyn` `0x3735650` / `0x3739ff8` → `0x385c710` / `0x385bc40` + `sharedMaterialsManager` `0x1A90A10` 早期跳过实证 |
+| `carModifier.Start`（`0x17A6B84`）单向替换 `customRaceHelmet` / `helmetCustomRace` 及 `±90°` 旋转 | [V] | `libil2cpp.so` 反汇编 + 双机（`MEIZU_20` / `OPD2413`）自定义↔原厂实测通过 |
+| `EventSystem.OnApplicationFocus`（`0x3563C34`）仅 20B；改 hook `InputManager_Base.OnApplicationFocus`（`0x2C70F88`）+ `EventSystem.Update`（`0x3563C48`） | [V] | 反汇编长度核查 + 双机 `1.0.6 Beta 1` 真机实时切换实测 |
+
+## 附录 J：涂装重载篇关键地址表（8.1.0, 200151）
+
+| 符号 / 字段 | RVA / 偏移 | 角色 |
+|---|---|---|
+| `CustomizedLiveries.GetLivery` | `0x18D1C50` | 车身涂装与质感查询入口 |
+| `SaveLoadManager.loadSetLivery` / `loadCustomHelmet` / `loadCustomSuit` | `0x18FB9F8` / `0x18FBC08` / `0x18FBCE0` | 贴图纹理加载静态入口 |
+| `importExportCustomLiveries.ExportLivery` | `0x1AD289C` | 原生相册导出（激活自定义/试用时拦截） |
+| `UnityEngine.EventSystems.EventSystem.Update` | `0x3563C48` | `UnityMain` 全局场景刷新调度 hook |
+| `Rewired.InputManager_Base.OnApplicationFocus` | `0x2C70F88` | `_dontDestroyOnLoad` 切前台配置重检 hook |
+| `carModifier.Start` / `carModifier.OnDestroy` | `0x17A6B84` / `0x17AF56C` | 原厂头盔快照采集与句柄释放 |
+| `carModifier.carNumber` / `playercar` / `switchHelmet` | `+0x68` / `+0x9C` / `+0x2E8` | 实车车手号、玩家标识与自定义头盔标志 |
