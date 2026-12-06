@@ -93,6 +93,7 @@ fun UpdateDialog(
                         markdown = updateInfo.releaseNote.ifBlank { "暂无更新说明" },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .padding(horizontal = 4.dp)
                     )
                     Spacer(modifier = Modifier.height(16.dp))

@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -349,20 +352,26 @@ private fun RenameDialog(
                         .fillMaxWidth()
                         .padding(vertical = 12.dp),
                 )
-                Text(
-                    text = "用户名同时是登录名，修改后下次登录请使用新用户名。" +
-                        "30 天内只能修改一次，且旧用户名会被释放。",
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
-                TextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = "新用户名",
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                )
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = "用户名同时是登录名，修改后下次登录请使用新用户名。" +
+                            "30 天内只能修改一次，且旧用户名会被释放。",
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                    TextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = "新用户名",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -420,21 +429,27 @@ private fun HideMissingConfirmDialog(
                         .fillMaxWidth()
                         .padding(vertical = 12.dp),
                 )
-                Text(
-                    text = "这些记录将从排行榜与积分中移除，车手主页仍会显示并标注「已屏蔽」。\n\n" +
-                        "⚠️ 该操作不可撤销，且无法恢复。\n\n" +
-                        "请输入「$phrase」以确认：",
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
-                TextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    label = "确认文本",
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                )
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = "这些记录将从排行榜与积分中移除，车手主页仍会显示并标注「已屏蔽」。\n\n" +
+                            "⚠️ 该操作不可撤销，且无法恢复。\n\n" +
+                            "请输入「$phrase」以确认：",
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                    TextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        label = "确认文本",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

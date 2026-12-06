@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -71,7 +72,8 @@ fun EulaDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(360.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(max = 360.dp)
                         .verticalScroll(scrollState)
                         .padding(horizontal = 4.dp)
                 ) {

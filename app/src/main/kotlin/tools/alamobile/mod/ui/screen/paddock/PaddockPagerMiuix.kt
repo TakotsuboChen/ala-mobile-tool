@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Leaderboard
@@ -605,33 +607,41 @@ private fun ResetPasswordDialog(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    text = "请在模块 QQ 交流群内发送「我需要重置密码」7 个字，" +
-                        "智能助理会根据你的群身份自动匹配围场账号回复重置码，将其填到此处：",
-                    fontSize = 14.sp,
-                )
-                TextField(
-                    value = resetCode,
-                    onValueChange = { resetCode = it; actions.setResetCode(it.text) },
-                    label = "重置码",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextField(
-                    value = resetPass,
-                    onValueChange = { resetPass = it; actions.setResetPass(it.text) },
-                    label = "新密码",
-                    modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = if (passVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passVisible = !passVisible }) {
-                            Icon(
-                                imageVector = if (passVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (passVisible) "隐藏密码" else "显示密码",
-                                tint = colorScheme.onBackground.copy(alpha = 0.6f),
-                            )
-                        }
-                    },
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "请在模块 QQ 交流群内发送「我需要重置密码」7 个字，" +
+                            "智能助理会根据你的群身份自动匹配围场账号回复重置码，将其填到此处：",
+                        fontSize = 14.sp,
+                    )
+                    TextField(
+                        value = resetCode,
+                        onValueChange = { resetCode = it; actions.setResetCode(it.text) },
+                        label = "重置码",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextField(
+                        value = resetPass,
+                        onValueChange = { resetPass = it; actions.setResetPass(it.text) },
+                        label = "新密码",
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = if (passVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passVisible = !passVisible }) {
+                                Icon(
+                                    imageVector = if (passVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (passVisible) "隐藏密码" else "显示密码",
+                                    tint = colorScheme.onBackground.copy(alpha = 0.6f),
+                                )
+                            }
+                        },
+                    )
+                }
                 Row(modifier = Modifier.fillMaxWidth()) {
                     TextButton(
                         text = "取消",

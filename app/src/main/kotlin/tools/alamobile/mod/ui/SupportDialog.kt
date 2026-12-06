@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,7 +56,9 @@ import tools.alamobile.mod.R
 fun SupportDialog(
     show: Boolean,
     onRequestClose: () -> Unit,
-    onDismissFinished: () -> Unit
+    onDismissFinished: () -> Unit,
+    secondaryButtonText: String = "继续免费使用",
+    onSecondaryClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var pendingAction by remember { mutableStateOf<() -> Unit>({ }) }
@@ -67,26 +71,36 @@ fun SupportDialog(
             onRequestClose()
         },
         onDismissFinished = {
+            val action = pendingAction
+            pendingAction = { }
             onDismissFinished()
-            pendingAction()
+            action()
         },
         content = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = "您的支持是我持续开发的最大动力",
-                    fontSize = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.body1.fontSize,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Image(
-                    painter = painterResource(R.drawable.pay_qrcode),
-                    contentDescription = "收款码",
-                    modifier = Modifier.size(240.dp),
-                    contentScale = ContentScale.Fit
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "您的支持是我持续开发的最大动力",
+                        fontSize = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.body1.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Image(
+                        painter = painterResource(R.drawable.pay_qrcode),
+                        contentDescription = "收款码",
+                        modifier = Modifier.size(240.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
                     modifier = Modifier
@@ -95,9 +109,9 @@ fun SupportDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(
-                        text = "继续免费使用",
+                        text = secondaryButtonText,
                         onClick = {
-                            pendingAction = { }
+                            pendingAction = { onSecondaryClick?.invoke() }
                             onRequestClose()
                         },
                         modifier = Modifier.weight(1f)

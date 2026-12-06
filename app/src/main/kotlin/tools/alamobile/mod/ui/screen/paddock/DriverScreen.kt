@@ -975,52 +975,60 @@ private fun FilterDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // ⚠️ 弹窗里的 spinner 必须 `renderInRootScaffold = false`：
-                //    弹窗内容本身挂在 DialogLayout 里，默认值会让下拉菜单渲染到
-                //    **根 Scaffold** 而非弹窗层，菜单被弹窗遮住或位置错位。
-                //    项目内暂无弹窗内 spinner 先例，这是按 miuix 参数语义取的稳妥值。
-                OverlaySpinnerPreference(
-                    items = remember {
-                        listOf(DropdownItem(text = "全部")) +
-                            TRACK_NAMES.map { DropdownItem(text = it) }
-                    },
-                    selectedIndex = track,
-                    title = "赛道",
-                    onSelectedIndexChange = onTrack,
-                    renderInRootScaffold = false,
-                )
-                OverlaySpinnerPreference(
-                    items = remember {
-                        listOf(
-                            DropdownItem(text = "全部"),
-                            DropdownItem(text = "8.1.0"),
-                            DropdownItem(text = "8.0.6"),
-                            DropdownItem(text = "8.0.4"),
-                        )
-                    },
-                    selectedIndex = version,
-                    title = "版本",
-                    onSelectedIndexChange = onVersion,
-                    renderInRootScaffold = false,
-                )
-                // 两个开关**不带 summary**（用户 2026-10-19 定案：描述删掉）。
-                SwitchPreference(
-                    checked = zeroOnly,
-                    onCheckedChange = onZeroOnly,
-                    title = "仅零辅助",
-                )
-                SwitchPreference(
-                    checked = bestOnly,
-                    onCheckedChange = onBestOnly,
-                    title = "仅个人最佳",
-                )
-                OverlaySpinnerPreference(
-                    items = remember { SORT_LABELS.map { DropdownItem(text = it) } },
-                    selectedIndex = sortIndex,
-                    title = "排序方式",
-                    onSelectedIndexChange = onSort,
-                    renderInRootScaffold = false,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // ⚠️ 弹窗里的 spinner 必须 `renderInRootScaffold = false`：
+                    //    弹窗内容本身挂在 DialogLayout 里，默认值会让下拉菜单渲染到
+                    //    **根 Scaffold** 而非弹窗层，菜单被弹窗遮住或位置错位。
+                    //    项目内暂无弹窗内 spinner 先例，这是按 miuix 参数语义取的稳妥值。
+                    OverlaySpinnerPreference(
+                        items = remember {
+                            listOf(DropdownItem(text = "全部")) +
+                                TRACK_NAMES.map { DropdownItem(text = it) }
+                        },
+                        selectedIndex = track,
+                        title = "赛道",
+                        onSelectedIndexChange = onTrack,
+                        renderInRootScaffold = false,
+                    )
+                    OverlaySpinnerPreference(
+                        items = remember {
+                            listOf(
+                                DropdownItem(text = "全部"),
+                                DropdownItem(text = "8.1.0"),
+                                DropdownItem(text = "8.0.6"),
+                                DropdownItem(text = "8.0.4"),
+                            )
+                        },
+                        selectedIndex = version,
+                        title = "版本",
+                        onSelectedIndexChange = onVersion,
+                        renderInRootScaffold = false,
+                    )
+                    // 两个开关**不带 summary**（用户 2026-10-19 定案：描述删掉）。
+                    SwitchPreference(
+                        checked = zeroOnly,
+                        onCheckedChange = onZeroOnly,
+                        title = "仅零辅助",
+                    )
+                    SwitchPreference(
+                        checked = bestOnly,
+                        onCheckedChange = onBestOnly,
+                        title = "仅个人最佳",
+                    )
+                    OverlaySpinnerPreference(
+                        items = remember { SORT_LABELS.map { DropdownItem(text = it) } },
+                        selectedIndex = sortIndex,
+                        title = "排序方式",
+                        onSelectedIndexChange = onSort,
+                        renderInRootScaffold = false,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
