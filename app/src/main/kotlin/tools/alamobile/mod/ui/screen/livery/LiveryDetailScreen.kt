@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,6 +88,7 @@ import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -102,6 +104,7 @@ internal class LiveryDetailViewModel(val packId: String) : ViewModel() {
     var loading by mutableStateOf(detail == null)
     var everLoaded by mutableStateOf(false)
     var errorMsg by mutableStateOf<String?>(null)
+    var onlyShowIncluded by mutableStateOf(true)
     var lastDownloadsEpoch by mutableLongStateOf(LiveryStore.downloadsEpoch.value)
     var lastRemoteEpoch by mutableLongStateOf(LiveryStore.remoteMutatedEpoch.value)
 
@@ -235,10 +238,19 @@ fun LiveryDetailScreen(packId: String) {
                 val itemByKey = remember(d.items) {
                     d.items.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
                 }
-                val (isCrossEra, previewTeams) = remember(d.items) {
-                    resolvePopulatedPreviewTeams(
-                        d.items.map { it.era to it.teamId }.toSet(),
-                    )
+                val (isCrossEra, previewTeams) = remember(d.items, d.packKind, d.era, vm.onlyShowIncluded) {
+                    if (vm.onlyShowIncluded) {
+                        resolvePopulatedPreviewTeams(
+                            d.items.map { it.era to it.teamId }.toSet(),
+                        )
+                    } else {
+                        resolveLiveryPreviewTeams(
+                            packKind = d.packKind,
+                            era = d.era,
+                            presentEras = d.items.map { it.era }.toSet(),
+                            singleTeamId = d.items.firstOrNull()?.teamId,
+                        )
+                    }
                 }
                 val contributorsText = d.contributors.ifEmpty { listOf(d.ownerUsername) }.joinToString("、")
 
@@ -282,6 +294,23 @@ fun LiveryDetailScreen(packId: String) {
                                         color = colorScheme.onSurfaceVariantSummary,
                                         style = TextStyle(fontFeatureSettings = "tnum"),
                                     )
+                                    val detailEras = remember(d.items, d.era) {
+                                        val s = d.items.map { it.era }.filter { it == 0 || it == 1 }.toSet()
+                                        if (s.isNotEmpty()) s else setOfNotNull(d.era)
+                                    }
+                                    val eraLineText = remember(detailEras) {
+                                        buildList {
+                                            if (LiveryConstants.ERA_GROUND_EFFECT in detailEras) add("地面效应")
+                                            if (LiveryConstants.ERA_ACTIVE_AERO in detailEras) add("主动空力")
+                                        }.joinToString("、")
+                                    }
+                                    if (eraLineText.isNotBlank()) {
+                                        Text(
+                                            text = "车型时代：$eraLineText",
+                                            fontSize = 12.5.sp,
+                                            color = colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "简介：${d.description.ifBlank { "暂无" }}",
@@ -293,6 +322,14 @@ fun LiveryDetailScreen(packId: String) {
                                     fontSize = 13.sp,
                                     color = colorScheme.onSurfaceVariantSummary,
                                 )
+                                if (needsUpdate && d.lastUpdateNote.isNotBlank()) {
+                                    Text(
+                                        text = "更新说明：${d.lastUpdateNote}",
+                                        fontSize = 13.sp,
+                                        color = colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                                 Spacer(Modifier.height(2.dp))
 
                                 val triggerDownload: () -> Unit = {
@@ -425,15 +462,31 @@ fun LiveryDetailScreen(packId: String) {
                         Spacer(Modifier.height(12.dp))
                     }
 
+                    item(key = "only_show_included_toggle") {
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            SwitchPreference(
+                                title = "仅显示包含的涂装",
+                                summary = if (vm.onlyShowIncluded) "仅展示当前涂装实际包含的车队与槽位" else "展示全部车队与槽位以便对照",
+                                checked = vm.onlyShowIncluded,
+                                onCheckedChange = { vm.onlyShowIncluded = it },
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
                     items(previewTeams, key = { "${it.era}_${it.teamId}" }) { team ->
                         val headerTitle = if (isCrossEra) {
                             "${team.teamName} · ${LiveryConstants.eraShortName(team.era)}"
                         } else {
                             team.teamName
                         }
-                        val teamSlotTypes = remember(d.items, team) {
-                            LIVERY_SLOT_ORDER.filter {
-                                itemByKey.containsKey(LiveryConstants.slotKey(team.era, team.teamId, it))
+                        val teamSlotTypes = remember(d.items, team, vm.onlyShowIncluded) {
+                            if (vm.onlyShowIncluded) {
+                                LIVERY_SLOT_ORDER.filter {
+                                    itemByKey.containsKey(LiveryConstants.slotKey(team.era, team.teamId, it))
+                                }
+                            } else {
+                                LIVERY_SLOT_ORDER
                             }
                         }
                         LiveryTeamSectionHeader(title = headerTitle)
@@ -476,11 +529,19 @@ fun LiveryDetailScreen(packId: String) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "如果你发现涂装存在异常问题，或者需要补充、更新，你可以在此反馈给审核员。请先仔细核对问题或确认对应资源真实存在，否则无效反馈将会面临处罚。若你拥有对应的涂装资源，建议直接编辑涂装，提交审核通过后你将成为贡献者。",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = "如果你发现涂装存在异常问题，或者需要补充、更新，你可以在此反馈给审核员。请先仔细核对问题或确认对应资源真实存在，否则无效反馈将会面临处罚。若你拥有对应的涂装资源，建议直接编辑涂装，提交审核通过后你将成为贡献者。",
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurface,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -501,16 +562,24 @@ fun LiveryDetailScreen(packId: String) {
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                feedbackChoiceShow = false
-                                navigator.push(
-                                    Route.LiveryUploadComposer(
-                                        prefillTargetPackId = d.id,
-                                        prefillCategory = d.category,
-                                        prefillEra = d.era,
-                                        prefillYear = d.seasonYear,
-                                        prefillGpId = d.gpId,
+                                if (d.isEditLocked || d.hasPendingUpdate) {
+                                    Toast.makeText(
+                                        context,
+                                        d.editLockMessage.ifBlank { "当前已有更新请求或正由其他车手编辑中，请等待审核结果或退出后再试" },
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                } else {
+                                    feedbackChoiceShow = false
+                                    navigator.push(
+                                        Route.LiveryUploadComposer(
+                                            prefillTargetPackId = d.id,
+                                            prefillCategory = d.category,
+                                            prefillEra = d.era,
+                                            prefillYear = d.seasonYear,
+                                            prefillGpId = d.gpId,
+                                        )
                                     )
-                                )
+                                }
                             },
                         )
                     }
@@ -541,6 +610,7 @@ fun LiveryDetailScreen(packId: String) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -606,11 +676,19 @@ fun LiveryDetailScreen(packId: String) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "您可以继续编辑并更新这套原创涂装，或直接将其从市场撤回下架（可选择保存到草稿或彻底删除）。",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = "您可以继续编辑并更新这套原创涂装，或直接将其从市场撤回下架（可选择保存到草稿或彻底删除）。",
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurface,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -630,16 +708,24 @@ fun LiveryDetailScreen(packId: String) {
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                ownChoiceShow = false
-                                navigator.push(
-                                    Route.LiveryUploadComposer(
-                                        prefillTargetPackId = d.id,
-                                        prefillCategory = d.category,
-                                        prefillEra = d.era,
-                                        prefillYear = d.seasonYear,
-                                        prefillGpId = d.gpId,
+                                if (d.isEditLocked || d.hasPendingUpdate) {
+                                    Toast.makeText(
+                                        context,
+                                        d.editLockMessage.ifBlank { "当前已有更新请求或正由其他车手编辑中，请等待审核结果或退出后再试" },
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                } else {
+                                    ownChoiceShow = false
+                                    navigator.push(
+                                        Route.LiveryUploadComposer(
+                                            prefillTargetPackId = d.id,
+                                            prefillCategory = d.category,
+                                            prefillEra = d.era,
+                                            prefillYear = d.seasonYear,
+                                            prefillGpId = d.gpId,
+                                        )
                                     )
-                                )
+                                }
                             },
                         )
                     }
@@ -686,6 +772,8 @@ fun LiveryDetailScreen(packId: String) {
     if (modChoiceMounted && vm.detail != null) {
         val d = vm.detail!!
         val isOrigChoice = d.category == "fictional" && d.isOriginal
+        val isSingleOtherContributor = !isOrigChoice && d.uniqueContributorCount == 1 && !d.isSoleContributorSelf
+        val useFeedbackAndRuling = isOrigChoice || isSingleOtherContributor
         OverlayDialog(
             show = modChoiceShow,
             onDismissRequest = { modChoiceShow = false },
@@ -702,22 +790,46 @@ fun LiveryDetailScreen(packId: String) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = if (isOrigChoice) {
-                            "你可以直接向该原创涂装作者发送修改反馈，或对违规涂装进行审核裁决。"
-                        } else {
-                            "你可以直接编辑修改此常规/特殊涂装，或对其执行审核裁决（撤回下架 / 处罚）。"
-                        },
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurface,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = when {
+                                isOrigChoice -> "你可以对该原创涂装执行审核裁决（仅撤回下架退回作者编辑 / 违规处罚并彻底删除），或直接向作者发送修改反馈。"
+                                isSingleOtherContributor -> "当前仅有一位其他贡献者参与该涂装，你可以执行审核裁决或直接向作者反馈。"
+                                else -> "当前包含多位贡献者（或仅你本人贡献），你可以将涂装撤回下架，或直接编辑更新该涂装。"
+                            },
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurface,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        if (isOrigChoice) {
+                        if (useFeedbackAndRuling) {
+                            TextButton(
+                                text = "审核裁决",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    modChoiceShow = false
+                                    modRulingActionIdx = 0
+                                    modRulingSaveToDraft = !isOrigChoice
+                                    modRulingPenaltyIdx = 0
+                                    modRulingDaysIdx = 0
+                                    modRulingReason = ""
+                                    modRulingMounted = true
+                                    modRulingShow = true
+                                },
+                            )
+                            Spacer(Modifier.width(14.dp))
                             TextButton(
                                 text = "向作者反馈",
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     modChoiceShow = false
@@ -728,38 +840,46 @@ fun LiveryDetailScreen(packId: String) {
                             )
                         } else {
                             TextButton(
-                                text = "编辑涂装",
+                                text = "撤回下架",
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     modChoiceShow = false
-                                    navigator.push(
-                                        Route.LiveryUploadComposer(
-                                            prefillTargetPackId = d.id,
-                                            prefillCategory = d.category,
-                                            prefillEra = d.era,
-                                            prefillYear = d.seasonYear,
-                                            prefillGpId = d.gpId,
+                                    modRulingActionIdx = 0
+                                    modRulingSaveToDraft = true
+                                    modRulingPenaltyIdx = 0
+                                    modRulingDaysIdx = 0
+                                    modRulingReason = ""
+                                    modRulingMounted = true
+                                    modRulingShow = true
+                                },
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            TextButton(
+                                text = "编辑涂装",
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    if (d.isEditLocked || d.hasPendingUpdate) {
+                                        Toast.makeText(
+                                            context,
+                                            d.editLockMessage.ifBlank { "当前已有更新请求或正由其他车手编辑中，请等待审核结果或退出后再试" },
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    } else {
+                                        modChoiceShow = false
+                                        navigator.push(
+                                            Route.LiveryUploadComposer(
+                                                prefillTargetPackId = d.id,
+                                                prefillCategory = d.category,
+                                                prefillEra = d.era,
+                                                prefillYear = d.seasonYear,
+                                                prefillGpId = d.gpId,
+                                            )
                                         )
-                                    )
+                                    }
                                 },
                             )
                         }
-                        Spacer(Modifier.width(14.dp))
-                        TextButton(
-                            text = "审核裁决",
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                modChoiceShow = false
-                                modRulingActionIdx = 0
-                                modRulingSaveToDraft = !isOrigChoice
-                                modRulingPenaltyIdx = 0
-                                modRulingDaysIdx = 0
-                                modRulingReason = ""
-                                modRulingMounted = true
-                                modRulingShow = true
-                            },
-                        )
                     }
                 }
             },
@@ -788,6 +908,7 @@ fun LiveryDetailScreen(packId: String) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -859,7 +980,7 @@ fun LiveryDetailScreen(packId: String) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "审核裁决",
+                        text = if (canPunish) "审核裁决" else "撤回下架",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
@@ -869,15 +990,18 @@ fun LiveryDetailScreen(packId: String) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState())
                             .animateContentSize(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val ddMaxHeight = liveryDropdownMaxHeight()
                         if (canPunish) {
                             OverlaySpinnerPreference(
-                                items = remember { listOf("撤回下架", "违规处罚并下架").map { DropdownItem(it) } },
+                                items = remember { listOf("仅撤回下架", "违规处罚并彻底删除").map { DropdownItem(it) } },
                                 selectedIndex = modRulingActionIdx,
                                 title = "处理方式",
+                                maxHeight = ddMaxHeight,
                                 onSelectedIndexChange = { modRulingActionIdx = it },
                                 renderInRootScaffold = false,
                             )
@@ -885,25 +1009,26 @@ fun LiveryDetailScreen(packId: String) {
 
                         if (effectiveAction == "withdraw") {
                             if (!isOrigPack) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     listOf(true to "保存到我的草稿", false to "彻底删除").forEach { (saveDraft, label) ->
                                         val selected = modRulingSaveToDraft == saveDraft
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .heightIn(min = 56.dp)
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .background(
                                                     if (selected) colorScheme.primary.copy(alpha = 0.12f)
                                                     else colorScheme.secondaryContainer,
                                                 )
                                                 .clickable(enabled = !modRulingBusy) { modRulingSaveToDraft = saveDraft }
-                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text(
                                                 text = label,
-                                                fontSize = 13.5.sp,
+                                                fontSize = 15.sp,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = if (saveDraft) colorScheme.onSurface else Color(0xFFE53935),
                                             )
@@ -912,17 +1037,24 @@ fun LiveryDetailScreen(packId: String) {
                                                     imageVector = Icons.Rounded.Check,
                                                     contentDescription = null,
                                                     tint = colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp),
+                                                    modifier = Modifier.size(20.dp),
                                                 )
                                             }
                                         }
                                     }
                                 }
+                            } else {
+                                Text(
+                                    text = "仅撤回下架将保留全套贴图回到作者的「上传涂装」列表并展示撤回原因，作者无需重传证明截图即可重新编辑提交。",
+                                    fontSize = 12.5.sp,
+                                    color = colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                             TextField(
                                 value = modRulingReason,
                                 onValueChange = { modRulingReason = it },
-                                label = "撤回说明（可选）",
+                                label = "撤回原因（必填）",
                                 singleLine = false,
                                 maxLines = 3,
                                 modifier = Modifier.fillMaxWidth(),
@@ -932,6 +1064,7 @@ fun LiveryDetailScreen(packId: String) {
                                 items = remember { LIVERY_PACK_RULING_PENALTY_LABELS.map { DropdownItem(it) } },
                                 selectedIndex = modRulingPenaltyIdx,
                                 title = "处罚方式",
+                                maxHeight = ddMaxHeight,
                                 onSelectedIndexChange = { modRulingPenaltyIdx = it },
                                 renderInRootScaffold = false,
                             )
@@ -944,6 +1077,7 @@ fun LiveryDetailScreen(packId: String) {
                                     items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
                                     selectedIndex = modRulingDaysIdx,
                                     title = "冷却天数",
+                                    maxHeight = ddMaxHeight,
                                     onSelectedIndexChange = { modRulingDaysIdx = it },
                                     renderInRootScaffold = false,
                                 )
@@ -951,7 +1085,7 @@ fun LiveryDetailScreen(packId: String) {
                             TextField(
                                 value = modRulingReason,
                                 onValueChange = { modRulingReason = it },
-                                label = "下架及处罚原因（必填）",
+                                label = "处罚原因（必填）",
                                 singleLine = false,
                                 maxLines = 4,
                                 modifier = Modifier.fillMaxWidth(),
@@ -959,7 +1093,7 @@ fun LiveryDetailScreen(packId: String) {
                         }
                     }
 
-                    val canConfirm = !modRulingBusy && (effectiveAction == "withdraw" || modRulingReason.trim().isNotEmpty())
+                    val canConfirm = !modRulingBusy && modRulingReason.trim().isNotEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

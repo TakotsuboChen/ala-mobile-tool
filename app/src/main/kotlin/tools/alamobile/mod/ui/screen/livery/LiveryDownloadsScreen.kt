@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -147,6 +150,9 @@ fun LiveryDownloadsScreen() {
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
+        val sortedDownloads = remember(vm.downloads) {
+            vm.downloads.sortedWith(compareByDescending { it.remoteVersion > it.downloadedVersion })
+        }
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             PullToRefresh(
                 modifier = Modifier.fillMaxSize(),
@@ -192,7 +198,7 @@ fun LiveryDownloadsScreen() {
                             )
                         }
                     } else {
-                        items(vm.downloads, key = { it.packId }) { pack ->
+                        items(sortedDownloads, key = { it.packId }) { pack ->
                             val hasUpdate = pack.remoteVersion > pack.downloadedVersion
                             val sizeLabel = LiveryConstants.formatByteSize(pack.items.sumOf { it.blobSize.toLong() })
                             val isUpdating = updatingPackId == pack.packId
@@ -215,13 +221,26 @@ fun LiveryDownloadsScreen() {
                                                 .clickable { navigator.push(Route.LiveryDetail(pack.packId)) },
                                             verticalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
-                                            Text(
-                                                text = pack.title,
-                                                fontSize = 15.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = pack.title,
+                                                    fontSize = 15.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (hasUpdate) {
+                                                    LiveryStatusPill(
+                                                        text = "待更新",
+                                                        containerColor = Color(0xFFD97706).copy(alpha = 0.16f),
+                                                        contentColor = Color(0xFFD97706),
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = "${pack.items.size} 张    $sizeLabel",
                                                 fontSize = 12.5.sp,
@@ -238,6 +257,14 @@ fun LiveryDownloadsScreen() {
                                         ) {
                                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除缓存")
                                         }
+                                    }
+
+                                    if (hasUpdate && pack.remoteUpdateNote.isNotBlank()) {
+                                        Text(
+                                            text = "更新说明：${pack.remoteUpdateNote}",
+                                            fontSize = 12.5.sp,
+                                            color = colorScheme.primary,
+                                        )
                                     }
 
                                     if (previewUrls.isNotEmpty()) {
@@ -354,11 +381,19 @@ fun LiveryDownloadsScreen() {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "将移除「${target.title}」的本地加密文件，并自动卸下该套装正在使用的车队槽位（恢复原厂默认）。",
-                        fontSize = 13.5.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = "将移除「${target.title}」的本地加密文件，并自动卸下该套装正在使用的车队槽位（恢复原厂默认）。",
+                            fontSize = 13.5.sp,
+                            color = colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

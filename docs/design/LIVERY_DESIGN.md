@@ -39,11 +39,11 @@
 | 项目 | 最终定案规则 | 实现入口 |
 |---|---|---|
 | **官方赛历** | 内置 **1950–2026** 全 F1 大奖赛 + 「季前涂装」（中英文数字间距自动规范化）；支持管理台在线热维护 | `LiveryCalendarCatalog.kt`、`0018`–`0021` SQL |
-| **分类与标题** | **现实涂装**：常规 `{年份} 常规涂装`、特殊 `{年份} {大奖赛}特殊涂装`，取消「全套」门槛允许部分槽位；**虚构涂装**：套装/单张，作者自定义标题；同包同时仅允许 **1** 条活跃更新请求 | `constant/livery.go`、`uq_livery_active_update_pack` |
-| **原创证明** | 仅「虚构原创」**全新上传**必传 1–6 张工程文件截图；**编辑更新**与作者主动撤回保存草稿（`skip_proof_requirement`）豁免重复上传；违规删除按更新/原包粒度区分不误删已在架包 | `LiveryUploadScreen.kt`、`mobile_liveries.go` |
-| **PNG 自动规范与 C 加速** | 本地极速预检（`quickInspectBytes`）实现合格规格无感秒选；原生 C 共享库 `liblivery-png.so`（`LiveryNativePng.kt` / `native/src/livery_png_fast.c`）加速 6-bit 量化与 Median-Cut 256 色 PNG-8，极端噪点再降档压缩至 `≤2MB`（服务端另设 `liveryImageSem` 限制并发防 OOM） | `LiveryPngProcessor.kt`、`native/src/livery_png_fast.c`、`service/livery_crypto.go` |
+| **分类与标题** | **现实涂装**：常规 `{年份} 常规涂装`、特殊 `{年份} {大奖赛}特殊涂装`（同年份/分站若同时存在地效与空力两套则自动追加 `（地效）` / `（空力）` 后缀并同步历史套装），取消「全套」门槛允许部分槽位；**虚构涂装**：套装/单张，作者自定义规范化同名互斥标题；全流程支持编辑会话锁（`/v1/liveries/locks/*`，90s TTL）与审核态互斥（`uq_livery_submissions_active_lock_key`） | `constant/livery.go`、`controller/livery_locks.go`、`0027`–`0028` SQL |
+| **原创证明** | 仅「虚构原创」**全新上传**必传 1–6 张工程文件截图；**编辑更新**、作者主动撤回草稿与审核员仅撤回下架退回重编（`mod_removed` + `skip_proof_requirement`）豁免重传；违规删除按更新/原包粒度区分不误删已在架包 | `LiveryUploadScreen.kt`、`mobile_liveries.go`、`livery_feedbacks.go` |
+| **图片自动规范与 C 加速** | 原生保留 **PNG / JPG** 编码（JPG 按 `[95..55]` 质量阶梯压缩 `≤2MB`，`ImageConversion.LoadImage` 双格式原生解码）；本地极速预检（`quickInspectBytes`）合格直通；PNG 走 `liblivery-png.so` 6-bit 与 Median-Cut 256 色 PNG-8 压缩 | `LiveryPngProcessor.kt`、`native/src/livery_png_fast.c`、`service/livery_png.go` |
 | **下载配额与赞助提额** | 每月 **200 MB** 基础 + 每贡献过审涂装 **+20 MB/月** + 赞助每元 **+20 MB/月**永久加成（精确到分四舍五入，北京时间每月 1 日 00:00 重置，审核员无限）；违规或取消按比例核减 | `0026_livery_v4_quota_async_claims.sql`、`service/livery_quota.go`、`LiveryQuotaDialogs.kt` |
-| **预览图与缓存** | 前后端统一 **`256×256` JPEG**；客户端 SHA-256 磁盘缓存（`livery_previews_256` 100MB LRU + `livery_proofs_full` 64MB）+ 并发去重；`.aliv` 采用 **`6` 并发**下载按 `(blob_sha256, blob_size)` 增量复用，CDN 仅在 `5s / 100 KB/s`（预览 `4s`）真断流时带 `?proxy=1` 走 VPS 有界 `3 GiB` 本地热备 | `LiveryClient.kt`、`LiveryStore.kt` |
+| **预览图、下载计数与缓存** | 前后端统一 **`256×256` JPEG**；双线程节流预取避免首页抢占主加载；下载次数按实际下载与更新同步累计；最近更新说明（`last_update_note`）随检查更新与详情页展示；`.aliv` **`6` 并发**增量复用（`(blob_sha256, blob_size)`） | `LiveryClient.kt`、`LiveryStore.kt`、`0027` SQL |
 | **审核裁决与全网缓存上架** | 审核与反馈认领租约各 **1 小时**、每审核员各自限领 **1 单**、后台 1 分钟定时释放；上传暂存留 VPS 本地 Garage，审批通过后先进入异步 **`publishing`（「审核通过，正在缓存」，对市场不可见）**，16 并发 Fail-Closed 写 R2 并流水线推进 **`NationwidePublishWarmSession`** 扫完全国 ~25 个三网单播 VIP（含健康种子切换与 `deadVIPStrikeThreshold=3` 死节点熔断）后切换 `'approved'` 上架，所有冷却默认 **3 天** | `controller/mobile_liveries.go`、`service/cdn_warmup.go`、`livery_feedbacks.go`、`livery_violations.go` |
 
 ---

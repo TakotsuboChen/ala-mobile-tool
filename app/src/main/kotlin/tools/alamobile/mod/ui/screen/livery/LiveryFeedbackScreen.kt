@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
@@ -351,6 +352,7 @@ fun LiveryMyFeedbacksScreen() {
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -582,12 +584,13 @@ private fun FeedbackCenterCard(
                     )
                 }
             } else {
+                val isModDirectFeedback = fb.source == "moderator"
                 Text(
-                    text = "反馈内容：${fb.content}",
+                    text = if (isModDirectFeedback) "反馈作者：${fb.content}" else "反馈内容：${fb.content}",
                     fontSize = 13.sp,
                     color = colorScheme.onSurface,
                 )
-                if (fb.handleNote.isNotBlank()) {
+                if (fb.handleNote.isNotBlank() && !(isModDirectFeedback && fb.handleNote.trim() == fb.content.trim())) {
                     val noteText = when (fb.status) {
                         "rejected" -> "不予受理原因：${fb.handleNote}"
                         "invalid_punished" -> "处罚说明：${fb.handleNote}"

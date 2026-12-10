@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -137,12 +138,13 @@ fun LiveryQuotaFlowHost(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (isBlocked) {
                             Text(
-                                text = "本次下载/同步还需 ${LiveryConstants.formatMb2(state.blockedRequiredBytes)}，当前本月仅剩 ${LiveryConstants.formatMb2(effectiveQuota.remainingBytes)}，无法完整下载。",
+                                text = "本次下载/更新还需 ${LiveryConstants.formatMb2(state.blockedRequiredBytes)}，当前本月仅剩 ${LiveryConstants.formatMb2(effectiveQuota.remainingBytes)}，无法完整下载。",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFFE53935),
@@ -278,6 +280,7 @@ fun LiveryQuotaFlowHost(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

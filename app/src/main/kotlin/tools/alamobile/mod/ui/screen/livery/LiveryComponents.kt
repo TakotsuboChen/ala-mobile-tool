@@ -74,6 +74,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -121,6 +122,14 @@ import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.popup.OverlayDropdownPopup
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+
+@Composable
+internal fun liveryDialogBodyMaxHeight(fraction: Float = 0.55f): Dp =
+    (LocalConfiguration.current.screenHeightDp.dp * fraction).coerceAtLeast(200.dp)
+
+@Composable
+internal fun liveryDropdownMaxHeight(): Dp =
+    minOf(360.dp, (LocalConfiguration.current.screenHeightDp.dp * 0.5f).coerceAtLeast(220.dp))
 
 @Composable
 private fun LiveryBitmapTile(
@@ -476,6 +485,7 @@ fun LiveryPngPickerHost(
                     Column(
                         modifier = Modifier
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                     ) {
                         apps.forEach { app ->
@@ -651,6 +661,7 @@ fun LiveryWithdrawPackDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
+                        .heightIn(max = liveryDialogBodyMaxHeight())
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -669,7 +680,7 @@ fun LiveryWithdrawPackDialog(
                         color = colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(
                             true to draftOptionLabel,
                             false to "彻底删除",
@@ -678,19 +689,20 @@ fun LiveryWithdrawPackDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(
                                         if (selected) colorScheme.primary.copy(alpha = 0.12f)
                                         else colorScheme.secondaryContainer,
                                     )
                                     .clickable(enabled = !submitting) { saveToDraft = optionVal }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
                                     text = label,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (optionVal) colorScheme.onSurface else Color(0xFFE53935),
                                 )
@@ -699,7 +711,7 @@ fun LiveryWithdrawPackDialog(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
                                         tint = colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
@@ -1342,7 +1354,7 @@ fun LiveryWideValueDropdownRow(
                     show = isDropdownExpanded.value,
                     onDismiss = { isDropdownExpanded.value = false },
                     onDismissFinished = { isHoldDown.value = false },
-                    maxHeight = maxHeight,
+                    maxHeight = maxHeight ?: liveryDropdownMaxHeight(),
                     dropdownColors = dropdownColors,
                     renderInRootScaffold = renderInRootScaffold,
                     collapseOnSelection = true,

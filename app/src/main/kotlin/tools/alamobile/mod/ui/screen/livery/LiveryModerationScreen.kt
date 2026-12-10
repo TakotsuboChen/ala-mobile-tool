@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -571,7 +572,7 @@ fun LiveryModerationScreen() {
                                             }
                                             if (sub.reviewNote.isNotBlank()) {
                                                 Text(
-                                                    text = "备注：${sub.reviewNote}",
+                                                    text = if (sub.actionType != "create_pack") "更新说明：${sub.reviewNote}" else "备注：${sub.reviewNote}",
                                                     fontSize = 13.sp,
                                                     color = colorScheme.primary,
                                                 )
@@ -818,6 +819,7 @@ fun LiveryModerationScreen() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
+                                .heightIn(max = liveryDialogBodyMaxHeight())
                                 .verticalScroll(rememberScrollState())
                                 .animateContentSize(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -826,6 +828,7 @@ fun LiveryModerationScreen() {
                                 items = sponsorActions.map { DropdownItem(it.first) },
                                 selectedIndex = safeModeIdx,
                                 title = "处理结果",
+                                maxHeight = liveryDropdownMaxHeight(),
                                 onSelectedIndexChange = { fbModeIdx = it },
                                 renderInRootScaffold = false,
                             )
@@ -959,13 +962,16 @@ fun LiveryModerationScreen() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
+                                .heightIn(max = liveryDialogBodyMaxHeight())
                                 .verticalScroll(rememberScrollState())
                                 .animateContentSize(),
                         ) {
+                            val ddMaxHeight = liveryDropdownMaxHeight()
                             OverlaySpinnerPreference(
                                 items = actionPairs.map { DropdownItem(it.first) },
                                 selectedIndex = safeModeIdx,
                                 title = "处理结果",
+                                maxHeight = ddMaxHeight,
                                 onSelectedIndexChange = { fbModeIdx = it },
                                 renderInRootScaffold = false,
                             )
@@ -981,6 +987,7 @@ fun LiveryModerationScreen() {
                                             items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
                                             selectedIndex = fbAuthorPenaltyIdx,
                                             title = "处罚方式",
+                                            maxHeight = ddMaxHeight,
                                             onSelectedIndexChange = { fbAuthorPenaltyIdx = it },
                                             renderInRootScaffold = false,
                                         )
@@ -995,6 +1002,7 @@ fun LiveryModerationScreen() {
                                                     items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
                                                     selectedIndex = fbCooldownDaysIdx,
                                                     title = "冷却天数",
+                                                    maxHeight = ddMaxHeight,
                                                     onSelectedIndexChange = { fbCooldownDaysIdx = it },
                                                     renderInRootScaffold = false,
                                                 )
@@ -1011,6 +1019,7 @@ fun LiveryModerationScreen() {
                                             items = remember { FEEDBACK_PENALTY_LABELS.map { DropdownItem(it) } },
                                             selectedIndex = fbPenaltyIdx,
                                             title = "处罚方式",
+                                            maxHeight = ddMaxHeight,
                                             onSelectedIndexChange = { fbPenaltyIdx = it },
                                             renderInRootScaffold = false,
                                         )
@@ -1025,6 +1034,7 @@ fun LiveryModerationScreen() {
                                                     items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
                                                     selectedIndex = fbCooldownDaysIdx,
                                                     title = "冷却天数",
+                                                    maxHeight = ddMaxHeight,
                                                     onSelectedIndexChange = { fbCooldownDaysIdx = it },
                                                     renderInRootScaffold = false,
                                                 )
@@ -1705,13 +1715,16 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState())
                             .animateContentSize(),
                     ) {
+                        val ddMaxHeight = liveryDropdownMaxHeight()
                         OverlaySpinnerPreference(
                             items = remember { listOf(DropdownItem("通过上架"), DropdownItem("打回编辑"), DropdownItem("违规删除并处罚")) },
                             selectedIndex = decideModeIdx,
                             title = "裁决结果",
+                            maxHeight = ddMaxHeight,
                             onSelectedIndexChange = { decideModeIdx = it },
                             renderInRootScaffold = false,
                         )
@@ -1726,6 +1739,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     items = remember { LIVERY_PENALTY_KIND_LABELS.map { DropdownItem(it) } },
                                     selectedIndex = penaltyIdx,
                                     title = "处罚方式",
+                                    maxHeight = ddMaxHeight,
                                     onSelectedIndexChange = { penaltyIdx = it },
                                     renderInRootScaffold = false,
                                 )
@@ -1740,6 +1754,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                             items = remember { COOLDOWN_DAY_OPTIONS.map { DropdownItem("$it 天") } },
                                             selectedIndex = cooldownDaysIdx,
                                             title = "冷却天数",
+                                            maxHeight = ddMaxHeight,
                                             onSelectedIndexChange = { cooldownDaysIdx = it },
                                             renderInRootScaffold = false,
                                         )

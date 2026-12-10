@@ -85,6 +85,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -175,6 +176,7 @@ internal class LiveryMainViewModel : ViewModel() {
     var loading by mutableStateOf(items.isEmpty())
     var everLoaded by mutableStateOf(false)
     var isRefreshing by mutableStateOf(false)
+    var mineRefreshing by mutableStateOf(false)
     var loadingMore by mutableStateOf(false)
     var errorMsg by mutableStateOf<String?>(null)
     var loadedFilterSig by mutableStateOf<String?>(null)
@@ -322,6 +324,92 @@ internal class LiveryMainViewModel : ViewModel() {
         loadInitial(context = context, showSpinner = false, forceRefresh = true)
     }
 
+    fun refreshMine(context: Context) {
+        if (mineRefreshing) return
+        val appContext = context.applicationContext
+        mineRefreshing = true
+        viewModelScope.launch {
+            try {
+                coroutineScope {
+                    launch {
+                        withContext(Dispatchers.IO) { LiveryClient.fetchQuota() }
+                    }
+                    launch {
+                        withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
+                        withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(appContext) }
+                        withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
+                    }
+                    launch {
+                        activeTrialTitle = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary()?.second }
+                    }
+                    launch {
+                        when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchCatalog(appContext) }) {
+                            is LiveryClient.Result.Ok -> {
+                                permissions = r.data.permissions
+                                withContext(Dispatchers.IO) {
+                                    LiveryStore.reconcileTrialOverride(
+                                        isModerator = r.data.permissions.isModerator,
+                                        activeClaimedSubId = r.data.permissions.activeClaimedSubmissionId,
+                                        activeClaimExpiresAtMs = r.data.permissions.activeClaimExpiresAtMs,
+                                    )
+                                    activeTrialTitle = LiveryStore.readActiveTrialSummary()?.second
+                                    LiveryStore.updateUploadBadge(appContext, permissions = r.data.permissions)
+                                }
+                                if (r.data.permissions.isModerator) {
+                                    LiveryStore.updateModPendingFromCatalog(
+                                        subsCount = r.data.permissions.modPendingSubmissions,
+                                        feedbacksCount = r.data.permissions.modPendingFeedbacks,
+                                        totalCount = r.data.permissions.modPendingCount,
+                                    )
+                                    launch {
+                                        when (val qRes = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue(forceRefresh = true) }) {
+                                            is LiveryClient.Result.Ok -> {
+                                                LiveryStore.cacheModQueue(qRes.data)
+                                                LiveryStore.updateModPendingFromQueue(qRes.data)
+                                            }
+                                            is LiveryClient.Result.Err -> Unit
+                                        }
+                                    }
+                                    launch {
+                                        when (val fbModRes = withContext(Dispatchers.IO) { LiveryClient.fetchModFeedbacks("pending") }) {
+                                            is LiveryClient.Result.Ok -> LiveryStore.updateModPendingFeedbacksFromQueue(fbModRes.data)
+                                            is LiveryClient.Result.Err -> Unit
+                                        }
+                                    }
+                                } else {
+                                    LiveryStore.updateModPendingFromCatalog(0, 0, 0)
+                                }
+                            }
+                            is LiveryClient.Result.Err -> Unit
+                        }
+                    }
+                    launch {
+                        when (val subRes = withContext(Dispatchers.IO) { LiveryClient.fetchMySubmissions() }) {
+                            is LiveryClient.Result.Ok -> {
+                                withContext(Dispatchers.IO) {
+                                    LiveryStore.updateUploadBadge(appContext, submissions = subRes.data)
+                                }
+                            }
+                            is LiveryClient.Result.Err -> Unit
+                        }
+                    }
+                    launch {
+                        when (val fbRes = withContext(Dispatchers.IO) { LiveryClient.fetchMyFeedbacks() }) {
+                            is LiveryClient.Result.Ok -> {
+                                withContext(Dispatchers.IO) {
+                                    LiveryStore.updateFeedbackBadge(appContext, fbRes.data.sentItems, fbRes.data.receivedItems)
+                                }
+                            }
+                            is LiveryClient.Result.Err -> Unit
+                        }
+                    }
+                }
+            } finally {
+                mineRefreshing = false
+            }
+        }
+    }
+
     fun loadMore(context: Context) {
         if (!everLoaded || loading || loadingMore || items.size >= total) return
         val appContext = context.applicationContext
@@ -464,6 +552,8 @@ fun LiveryMainScreen() {
                         feedbackAlertCount = badges.feedbackAlerts,
                         modPendingCount = badges.modPending,
                         activeTrialTitle = vm.activeTrialTitle,
+                        mineRefreshing = vm.mineRefreshing,
+                        onRefreshMine = { vm.refreshMine(context) },
                         onQuotaClick = {
                             quotaFlowState.openQuotaInfo(quota)
                             scope.launch {
@@ -570,7 +660,7 @@ private fun LiveryMarketTab(
             val cached = withContext(Dispatchers.IO) {
                 LiveryClient.peekPersistentHomeMarket(context)?.also { page ->
                     if (page.items.isNotEmpty()) {
-                        LiveryClient.prefetchPreviewUrls(context, page.items.map { it.coverUrl })
+                        LiveryClient.prefetchPreviewUrls(context, page.items.map { it.coverUrl }, maxItems = 10)
                     }
                 }
             }
@@ -761,13 +851,16 @@ private fun LiveryMarketTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val ddMaxHeight = liveryDropdownMaxHeight()
                         OverlaySpinnerPreference(
                             items = remember { SORT_LABELS.map { DropdownItem(text = it) } },
                             selectedIndex = draftSort,
                             title = "排序方式",
+                            maxHeight = ddMaxHeight,
                             onSelectedIndexChange = { draftSort = it },
                             renderInRootScaffold = false,
                         )
@@ -775,6 +868,7 @@ private fun LiveryMarketTab(
                             items = remember { TYPE_LABELS.map { DropdownItem(text = it) } },
                             selectedIndex = draftType,
                             title = "涂装类型",
+                            maxHeight = ddMaxHeight,
                             onSelectedIndexChange = { draftType = it },
                             renderInRootScaffold = false,
                         )
@@ -782,6 +876,7 @@ private fun LiveryMarketTab(
                             items = remember { ERA_LABELS.map { DropdownItem(text = it) } },
                             selectedIndex = draftEra,
                             title = "车型时代",
+                            maxHeight = ddMaxHeight,
                             onSelectedIndexChange = { draftEra = it },
                             renderInRootScaffold = false,
                         )
@@ -945,6 +1040,8 @@ private fun LiveryMineTab(
     feedbackAlertCount: Int,
     modPendingCount: Int,
     activeTrialTitle: String?,
+    mineRefreshing: Boolean,
+    onRefreshMine: () -> Unit,
     onQuotaClick: () -> Unit,
     onOpenEdit: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -953,21 +1050,28 @@ private fun LiveryMineTab(
     onOpenModeration: () -> Unit,
     onOpenGuide: () -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .scrollEndHaptic()
-            .overScrollVertical()
-            .nestedScroll(scrollBehavior.nestedScrollConnection),
-        contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
-            top = innerPadding.calculateTopPadding() + 12.dp,
-            bottom = innerPadding.calculateBottomPadding() + 24.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        overscrollEffect = null,
+    PullToRefresh(
+        modifier = Modifier.fillMaxSize(),
+        isRefreshing = mineRefreshing,
+        onRefresh = onRefreshMine,
+        refreshTexts = LIVERY_REFRESH_TEXTS,
+        topAppBarScrollBehavior = scrollBehavior,
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = innerPadding.calculateTopPadding() + 12.dp,
+                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            overscrollEffect = null,
+        ) {
         item(key = "quota_card") {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -1201,5 +1305,6 @@ private fun LiveryMineTab(
                 )
             }
         }
+    }
     }
 }
