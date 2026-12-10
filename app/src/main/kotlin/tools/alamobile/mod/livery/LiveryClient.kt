@@ -84,7 +84,7 @@ object LiveryClient {
             .build()
     }
 
-    private val prefetchExecutor = Executors.newFixedThreadPool(6) { r ->
+    private val prefetchExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "livery-prefetch").apply { isDaemon = true }
     }
 
@@ -482,11 +482,15 @@ object LiveryClient {
         context: Context,
         urls: Collection<String>,
         requiresAuth: Boolean = false,
+        maxItems: Int = 12,
     ) {
         val appCtx = context.applicationContext ?: context
-        for (raw in urls) {
-            val clean = raw.trim()
-            if (clean.isEmpty() || previewMemCache.get(clean) != null || inFlightPreviews.containsKey(clean)) continue
+        for (clean in urls.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && previewMemCache.get(it) == null && !inFlightPreviews.containsKey(it) }
+            .distinct()
+            .take(maxItems.coerceAtLeast(0))
+        ) {
             prefetchExecutor.execute {
                 fetchPreviewBitmap(appCtx, clean, requiresAuth = requiresAuth)
             }
@@ -826,7 +830,7 @@ object LiveryClient {
                 if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
                 val page = parseMarketPageJson(JSONObject(raw))
                 if (context != null && page.items.isNotEmpty()) {
-                    prefetchPreviewUrls(context, page.items.map { it.coverUrl })
+                    prefetchPreviewUrls(context, page.items.map { it.coverUrl }, maxItems = 10)
                 }
                 if (isHomeDefault) {
                     synchronized(marketCacheLock) {
@@ -894,6 +898,9 @@ object LiveryClient {
                 coverUrl = p.optString("cover_url", ""),
                 bundleVersion = p.optLong("bundle_version", 1L),
                 downloadCount = p.optLong("download_count", 0L),
+                lastUpdateNote = if (p.isNull("last_update_note")) "" else p.optString("last_update_note", ""),
+                isEditLocked = p.optBoolean("is_edit_locked", false),
+                editLockMessage = if (p.isNull("edit_lock_message")) "" else p.optString("edit_lock_message", ""),
                 ownerUserId = p.optString("owner_user_id", ""),
                 ownerUsername = p.optString("owner_username", ""),
                 contributors = contributors,
@@ -931,8 +938,8 @@ object LiveryClient {
                 if (resp.code == 304 && cached != null) {
                     packDetailMemCache.put(packId, cached.copy(fetchedAtMs = System.currentTimeMillis()))
                     if (context != null) {
-                        val urls = listOf(cached.detail.coverUrl) + cached.detail.items.map { it.previewUrl }
-                        prefetchPreviewUrls(context, urls)
+                        val urls = listOf(cached.detail.coverUrl) + cached.detail.items.take(12).map { it.previewUrl }
+                        prefetchPreviewUrls(context, urls, maxItems = 13)
                     }
                     return Result.Ok(cached.detail)
                 }
@@ -945,8 +952,8 @@ object LiveryClient {
                     val etag = resp.header("ETag").orEmpty()
                     packDetailMemCache.put(packId, CachedPackDetail(etag, System.currentTimeMillis(), parsed.data))
                     if (context != null) {
-                        val urls = listOf(parsed.data.coverUrl) + parsed.data.items.map { it.previewUrl }
-                        prefetchPreviewUrls(context, urls)
+                        val urls = listOf(parsed.data.coverUrl) + parsed.data.items.take(12).map { it.previewUrl }
+                        prefetchPreviewUrls(context, urls, maxItems = 13)
                     }
                 }
                 parsed
@@ -1183,6 +1190,7 @@ object LiveryClient {
             coverUrl = coverUrl,
             downloadedVersion = bundleVer,
             remoteVersion = bundleVer,
+            remoteUpdateNote = "",
             downloadedAtMs = System.currentTimeMillis(),
             items = downloadedItems,
         )
@@ -1216,10 +1224,15 @@ object LiveryClient {
             is Result.Err -> r
             is Result.Ok -> {
                 val arr = r.data.optJSONArray("packs") ?: JSONArray()
-                val map = HashMap<String, Pair<Long, String>>(arr.length())
+                val map = HashMap<String, RemotePackUpdateInfo>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    map[o.optString("pack_id", "")] = o.optLong("bundle_version", 1L) to o.optString("title", "")
+                    val note = if (o.isNull("update_note")) "" else o.optString("update_note", "")
+                    map[o.optString("pack_id", "")] = RemotePackUpdateInfo(
+                        bundleVersion = o.optLong("bundle_version", 1L),
+                        title = o.optString("title", ""),
+                        updateNote = note,
+                    )
                 }
                 LiveryStore.updateRemoteVersions(context, map)
                 Result.Ok(Unit)
@@ -1229,13 +1242,69 @@ object LiveryClient {
 
     // ── 上传 / 匹配现实唯一套装 / 我的提交 ──
 
-    fun matchRealPack(category: String, year: Int, era: Int, gpId: Int?): Result<MatchRealResponse> {
+    fun acquireEditLock(
+        sessionId: String,
+        category: String,
+        targetPackId: String? = null,
+        submissionId: String? = null,
+        era: Int? = null,
+        seasonYear: Int? = null,
+        gpId: Int? = null,
+        title: String = "",
+        forNewUpload: Boolean = targetPackId.isNullOrBlank(),
+    ): Result<EditLockAcquireResult> {
+        val body = JSONObject().apply {
+            put("session_id", sessionId)
+            put("category", category)
+            if (!targetPackId.isNullOrBlank()) put("target_pack_id", targetPackId)
+            if (!submissionId.isNullOrBlank()) put("submission_id", submissionId)
+            if (era != null) put("era", era)
+            if (seasonYear != null) put("season_year", seasonYear)
+            if (gpId != null) put("gp_id", gpId)
+            if (title.isNotBlank()) put("title", title)
+            put("for_new_upload", forNewUpload)
+        }
+        return when (val r = jsonPost("/v1/liveries/locks/acquire", body)) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(
+                EditLockAcquireResult(
+                    locked = r.data.optBoolean("locked", false),
+                    lockKey = r.data.optString("lock_key", ""),
+                    expiresAtMs = r.data.optLong("expires_at_ms", 0L),
+                )
+            )
+        }
+    }
+
+    fun releaseEditLock(sessionId: String): Result<Unit> {
+        if (sessionId.isBlank()) return Result.Ok(Unit)
+        return when (val r = jsonPost("/v1/liveries/locks/release", JSONObject().put("session_id", sessionId))) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(Unit)
+        }
+    }
+
+    fun releaseEditLockAsync(sessionId: String) {
+        if (sessionId.isBlank()) return
+        prefetchExecutor.execute {
+            runCatching { releaseEditLock(sessionId) }
+        }
+    }
+
+    fun matchRealPack(
+        category: String,
+        year: Int,
+        era: Int,
+        gpId: Int?,
+        sessionId: String? = null,
+    ): Result<MatchRealResponse> {
         val ub = "${baseUrl()}/v1/liveries/match-real".toHttpUrlOrNull()?.newBuilder()
             ?: return Result.Err("服务器地址无效")
         ub.addQueryParameter("category", category)
         ub.addQueryParameter("year", year.toString())
         ub.addQueryParameter("era", era.toString())
         if (gpId != null) ub.addQueryParameter("gp_id", gpId.toString())
+        if (!sessionId.isNullOrBlank()) ub.addQueryParameter("session_id", sessionId)
 
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
         return try {
@@ -1266,11 +1335,14 @@ object LiveryClient {
                 Result.Ok(
                     MatchRealResponse(
                         exists = o.optBoolean("exists", false),
+                        oppositeEraExists = o.optBoolean("opposite_era_exists", false),
                         existingPackId = if (o.isNull("existing_pack_id")) null else o.optString("existing_pack_id", ""),
                         title = o.optString("title", ""),
                         expectedTitle = o.optString("expected_title", ""),
                         bundleVersion = o.optLong("bundle_version", 1L),
                         occupiedSlots = slots,
+                        isLocked = o.optBoolean("is_locked", false),
+                        lockMessage = if (o.isNull("lock_message")) "" else o.optString("lock_message", ""),
                     )
                 )
             }
@@ -1298,8 +1370,10 @@ object LiveryClient {
         isOriginal: Boolean = false,
         deletedSlotKeys: List<String> = emptyList(),
         flagOverrides: List<SlotFlagOverridePayload> = emptyList(),
+        sessionId: String? = null,
     ): Result<DraftCreateResult> {
         val body = JSONObject().apply {
+            if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
             if (!submissionId.isNullOrBlank()) put("submission_id", submissionId)
             put("action_type", actionType)
             if (!targetPackId.isNullOrBlank()) put("target_pack_id", targetPackId)
@@ -1356,6 +1430,9 @@ object LiveryClient {
         pngBytes: ByteArray,
     ): Result<String> {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
+        val isJpeg = LiveryPngProcessor.isJpegBytes(pngBytes)
+        val ext = if (isJpeg) "jpg" else "png"
+        val mime = if (isJpeg) "image/jpeg" else "image/png"
         return try {
             val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("era", era.toString())
@@ -1365,8 +1442,8 @@ object LiveryClient {
                 .addFormDataPart("finish_matte", finishMatte.toString())
                 .addFormDataPart(
                     "file",
-                    "${era}_${teamId}_$slotType.png",
-                    pngBytes.toRequestBody("image/png".toMediaType()),
+                    "${era}_${teamId}_$slotType.$ext",
+                    pngBytes.toRequestBody(mime.toMediaType()),
                 )
                 .build()
             val req = Request.Builder()
@@ -1393,17 +1470,25 @@ object LiveryClient {
     fun deleteDraftSlot(submissionId: String, slotKey: String): Result<Unit> =
         jsonDelete("/v1/liveries/submissions/$submissionId/files/$slotKey")
 
-    fun submitDraft(submissionId: String): Result<Unit> =
-        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/submit", JSONObject())) {
+    fun submitDraft(submissionId: String, sessionId: String? = null): Result<Unit> {
+        val body = JSONObject().apply {
+            if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions/$submissionId/submit", body)) {
             is Result.Err -> r
             is Result.Ok -> Result.Ok(Unit)
         }
+    }
 
-    fun reopenSubmission(submissionId: String): Result<Unit> =
-        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/reopen", JSONObject())) {
+    fun reopenSubmission(submissionId: String, sessionId: String? = null): Result<Unit> {
+        val body = JSONObject().apply {
+            if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions/$submissionId/reopen", body)) {
             is Result.Err -> r
             is Result.Ok -> Result.Ok(Unit)
         }
+    }
 
     fun uploadProofImage(
         submissionId: String,
@@ -1453,23 +1538,35 @@ object LiveryClient {
     fun deleteSubmission(submissionId: String): Result<Unit> =
         jsonDelete("/v1/liveries/submissions/$submissionId")
 
-    fun beginDraftEdit(submissionId: String): Result<Unit> =
-        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/begin-edit", JSONObject())) {
+    fun beginDraftEdit(submissionId: String, sessionId: String? = null): Result<Unit> {
+        val body = JSONObject().apply {
+            if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions/$submissionId/begin-edit", body)) {
             is Result.Err -> r
             is Result.Ok -> Result.Ok(Unit)
         }
+    }
 
-    fun commitDraftEdit(submissionId: String): Result<Unit> =
-        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/commit-edit", JSONObject())) {
+    fun commitDraftEdit(submissionId: String, sessionId: String? = null): Result<Unit> {
+        val body = JSONObject().apply {
+            if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions/$submissionId/commit-edit", body)) {
             is Result.Err -> r
             is Result.Ok -> Result.Ok(Unit)
         }
+    }
 
-    fun revertDraftEdit(submissionId: String): Result<Unit> =
-        when (val r = jsonPost("/v1/liveries/submissions/$submissionId/revert-edit", JSONObject())) {
+    fun revertDraftEdit(submissionId: String, sessionId: String? = null): Result<Unit> {
+        val body = JSONObject().apply {
+            if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions/$submissionId/revert-edit", body)) {
             is Result.Err -> r
             is Result.Ok -> Result.Ok(Unit)
         }
+    }
 
     fun discardDraft(submissionId: String): Result<Unit> =
         jsonDelete("/v1/liveries/submissions/$submissionId?discard=1")

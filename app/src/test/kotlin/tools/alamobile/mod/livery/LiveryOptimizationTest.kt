@@ -430,4 +430,77 @@ class LiveryOptimizationTest {
         }
         assertEquals(listOf("fp1", "fp2", "fme", "fo1"), sortModFeedbacksForDisplay(released).map { it.id })
     }
+
+    @Test
+    fun liveryV5_magicBytesLocksAndUpdateNotesContract() {
+        val jpgHeader = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val webpHeader = "RIFF0000WEBP".toByteArray()
+        assertTrue(LiveryPngProcessor.isJpegBytes(jpgHeader))
+        assertFalse(LiveryPngProcessor.isPngBytes(jpgHeader))
+        assertTrue(LiveryPngProcessor.isPngBytes(pngHeader))
+        assertFalse(LiveryPngProcessor.isJpegBytes(pngHeader))
+        assertFalse(LiveryPngProcessor.isJpegBytes(webpHeader))
+        assertFalse(LiveryPngProcessor.isPngBytes(webpHeader))
+
+        val server = MockWebServer()
+        server.start()
+        try {
+            LiveryClient.baseUrlOverrideForTest = server.url("/").toString().trimEnd('/')
+            LiveryClient.authTokenOverrideForTest = "test-jwt"
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"locked":true,"lock_key":"fictional:apex blue","expires_at_ms":1900000000000}""",
+                ),
+            )
+            val lockRes = LiveryClient.acquireEditLock(
+                sessionId = "sess-1",
+                category = "fictional",
+                title = "Apex Blue",
+                forNewUpload = true,
+            )
+            assertTrue(lockRes is LiveryClient.Result.Ok)
+            val lockData = (lockRes as LiveryClient.Result.Ok).data
+            assertTrue(lockData.locked)
+            assertEquals("fictional:apex blue", lockData.lockKey)
+            val acqReq = server.takeRequest()
+            assertEquals("/v1/liveries/locks/acquire", acqReq.path)
+            assertTrue(acqReq.body.readUtf8().contains(""""session_id":"sess-1""""))
+
+            server.enqueue(
+                MockResponse().setResponseCode(409).setBody("""{"error":"当前正由「Tester」编辑中","code":"active_edit_lock"}"""),
+            )
+            val conflictRes = LiveryClient.acquireEditLock(
+                sessionId = "sess-2",
+                category = "fictional",
+                title = "Apex Blue",
+                forNewUpload = true,
+            )
+            assertTrue(conflictRes is LiveryClient.Result.Err)
+            assertEquals(409, (conflictRes as LiveryClient.Result.Err).code)
+            assertEquals("/v1/liveries/locks/acquire", server.takeRequest().path)
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"exists":false,"opposite_era_exists":true,"expected_title":"2026 常规涂装（空力）","occupied_slots":[],"is_locked":true,"lock_message":"有人编辑中"}""",
+                ),
+            )
+            val matchRes = LiveryClient.matchRealPack("real_regular", 2026, 1, null, sessionId = "sess-2")
+            assertTrue(matchRes is LiveryClient.Result.Ok)
+            val mr = (matchRes as LiveryClient.Result.Ok).data
+            assertTrue(mr.isLocked)
+            assertTrue(mr.oppositeEraExists)
+            assertEquals("2026 常规涂装（空力）", mr.expectedTitle)
+            assertEquals("有人编辑中", mr.lockMessage)
+            assertTrue(server.takeRequest().path!!.contains("session_id=sess-2"))
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"released":true}"""))
+            val relRes = LiveryClient.releaseEditLock("sess-1")
+            assertTrue(relRes is LiveryClient.Result.Ok)
+            assertEquals("/v1/liveries/locks/release", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

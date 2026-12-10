@@ -13,12 +13,12 @@ import java.util.zip.Deflater
 import kotlin.math.abs
 
 /**
- * 本地涂装 PNG 校验、自动归一化与 ≤2MB 分级压缩处理器。
+ * 本地涂装图片校验、自动归一化与 ≤2MB 分级压缩处理器（支持 PNG / JPG）。
  *
- * 硬性条件：PNG 魔数、1:1 正方形比例、边长 256..8192、输入体积 ≤32MB。
+ * 硬性条件：PNG 或 JPEG 魔数、1:1 正方形比例、边长 256..8192、输入体积 ≤32MB。
  * 统一规格：≤1024px 规范为 1024×1024，>1024px 规范为 2048×2048；
- * 若已满足目标尺寸且 ≤2MB 则无损直通，否则按“纯真彩 → 6/5bit 降熵 → Median-Cut 256 色 PNG-8
- * → 仅极端噪点降档至 1024×1024”阶梯压缩至 ≤2MB，并同步输出 256×256 预览图。
+ * - PNG：保留 PNG 编码（满足尺寸与 ≤2MB 时无损直通，否则走真彩 → 6bit/PNG-8 阶梯压缩）
+ * - JPG：保留 JPG 编码（满足尺寸与 ≤2MB 时原字节直通，否则按质量阶梯压缩至 ≤2MB）
  */
 object LiveryPngProcessor {
 
@@ -42,6 +42,21 @@ object LiveryPngProcessor {
     )
 
     private val PNG_SIG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+    private val JPEG_SIG = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+    private val JPEG_QUALITIES = intArrayOf(95, 92, 88, 84, 78, 72, 65, 55)
+
+    private data class ImageValidation(
+        val width: Int = 0,
+        val height: Int = 0,
+        val isJpeg: Boolean = false,
+        val error: String? = null,
+    )
+
+    internal fun isJpegBytes(raw: ByteArray): Boolean =
+        raw.size >= JPEG_SIG.size && JPEG_SIG.indices.all { raw[it] == JPEG_SIG[it] }
+
+    internal fun isPngBytes(raw: ByteArray): Boolean =
+        raw.size >= PNG_SIG.size && PNG_SIG.indices.all { raw[it] == PNG_SIG[it] }
     private val BAYER_4X4 = intArrayOf(
         0, 8, 2, 10,
         12, 4, 14, 6,
@@ -64,19 +79,19 @@ object LiveryPngProcessor {
     }
 
     fun quickInspectBytes(raw: ByteArray): QuickInspectResult {
-        val (srcW, srcH, validateErr) = validatePngHeader(raw)
-        if (validateErr != null) {
-            return QuickInspectResult(srcWidth = srcW, srcHeight = srcH, error = validateErr)
+        val v = validateImageHeader(raw)
+        if (v.error != null) {
+            return QuickInspectResult(srcWidth = v.width, srcHeight = v.height, error = v.error)
         }
-        val targetEdge = if (srcW <= 1024) 1024 else 2048
-        val preview = buildFastPreview256(raw, srcW)
-            ?: return QuickInspectResult(srcWidth = srcW, srcHeight = srcH, error = "PNG 像素解码失败，请检查文件是否完整")
-        val fastBytes = if (srcW == targetEdge && raw.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) raw else null
+        val targetEdge = if (v.width <= 1024) 1024 else 2048
+        val preview = buildFastPreview256(raw, v.width)
+            ?: return QuickInspectResult(srcWidth = v.width, srcHeight = v.height, error = "图片像素解码失败，请检查文件是否完整")
+        val fastBytes = if (v.width == targetEdge && raw.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) raw else null
         return QuickInspectResult(
             rawBytes = if (fastBytes == null) raw else null,
             fastPassThroughBytes = fastBytes,
-            srcWidth = srcW,
-            srcHeight = srcH,
+            srcWidth = v.width,
+            srcHeight = v.height,
             targetEdge = targetEdge,
             previewBitmap = preview,
         )
@@ -92,19 +107,19 @@ object LiveryPngProcessor {
     }
 
     fun processBytes(raw: ByteArray, generatePreview: Boolean = true): Result {
-        val (srcW, _, validateErr) = validatePngHeader(raw)
-        if (validateErr != null) {
-            val boundsW = if (raw.size >= 24) srcW else 0
-            return Result(width = boundsW, height = boundsW, error = validateErr)
+        val v = validateImageHeader(raw)
+        if (v.error != null) {
+            val boundsW = if (raw.size >= 24) v.width else 0
+            return Result(width = boundsW, height = boundsW, error = v.error)
         }
-
+        val srcW = v.width
         val targetEdge = if (srcW <= 1024) 1024 else 2048
 
-        // 快速无损直通：已为标准 1024/2048 且 ≤2MB 时保留原文件字节，仅按需生成 256×256 缩略图。
+        // 快速直通：已为标准 1024/2048 且 ≤2MB 时保留原 PNG / JPG 字节，仅按需生成 256×256 缩略图。
         if (srcW == targetEdge && raw.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) {
             val preview = if (generatePreview) {
                 buildFastPreview256(raw, srcW)
-                    ?: return Result(error = "PNG 像素解码失败，请检查文件是否完整")
+                    ?: return Result(error = "图片像素解码失败，请检查文件是否完整")
             } else {
                 null
             }
@@ -129,7 +144,7 @@ object LiveryPngProcessor {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             },
-        ) ?: return Result(error = "PNG 像素解码失败，请检查图片是否损坏")
+        ) ?: return Result(error = "图片像素解码失败，请检查图片是否损坏")
 
         var normalizedBitmap: Bitmap? = null
         var preview256: Bitmap? = null
@@ -142,8 +157,30 @@ object LiveryPngProcessor {
             normalizedBitmap = scaled
             preview256 = if (generatePreview) scaled.scale(256, 256, true) else null
 
-            // 先直接调用 Skia 原生 C++ PNG 编码（免去 16MB IntArray 分配与 419 万像素循环）；
-            // 仅当超 2MB 上限时才扫一次 Alpha 决定是否可原生剥 Alpha 重编，并按需走 C 6-bit / PNG-8 极速压缩。
+            if (v.isJpeg) {
+                val (finalJpg, finalEdge) = compressJpegToLimit(scaled, targetEdge)
+                    ?: run {
+                        preview256?.recycle()
+                        preview256 = null
+                        return Result(error = "JPG 压缩后仍无法满足 2 MB 上限")
+                    }
+                if (scaled !== decoded) decoded.recycle()
+                if (!scaled.isRecycled) scaled.recycle()
+                normalizedBitmap = null
+
+                val summary = buildSummary(srcW, raw.size, finalEdge, finalJpg.size)
+                val readyPreview = preview256
+                preview256 = null
+                return Result(
+                    bytes = finalJpg,
+                    width = finalEdge,
+                    height = finalEdge,
+                    previewBitmap = readyPreview,
+                    optimizationSummary = summary,
+                )
+            }
+
+            // PNG 分级压缩路径保持原生 PNG 编码：先尝试 Skia 原生，超 2MB 再剥 Alpha / 降熵 / PNG-8
             var fastPng = tryNativePngEncodeRaw(scaled)
             var pixels: IntArray? = null
             var detectedAlpha: Boolean? = null
@@ -208,7 +245,7 @@ object LiveryPngProcessor {
             preview256?.recycle()
             normalizedBitmap?.recycle()
             if (!decoded.isRecycled) decoded.recycle()
-            return Result(error = "处理 PNG 图片失败: ${t.message}")
+            return Result(error = "处理图片失败: ${t.message}")
         }
     }
 
@@ -264,32 +301,57 @@ object LiveryPngProcessor {
         }
     }
 
-    private fun validatePngHeader(raw: ByteArray): Triple<Int, Int, String?> {
+    private fun compressJpegToLimit(bmp: Bitmap, edge: Int): Pair<ByteArray, Int>? {
+        fun tryEdge(target: Bitmap): ByteArray? {
+            for (q in JPEG_QUALITIES) {
+                val encoded = ByteArrayOutputStream(256 * 1024).use { baos ->
+                    if (target.compress(Bitmap.CompressFormat.JPEG, q, baos)) baos.toByteArray() else null
+                }
+                if (encoded != null && encoded.size <= LiveryConstants.MAX_FINAL_PNG_BYTES) {
+                    return encoded
+                }
+            }
+            return null
+        }
+
+        tryEdge(bmp)?.let { return it to edge }
+        if (edge == 2048) {
+            val down = bmp.scale(1024, 1024, true)
+            try {
+                tryEdge(down)?.let { return it to 1024 }
+            } finally {
+                if (down !== bmp && !down.isRecycled) down.recycle()
+            }
+        }
+        return null
+    }
+
+    private fun validateImageHeader(raw: ByteArray): ImageValidation {
         if (raw.size < 24) {
-            return Triple(0, 0, "文件过小或损坏")
+            return ImageValidation(error = "文件过小或损坏")
         }
         if (raw.size > LiveryConstants.MAX_PNG_BYTES) {
-            return Triple(0, 0, "PNG 原图体积超过 32 MB 上限（当前 ${formatSize(raw.size)}）")
+            return ImageValidation(error = "原图体积超过 32 MB 上限（当前 ${formatSize(raw.size)}）")
         }
-        for (i in PNG_SIG.indices) {
-            if (raw[i] != PNG_SIG[i]) {
-                return Triple(0, 0, "仅支持标准 PNG 图片（拒绝 JPG / WebP / TGA 等格式）")
-            }
+        val isPng = isPngBytes(raw)
+        val isJpeg = !isPng && isJpegBytes(raw)
+        if (!isPng && !isJpeg) {
+            return ImageValidation(error = "仅支持 PNG / JPG 图片（拒绝 WebP / TGA 等其他格式）")
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
         val srcW = bounds.outWidth
         val srcH = bounds.outHeight
         if (srcW <= 0 || srcH <= 0) {
-            return Triple(0, 0, "PNG 文件头损坏，无法解析图片尺寸")
+            return ImageValidation(error = "图片文件头损坏，无法解析图片尺寸")
         }
         if (srcW != srcH) {
-            return Triple(srcW, srcH, "图片比例必须为 1:1 正方形（当前为 ${srcW}×${srcH}）")
+            return ImageValidation(width = srcW, height = srcH, isJpeg = isJpeg, error = "图片比例必须为 1:1 正方形（当前为 ${srcW}×${srcH}）")
         }
         if (srcW < 256 || srcW > 8192) {
-            return Triple(srcW, srcH, "图片边长需在 256–8192 px 之间（当前为 ${srcW}×${srcH}）")
+            return ImageValidation(width = srcW, height = srcH, isJpeg = isJpeg, error = "图片边长需在 256–8192 px 之间（当前为 ${srcW}×${srcH}）")
         }
-        return Triple(srcW, srcH, null)
+        return ImageValidation(width = srcW, height = srcH, isJpeg = isJpeg, error = null)
     }
 
     private fun verifyPngBounds(encoded: ByteArray, edge: Int): Boolean {

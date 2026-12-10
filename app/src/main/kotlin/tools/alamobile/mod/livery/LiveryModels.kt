@@ -43,7 +43,7 @@ object LiveryConstants {
     }
 
     fun slotRequirement(@Suppress("UNUSED_PARAMETER") slotType: String = ""): String =
-        "1:1 PNG，自动规范为 1024/2048 且 ≤2MB"
+        "1:1 PNG / JPG，自动规范为 1024/2048 且 ≤2MB"
 
     fun slotKey(era: Int, teamId: Int, slotType: String): String = "$era:$teamId:$slotType"
 
@@ -76,19 +76,35 @@ object LiveryConstants {
         return spaced.replace(Regex("\\s+"), " ").trim()
     }
 
-    fun standardRealTitle(category: String, year: Int, gpName: String = ""): String = when (category) {
-        "real_regular" -> "$year 常规涂装"
-        "real_special" -> {
-            val trimmed = formatGpNameSpacing(gpName)
-            if (trimmed == "季前涂装" || trimmed == "季前测试 / 季前发布") {
-                "$year 季前涂装"
-            } else {
-                val last = trimmed.lastOrNull()
-                val endsAlnum = last != null && (last in '0'..'9' || last in 'A'..'Z' || last in 'a'..'z')
-                if (endsAlnum) "$year $trimmed 特殊涂装" else "$year ${trimmed}特殊涂装"
-            }
-        }
+    fun realEraTitleSuffix(era: Int?): String = when (era) {
+        ERA_GROUND_EFFECT -> "（地效）"
+        ERA_ACTIVE_AERO -> "（空力）"
         else -> ""
+    }
+
+    fun standardRealTitle(
+        category: String,
+        year: Int,
+        gpName: String = "",
+        era: Int? = null,
+        includeEraSuffix: Boolean = false,
+    ): String {
+        val base = when (category) {
+            "real_regular" -> "$year 常规涂装"
+            "real_special" -> {
+                val trimmed = formatGpNameSpacing(gpName)
+                if (trimmed == "季前涂装" || trimmed == "季前测试 / 季前发布") {
+                    "$year 季前涂装"
+                } else {
+                    val last = trimmed.lastOrNull()
+                    val endsAlnum = last != null && (last in '0'..'9' || last in 'A'..'Z' || last in 'a'..'z')
+                    if (endsAlnum) "$year $trimmed 特殊涂装" else "$year ${trimmed}特殊涂装"
+                }
+            }
+            else -> ""
+        }
+        if (!includeEraSuffix || base.isBlank()) return base
+        return base + realEraTitleSuffix(era)
     }
 
     /** 基于 CarCatalog 真源构造官方 21 支车队映射（GE 0..9 + AA 10..20）。 */
@@ -258,6 +274,9 @@ data class MarketPackSummary(
     val coverUrl: String,
     val bundleVersion: Long,
     val downloadCount: Long,
+    val lastUpdateNote: String = "",
+    val isEditLocked: Boolean = false,
+    val editLockMessage: String = "",
     val ownerUserId: String,
     val ownerUsername: String,
     val updatedAt: String,
@@ -303,6 +322,9 @@ data class PackDetailResponse(
     val coverUrl: String,
     val bundleVersion: Long,
     val downloadCount: Long,
+    val lastUpdateNote: String = "",
+    val isEditLocked: Boolean = false,
+    val editLockMessage: String = "",
     val ownerUserId: String,
     val ownerUsername: String,
     val contributors: List<String>,
@@ -334,11 +356,26 @@ data class OccupiedSlotInfo(
 
 data class MatchRealResponse(
     val exists: Boolean,
+    val oppositeEraExists: Boolean = false,
     val existingPackId: String?,
     val title: String,
     val expectedTitle: String,
     val bundleVersion: Long,
     val occupiedSlots: Map<String, OccupiedSlotInfo>,
+    val isLocked: Boolean = false,
+    val lockMessage: String = "",
+)
+
+data class EditLockAcquireResult(
+    val locked: Boolean,
+    val lockKey: String,
+    val expiresAtMs: Long,
+)
+
+data class RemotePackUpdateInfo(
+    val bundleVersion: Long,
+    val title: String,
+    val updateNote: String = "",
 )
 
 data class SlotFlagOverridePayload(
@@ -532,6 +569,7 @@ data class DownloadedPackRecord(
     val coverUrl: String,
     val downloadedVersion: Long,
     val remoteVersion: Long,
+    val remoteUpdateNote: String = "",
     val downloadedAtMs: Long,
     val items: List<DownloadedSlotRecord>,
 )

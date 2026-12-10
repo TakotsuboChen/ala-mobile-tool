@@ -722,14 +722,22 @@ object LiveryStore {
         _badges.update { it.copy(downloadedCount = existing.size, downloadUpdates = updates) }
     }
 
-    fun updateRemoteVersions(context: Context, remoteByPack: Map<String, Pair<Long, String>>) = synchronized(lock) {
+    fun updateRemoteVersions(context: Context, remoteByPack: Map<String, RemotePackUpdateInfo>) = synchronized(lock) {
         val list = loadDownloads(context).toMutableList()
         var changed = false
         for (i in list.indices) {
             val info = remoteByPack[list[i].packId]
             if (info != null) {
-                if (list[i].remoteVersion != info.first || list[i].title != info.second) {
-                    list[i] = list[i].copy(remoteVersion = info.first, title = info.second)
+                val note = if (info.bundleVersion > list[i].downloadedVersion) info.updateNote else ""
+                if (list[i].remoteVersion != info.bundleVersion ||
+                    list[i].title != info.title ||
+                    list[i].remoteUpdateNote != note
+                ) {
+                    list[i] = list[i].copy(
+                        remoteVersion = info.bundleVersion,
+                        title = info.title,
+                        remoteUpdateNote = note,
+                    )
                     changed = true
                 }
             }
@@ -1322,6 +1330,7 @@ object LiveryStore {
                     put("cover_url", p.coverUrl)
                     put("downloaded_version", p.downloadedVersion)
                     put("remote_version", p.remoteVersion)
+                    put("remote_update_note", p.remoteUpdateNote)
                     put("downloaded_at_ms", p.downloadedAtMs)
                     put("items", itemsArr)
                 }
@@ -1431,6 +1440,7 @@ object LiveryStore {
             coverUrl = obj.optString("cover_url", ""),
             downloadedVersion = obj.optLong("downloaded_version", 1L),
             remoteVersion = obj.optLong("remote_version", obj.optLong("downloaded_version", 1L)),
+            remoteUpdateNote = if (obj.isNull("remote_update_note")) "" else obj.optString("remote_update_note", ""),
             downloadedAtMs = obj.optLong("downloaded_at_ms", 0L),
             items = items,
         )
