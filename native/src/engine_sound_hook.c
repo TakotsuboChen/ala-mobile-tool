@@ -259,8 +259,8 @@ typedef struct {
 
 typedef struct {
     const f1_stem_t *stem;
-    float pos;
-    float pitch;
+    double pos;
+    double pitch;
     float gain;
     int fade_in_smp;
     int total_fade_smp;
@@ -274,9 +274,9 @@ typedef struct {
     int last_team;
     int last_cam;
 
-    float rpm;
-    float mod_rpm_smooth;
-    float lim_hold_rpm;
+    double rpm;
+    double mod_rpm_smooth;
+    double lim_hold_rpm;
     float load;
     float load_snap;
     float throttle_in;
@@ -295,19 +295,19 @@ typedef struct {
     float user_vol;
     float master_env;
 
-    // Independent hysteresis trackers for On-Load & Off-Load anchors
-    float on_phase[F1_MAX_ENGINE_BANDS];
-    float off_phase[F1_MAX_ENGINE_BANDS];
+    // Independent hysteresis trackers for On-Load & Off-Load anchors (double precision avoids >2.7s ULP stairs)
+    double on_phase[F1_MAX_ENGINE_BANDS];
+    double off_phase[F1_MAX_ENGINE_BANDS];
     int on_lo, on_hi;
     float on_hold_smp;
     int off_lo, off_hi;
     float off_hold_smp;
 
     // Auxiliary sample playback cursors
-    float trans_phase;
-    float turbo_phase;
-    float mguk_phase;
-    float limiter_phase;
+    double trans_phase;
+    double turbo_phase;
+    double mguk_phase;
+    double limiter_phase;
     float limiter_blend;
 
     // Shift ignition cut, rev-match blip, BOV cooldown & anti-sawtooth limiter timers
@@ -387,6 +387,10 @@ static _Atomic float g_diag_brk_blend = 0.0f;
 
 // ── Math & Biquad Helpers ──
 static inline float clampf_fast(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline double clampd_fast(double v, double lo, double hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
@@ -611,10 +615,11 @@ __attribute__((unused)) static void request_team_bank_async(int team_idx) {
 }
 
 // ── Branchless Wrap-Padded Catmull-Rom Sample Read (Mono or Planar Stereo) ──
-static inline float sample_pcm_cubic(const float *p, int frames, float phase) {
+static inline float sample_pcm_cubic(const float *p, int frames, double phase) {
     if (!p || frames < 4) return 0.0f;
-    int i0 = (int) phase;
-    float frac = phase - (float) i0;
+    double fl = floor(phase);
+    int i0 = (int) fl;
+    float frac = (float) (phase - fl);
     if (i0 < 0 || i0 >= frames) {
         i0 %= frames;
         if (i0 < 0) i0 += frames;
@@ -630,7 +635,7 @@ static inline float sample_pcm_cubic(const float *p, int frames, float phase) {
     return ((c3 * frac + c2) * frac + c1) * frac + c0;
 }
 
-static inline void sample_stem_stereo(const f1_stem_t *st, float phase, float *out_l, float *out_r) {
+static inline void sample_stem_stereo(const f1_stem_t *st, double phase, float *out_l, float *out_r) {
     if (!st || st->frames < 4 || !st->pcm) {
         *out_l = 0.0f;
         *out_r = 0.0f;
@@ -645,43 +650,44 @@ static inline void sample_stem_stereo(const f1_stem_t *st, float phase, float *o
 // Unified C1-smooth realistic F1 RPM curve across idle, corners, and straightaways:
 // Eliminates discontinuous per-gear kinks ("哆来咪发唆") while mapping Ala Mobile's compressed
 // 11,000..14,500 RPM band cleanly onto authentic F1 ~8,980..12,350 RPM stems.
-static float map_ala_rpm_to_mod_gear(float ala_rpm, int gear, const f1_voice_bank_t *b) {
+static double map_ala_rpm_to_mod_gear(double ala_rpm, int gear, const f1_voice_bank_t *b) {
     (void) gear;
     if (!b || (b->source_kind != F1_BANK_SRC_AENG_V3 && b->source_kind != F1_BANK_SRC_AC_FMOD)) {
         return ala_rpm;
     }
-    float m_idle  = clampf_fast((b->mod_idle_rpm  > 1000.0f) ? b->mod_idle_rpm  : 3950.0f, 3600.0f, 4200.0f);
-    float m_shift = clampf_fast((b->mod_shift_rpm > 4000.0f) ? b->mod_shift_rpm : 11800.0f, 11400.0f, 12100.0f);
-    float m_limit = clampf_fast((b->mod_limit_rpm > m_shift + 300.0f) ? b->mod_limit_rpm : (m_shift + 750.0f),
-                                m_shift + 400.0f, 12800.0f);
+    double m_idle  = clampd_fast((b->mod_idle_rpm  > 1000.0f) ? (double) b->mod_idle_rpm  : 3950.0, 3600.0, 4200.0);
+    double m_shift = clampd_fast((b->mod_shift_rpm > 4000.0f) ? (double) b->mod_shift_rpm : 11800.0, 11400.0, 12100.0);
+    double m_limit = clampd_fast((b->mod_limit_rpm > (float) m_shift + 300.0f) ? (double) b->mod_limit_rpm : (m_shift + 750.0),
+                                 m_shift + 400.0, 12800.0);
 
-    if (ala_rpm <= 4000.0f) {
-        float u = clampf_fast((ala_rpm - 1800.0f) / 2200.0f, 0.0f, 1.0f);
-        return m_idle * (0.70f + 0.30f * u);
+    if (ala_rpm <= 4000.0) {
+        double u = clampd_fast((ala_rpm - 1800.0) / 2200.0, 0.0, 1.0);
+        return m_idle * (0.70 + 0.30 * u);
     }
-    if (ala_rpm <= 13514.0f) {
-        float u = (ala_rpm - 4000.0f) / 9514.0f;
-        return m_idle + (m_shift - m_idle) * powf(u, 1.45f);
+    if (ala_rpm <= 13514.0) {
+        double u = (ala_rpm - 4000.0) / 9514.0;
+        return m_idle + (m_shift - m_idle) * pow(u, 1.45);
     }
-    float u = clampf_fast((ala_rpm - 13514.0f) / 1486.0f, 0.0f, 1.0f);
-    return m_shift + (m_limit - m_shift) * (1.0f - powf(1.0f - u, 1.60f));
+    double u = clampd_fast((ala_rpm - 13514.0) / 1486.0, 0.0, 1.0);
+    return m_shift + (m_limit - m_shift) * (1.0 - pow(1.0 - u, 1.60));
 }
 
 // Phase-locks stems shared between ON and OFF layers when active so partial throttle never self-comb-filters.
 static void sync_shared_on_off_phases(const f1_stem_t *on_arr, int n_on,
                                       const f1_stem_t *off_arr, int n_off,
-                                      float mod_rpm, dsp_state_t *d) {
+                                      double mod_rpm, dsp_state_t *d) {
     if (!on_arr || !off_arr) return;
+    float mr = (float) mod_rpm;
     for (int i = 0; i < n_off; i++) {
         if ((off_arr[i].flags & F1_STEM_FLAG_SHARED_ON_OFF) == 0u) continue;
         bool off_act = (off_arr[i].rpm_max <= off_arr[i].rpm_min) ||
-                       (mod_rpm >= off_arr[i].rpm_min && mod_rpm <= off_arr[i].rpm_max);
+                       (mr >= off_arr[i].rpm_min && mr <= off_arr[i].rpm_max);
         for (int j = 0; j < n_on; j++) {
             if ((on_arr[j].flags & F1_STEM_FLAG_SHARED_ON_OFF) != 0u &&
                 on_arr[j].frames == off_arr[i].frames &&
                 fabsf(on_arr[j].root_val - off_arr[i].root_val) < 1.0f) {
                 bool on_act = (on_arr[j].rpm_max <= on_arr[j].rpm_min) ||
-                              (mod_rpm >= on_arr[j].rpm_min && mod_rpm <= on_arr[j].rpm_max);
+                              (mr >= on_arr[j].rpm_min && mr <= on_arr[j].rpm_max);
                 if (on_act) {
                     d->off_phase[i] = d->on_phase[j];
                 } else if (off_act) {
@@ -694,14 +700,15 @@ static void sync_shared_on_off_phases(const f1_stem_t *on_arr, int n_on,
 }
 
 // True stereo FMOD window crossfader (falls back to hysteresis neighbor crossfade if windows unset)
-static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float *phases,
+static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, double *phases,
                                        int *io_lo, int *io_hi, float *io_hold_smp,
-                                       float mod_rpm, float sr, float sr_scale,
+                                       double mod_rpm, float sr, double sr_scale,
                                        float *out_l, float *out_r, bool *out_any_stereo) {
     *out_l = 0.0f;
     *out_r = 0.0f;
     *out_any_stereo = false;
     if (!bands || count <= 0) return;
+    const float mr = (float) mod_rpm;
 
     // 1. FMOD PMLB window mode (used by AENG v3 MOD banks)
     if (bands[0].rpm_max > bands[0].rpm_min) {
@@ -719,31 +726,31 @@ static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float 
         for (int i = 0; i < count; i++) {
             const f1_stem_t *b = &bands[i];
             float w = 0.0f;
-            if (mod_rpm >= b->rpm_min && mod_rpm <= b->rpm_max) {
+            if (mr >= b->rpm_min && mr <= b->rpm_max) {
                 float w_in = 1.0f;
-                if (b->rpm_fade_in > b->rpm_min + 1.0f && mod_rpm < b->rpm_fade_in) {
-                    float u = clampf_fast((mod_rpm - b->rpm_min) / (b->rpm_fade_in - b->rpm_min), 0.0f, 1.0f);
+                if (b->rpm_fade_in > b->rpm_min + 1.0f && mr < b->rpm_fade_in) {
+                    float u = clampf_fast((mr - b->rpm_min) / (b->rpm_fade_in - b->rpm_min), 0.0f, 1.0f);
                     w_in = sinf(u * (float) (M_PI * 0.5));
                 }
                 float w_out = 1.0f;
-                if (b->rpm_max > b->rpm_fade_out + 1.0f && mod_rpm > b->rpm_fade_out) {
-                    float u = clampf_fast((b->rpm_max - mod_rpm) / (b->rpm_max - b->rpm_fade_out), 0.0f, 1.0f);
+                if (b->rpm_max > b->rpm_fade_out + 1.0f && mr > b->rpm_fade_out) {
+                    float u = clampf_fast((b->rpm_max - mr) / (b->rpm_max - b->rpm_fade_out), 0.0f, 1.0f);
                     w_out = sinf(u * (float) (M_PI * 0.5));
                 }
                 w = w_in * w_out;
             }
             if (w <= 1e-4f) continue;
 
-            float pitch = (b->flags & F1_STEM_FLAG_FIXED_PITCH)
+            double pitch = (b->flags & F1_STEM_FLAG_FIXED_PITCH)
                 ? sr_scale
-                : clampf_fast((mod_rpm / fmaxf(b->root_val, 800.0f)) * sr_scale, 0.42f, 1.65f);
+                : clampd_fast((mod_rpm / fmax((double) b->root_val, 800.0)) * sr_scale, 0.42, 1.65);
             float sl = 0.0f, sright = 0.0f;
             sample_stem_stereo(b, phases[i], &sl, &sright);
             if (b->channels >= 2) used_stereo = true;
             sl *= b->gain_scale;
             sright *= b->gain_scale;
             phases[i] += pitch;
-            if (phases[i] >= (float) b->frames) phases[i] -= (float) b->frames;
+            if (phases[i] >= (double) b->frames) phases[i] -= (double) b->frames;
 
             sum_l += w * sl;
             sum_r += w * sright;
@@ -759,15 +766,15 @@ static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float 
         }
 
         // Edge guard outside min..max windows: pin safely to bottom or top stem
-        int fb = (mod_rpm > bands[0].rpm_min) ? top_idx : 0;
+        int fb = (mr > bands[0].rpm_min) ? top_idx : 0;
         const f1_stem_t *b = &bands[fb];
-        float pitch = (b->flags & F1_STEM_FLAG_FIXED_PITCH)
+        double pitch = (b->flags & F1_STEM_FLAG_FIXED_PITCH)
             ? sr_scale
-            : clampf_fast((mod_rpm / fmaxf(b->root_val, 800.0f)) * sr_scale, 0.42f, 1.65f);
+            : clampd_fast((mod_rpm / fmax((double) b->root_val, 800.0)) * sr_scale, 0.42, 1.65);
         float sl = 0.0f, sright = 0.0f;
         sample_stem_stereo(b, phases[fb], &sl, &sright);
         phases[fb] += pitch;
-        if (phases[fb] >= (float) b->frames) phases[fb] -= (float) b->frames;
+        if (phases[fb] >= (double) b->frames) phases[fb] -= (double) b->frames;
         *out_l = sl * b->gain_scale;
         *out_r = sright * b->gain_scale;
         *out_any_stereo = (b->channels >= 2);
@@ -776,13 +783,13 @@ static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float 
 
     // 2. Legacy hysteresis neighbor crossfader (AENG v2 / raw external .bank)
     if (count == 1) {
-        float pitch = (bands[0].flags & F1_STEM_FLAG_FIXED_PITCH)
+        double pitch = (bands[0].flags & F1_STEM_FLAG_FIXED_PITCH)
             ? sr_scale
-            : clampf_fast((mod_rpm / fmaxf(bands[0].root_val, 800.0f)) * sr_scale, 0.35f, 2.2f);
+            : clampd_fast((mod_rpm / fmax((double) bands[0].root_val, 800.0)) * sr_scale, 0.35, 2.2);
         float sl = 0.0f, sright = 0.0f;
         sample_stem_stereo(&bands[0], phases[0], &sl, &sright);
         phases[0] += pitch;
-        if (phases[0] >= (float) bands[0].frames) phases[0] -= (float) bands[0].frames;
+        if (phases[0] >= (double) bands[0].frames) phases[0] -= (double) bands[0].frames;
         *out_l = sl * bands[0].gain_scale;
         *out_r = sright * bands[0].gain_scale;
         *out_any_stereo = (bands[0].channels >= 2);
@@ -791,7 +798,7 @@ static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float 
 
     float min_r = bands[0].root_val;
     float max_r = bands[count - 1].root_val;
-    float cl_rpm = clampf_fast(mod_rpm, min_r, max_r);
+    float cl_rpm = clampf_fast(mr, min_r, max_r);
 
     int ideal_lo = count - 1, ideal_hi = count - 1;
     if (cl_rpm <= min_r) {
@@ -830,12 +837,12 @@ static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float 
 
     int lo = *io_lo;
     int hi = *io_hi;
-    float p_lo = (bands[lo].flags & F1_STEM_FLAG_FIXED_PITCH)
+    double p_lo = (bands[lo].flags & F1_STEM_FLAG_FIXED_PITCH)
         ? sr_scale
-        : clampf_fast((mod_rpm / fmaxf(bands[lo].root_val, 800.0f)) * sr_scale, 0.35f, 2.2f);
-    float p_hi = (bands[hi].flags & F1_STEM_FLAG_FIXED_PITCH)
+        : clampd_fast((mod_rpm / fmax((double) bands[lo].root_val, 800.0)) * sr_scale, 0.35, 2.2);
+    double p_hi = (bands[hi].flags & F1_STEM_FLAG_FIXED_PITCH)
         ? sr_scale
-        : clampf_fast((mod_rpm / fmaxf(bands[hi].root_val, 800.0f)) * sr_scale, 0.35f, 2.2f);
+        : clampd_fast((mod_rpm / fmax((double) bands[hi].root_val, 800.0)) * sr_scale, 0.35, 2.2);
 
     float s_lo_l = 0.0f, s_lo_r = 0.0f;
     float s_hi_l = 0.0f, s_hi_r = 0.0f;
@@ -852,10 +859,10 @@ static void eval_rpm_band_layer_stereo(const f1_stem_t *bands, int count, float 
     }
 
     phases[lo] += p_lo;
-    if (phases[lo] >= (float) bands[lo].frames) phases[lo] -= (float) bands[lo].frames;
+    if (phases[lo] >= (double) bands[lo].frames) phases[lo] -= (double) bands[lo].frames;
     if (hi != lo) {
         phases[hi] += p_hi;
-        if (phases[hi] >= (float) bands[hi].frames) phases[hi] -= (float) bands[hi].frames;
+        if (phases[hi] >= (double) bands[hi].frames) phases[hi] -= (double) bands[hi].frames;
     }
 
     *out_any_stereo = (bands[lo].channels >= 2) || (bands[hi].channels >= 2);
@@ -887,8 +894,8 @@ static void trigger_oneshot(dsp_state_t *d, const f1_stem_t *arr, int count, flo
     }
     float jitter = 1.0f + fast_randf(&d->rng) * pitch_spread;
     d->shots[slot].stem = st;
-    d->shots[slot].pos = 0.0f;
-    d->shots[slot].pitch = clampf_fast(jitter * (BANK_SAMPLE_RATE / d->dev_sr), 0.72f, 1.32f);
+    d->shots[slot].pos = 0.0;
+    d->shots[slot].pitch = clampd_fast((double) jitter * ((double) BANK_SAMPLE_RATE / (double) d->dev_sr), 0.72, 1.32);
     d->shots[slot].gain = gain;
     d->shots[slot].fade_in_smp = 0;
     d->shots[slot].total_fade_smp = (int) (d->dev_sr * 0.004f); // 4ms anti-click attack
@@ -923,9 +930,9 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         d->last_team = -1;
         d->last_cam = -1;
         d->rng = 0x9E3779B9u;
-        d->rpm = 4200.0f;
-        d->mod_rpm_smooth = 4000.0f;
-        d->lim_hold_rpm = 4200.0f;
+        d->rpm = 4200.0;
+        d->mod_rpm_smooth = 4000.0;
+        d->lim_hold_rpm = 4200.0;
         d->dyn_lpf_cutoff = 14000.0f;
         biquad_reset(&d->bq_hpf_l);  biquad_reset(&d->bq_hpf_r);
         biquad_reset(&d->bq_warm_l); biquad_reset(&d->bq_warm_r);
@@ -965,7 +972,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         memset(d->on_phase, 0, sizeof(d->on_phase));
         memset(d->off_phase, 0, sizeof(d->off_phase));
         memset(d->shots, 0, sizeof(d->shots));
-        d->trans_phase = d->turbo_phase = d->mguk_phase = d->limiter_phase = 0.0f;
+        d->trans_phase = d->turbo_phase = d->mguk_phase = d->limiter_phase = 0.0;
         d->upshift_timer_s = 0.0f;
         d->upshift_lock_s = 0.0f;
         d->downshift_cut_s = 0.0f;
@@ -1066,13 +1073,16 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
 
     const float sr = d->dev_sr;
     const float dt = 1.0f / sr;
-    const float sr_scale = BANK_SAMPLE_RATE / sr;
+    const double dt_d = 1.0 / (double) sr;
+    const double sr_scale_d = (double) BANK_SAMPLE_RATE / (double) sr;
 
     const float a_env = 1.0f - expf(-dt / 0.015f);
     const float a_fast = 1.0f - expf(-dt / 0.007f);
-    const float a_mod_blip = 1.0f - expf(-dt / 0.012f);
     const float a_mod_fast = 1.0f - expf(-dt / 0.018f);
-    const float a_mod_slow = 1.0f - expf(-dt / 0.026f); // Suppresses rigid wheel-lock & kerb chatter!
+    const double a_fast_d = 1.0 - exp(-dt_d / 0.007);
+    const double a_mod_blip_d = 1.0 - exp(-dt_d / 0.012);
+    const double a_mod_fast_d = 1.0 - exp(-dt_d / 0.018);
+    const double a_mod_slow_d = 1.0 - exp(-dt_d / 0.026); // Suppresses rigid wheel-lock & kerb chatter!
     const float a_load_up = 1.0f - expf(-dt / 0.026f);  // Crisp tip-in response
     const float a_load_dn = 1.0f - expf(-dt / 0.090f);  // Smooth 90ms exhaust release (no cockpit snap!)
     const float a_brk_in = 1.0f - expf(-dt / 0.110f);
@@ -1082,16 +1092,16 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
     const float a_aux = 1.0f - expf(-dt / 0.024f);
 
     float target_env = alive ? 1.0f : 0.0f;
-    float raw_rpm = alive ? clampf_fast(t->rpm, 1800.0f, 15500.0f) : d->rpm;
+    double raw_rpm = alive ? clampd_fast((double) t->rpm, 1800.0, 15500.0) : d->rpm;
     float rev_lim = (t->rev_limiter_rpm >= 11000.0f) ? t->rev_limiter_rpm
                   : ((t->max_rpm > 9000.0f) ? t->max_rpm : 15000.0f);
     float raw_ped = alive ? clampf_fast(thr_pedal, 0.0f, 1.0f) : 0.0f;
 
     // Anti-sawtooth capture filter for IRDSDrivetrain::FixedUpdate's 15,000 -> 14,250 instantaneous reset:
     // Holds sustained top-end plateau across fast downward drops on limiter while tracking normally if driver lifts or brakes.
-    bool on_limiter_band = alive && (t->is_shifting == 0) && (raw_ped > 0.55f) && (raw_rpm >= rev_lim * 0.935f);
-    float a_lim_dec = 1.0f - expf(-dt / (on_limiter_band ? 0.220f : 0.012f));
-    float a_lim_use = (raw_rpm >= d->lim_hold_rpm) ? a_fast : a_lim_dec;
+    bool on_limiter_band = alive && (t->is_shifting == 0) && (raw_ped > 0.55f) && (raw_rpm >= (double) rev_lim * 0.935);
+    double a_lim_dec = 1.0 - exp(-dt_d / (on_limiter_band ? 0.220 : 0.012));
+    double a_lim_use = (raw_rpm >= d->lim_hold_rpm) ? a_fast_d : a_lim_dec;
 
     float target_load = alive ? clampf_fast(t->throttle, 0.0f, 1.0f) : 0.0f;
     float target_brk = alive ? clampf_fast(t->brake, 0.0f, 1.0f) : 0.0f;
@@ -1129,7 +1139,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         d->dn_body_env *= (1.0f - a_body_dec);
 
         // 1. Virtual F1 Gearbox, Speed-Proportional Braking Downshifts, & Kerb Filter
-        float normal_mod = map_ala_rpm_to_mod_gear(d->rpm, t->gear, bank);
+        double normal_mod = map_ala_rpm_to_mod_gear(d->rpm, t->gear, bank);
         if (d->upshift_lock_s > 0.0f) {
             if (normal_mod > d->mod_rpm_smooth) normal_mod = d->mod_rpm_smooth;
             d->upshift_lock_s -= dt;
@@ -1165,7 +1175,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         if (heavy_brake) {
             if (!d->was_heavy_brake) {
                 d->was_heavy_brake = 1;
-                d->brk_offset_rpm = clampf_fast(d->mod_rpm_smooth - spd_env, -1800.0f, 1500.0f);
+                d->brk_offset_rpm = clampf_fast((float) d->mod_rpm_smooth - spd_env, -1800.0f, 1500.0f);
             }
             d->brk_offset_rpm *= expf(-dt / 0.50f);
             d->brake_cascade_blend += (1.0f - d->brake_cascade_blend) * a_brk_in;
@@ -1187,21 +1197,21 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
             d->downshift_blip_s -= dt;
             if (d->downshift_blip_s < 0.0f) d->downshift_blip_s = 0.0f;
         }
-        float target_mod = normal_mod + d->brake_cascade_blend * ((cascade_mod + blip_pitch) - normal_mod);
+        double target_mod = normal_mod + (double) d->brake_cascade_blend * (((double) cascade_mod + (double) blip_pitch) - normal_mod);
 
-        float diff_mod = fabsf(target_mod - d->mod_rpm_smooth);
-        float a_use = (t->is_shifting || d->downshift_blip_s > 0.0f) ? a_mod_blip
-                    : ((diff_mod > 320.0f) ? a_mod_fast : a_mod_slow);
+        double diff_mod = fabs(target_mod - d->mod_rpm_smooth);
+        double a_use = (t->is_shifting || d->downshift_blip_s > 0.0f) ? a_mod_blip_d
+                     : ((diff_mod > 320.0) ? a_mod_fast_d : a_mod_slow_d);
         d->mod_rpm_smooth += (target_mod - d->mod_rpm_smooth) * a_use;
-        float mod_rpm = d->mod_rpm_smooth;
+        double mod_rpm = d->mod_rpm_smooth;
 
         float on_l = 0.0f, on_r = 0.0f, off_l = 0.0f, off_r = 0.0f;
         bool on_stereo = false, off_stereo = false;
         sync_shared_on_off_phases(on_arr, n_on, off_arr, n_off, mod_rpm, d);
         eval_rpm_band_layer_stereo(on_arr, n_on, d->on_phase, &d->on_lo, &d->on_hi,
-                                   &d->on_hold_smp, mod_rpm, sr, sr_scale, &on_l, &on_r, &on_stereo);
+                                   &d->on_hold_smp, mod_rpm, sr, sr_scale_d, &on_l, &on_r, &on_stereo);
         eval_rpm_band_layer_stereo(off_arr, n_off, d->off_phase, &d->off_lo, &d->off_hi,
-                                   &d->off_hold_smp, mod_rpm, sr, sr_scale, &off_l, &off_r, &off_stereo);
+                                   &d->off_hold_smp, mod_rpm, sr, sr_scale_d, &off_l, &off_r, &off_stereo);
         float eff_load = d->load;
         if (blip_norm > 0.0f) {
             float blip_floor = 0.62f * blip_norm;
@@ -1221,18 +1231,18 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         // 2. Smooth Top-End Limiter Texture (enabled for BOTH built-in AENG v3 & external AC .bank!)
         if (is_mod_bank && bank->limiter.frames > 0) {
             float lim_trig = (bank->limiter_trigger_rpm > 5000.0f) ? bank->limiter_trigger_rpm : 12650.0f;
-            bool at_limiter = (mod_rpm > lim_trig && eff_load > 0.40f);
+            bool at_limiter = (mod_rpm > (double) lim_trig && eff_load > 0.40f);
             float target_lim = at_limiter ? 0.55f : 0.0f;
             d->limiter_blend += (target_lim - d->limiter_blend) * a_mod_fast;
             if (d->limiter_blend > 1e-3f) {
                 float lim_l = 0.0f, lim_r = 0.0f;
                 sample_stem_stereo(&bank->limiter, d->limiter_phase, &lim_l, &lim_r);
                 if (bank->limiter.channels >= 2) has_native_stereo = true;
-                float p_lim = (bank->limiter.flags & F1_STEM_FLAG_FIXED_PITCH)
-                    ? sr_scale
-                    : clampf_fast((mod_rpm / fmaxf(bank->limiter.root_val, 8000.0f)) * sr_scale, 0.80f, 1.18f);
+                double p_lim = (bank->limiter.flags & F1_STEM_FLAG_FIXED_PITCH)
+                    ? sr_scale_d
+                    : clampd_fast((mod_rpm / fmax((double) bank->limiter.root_val, 8000.0)) * sr_scale_d, 0.80, 1.18);
                 d->limiter_phase += p_lim;
-                if (d->limiter_phase >= (float) bank->limiter.frames) d->limiter_phase -= (float) bank->limiter.frames;
+                if (d->limiter_phase >= (double) bank->limiter.frames) d->limiter_phase -= (double) bank->limiter.frames;
                 ice_l = (1.0f - d->limiter_blend) * ice_l + d->limiter_blend * lim_l * bank->limiter.gain_scale;
                 ice_r = (1.0f - d->limiter_blend) * ice_r + d->limiter_blend * lim_r * bank->limiter.gain_scale;
             }
@@ -1273,7 +1283,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         ice_l = biquad_tick(&d->bq_lpf_l, ice_l) * cp->exhaust_scale;
         ice_r = biquad_tick(&d->bq_lpf_r, ice_r) * cp->exhaust_scale;
 
-        float rpm01 = clampf_fast((mod_rpm - 3800.0f) / 9000.0f, 0.0f, 1.0f);
+        float rpm01 = clampf_fast(((float) mod_rpm - 3800.0f) / 9000.0f, 0.0f, 1.0f);
         if (!is_mod_bank) {
             float dyn_target = 3600.0f + 5600.0f * d->load_snap + 2800.0f * rpm01;
             if (dyn_target > cp->lpf_hz) dyn_target = cp->lpf_hz;
@@ -1323,7 +1333,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
                                     tp->pop_gain * fmaxf(0.58f, cp->pop_scale) * 0.48f, 0.09f);
                 }
             }
-        } else if (alive && bank->backfire_count > 0 && eff_load < 0.15f && mod_rpm > 6200.0f &&
+        } else if (alive && bank->backfire_count > 0 && eff_load < 0.15f && mod_rpm > 6200.0 &&
                    d->burble_cooldown_s <= 0.0f && tp->burble_prob > 0.10f) {
             bool is_rb_overrun = (tp->pu_id == 2 || tp->pu_id == 7 || tp->pu_id == 8) && (d->brake_smooth > 0.12f || raw_ped < 0.08f);
             float roll = 0.5f + 0.5f * fast_randf(&d->rng);
@@ -1354,7 +1364,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
             shot_r += sright * g;
             if (v->stem->channels >= 2) has_native_stereo = true;
             v->pos += v->pitch;
-            if (v->pos >= (float) (v->stem->frames - 2)) v->active = 0;
+            if (v->pos >= (double) (v->stem->frames - 2)) v->active = 0;
         }
 
         // 6. Real Sampled Auxiliary Loops (Transmission, Boost-Driven Turbo, 2023/2026 MGU-K)
@@ -1363,8 +1373,8 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         if (bank->trans_count > 0 && d->speed_mps > 3.5f) {
             const f1_stem_t *tr = &bank->trans[0];
             float gear_step = (t->gear >= 2 && t->gear <= 9) ? (0.88f + 0.020f * (float) (t->gear - 1)) : 0.78f;
-            float p_tr = clampf_fast((d->speed_mps / fmaxf(tr->root_val, 30.0f)) * gear_step * sr_scale, 0.25f, 1.80f);
-            float coast_ld = (eff_load < 0.15f && mod_rpm > 5600.0f) ? 0.58f : 0.14f;
+            double p_tr = clampd_fast(((double) d->speed_mps / fmax((double) tr->root_val, 30.0)) * (double) gear_step * sr_scale_d, 0.25, 1.80);
+            float coast_ld = (eff_load < 0.15f && mod_rpm > 5600.0) ? 0.58f : 0.14f;
             float tr_ld = fmaxf(0.18f + 0.82f * eff_load, coast_ld);
             float gate = smoothstep01(spd_norm / 0.10f);
             float tsl = 0.0f, tsr = 0.0f;
@@ -1374,14 +1384,14 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
             trans_r = tsr * tg;
             if (tr->channels >= 2) has_native_stereo = true;
             d->trans_phase += p_tr;
-            if (d->trans_phase >= (float) tr->frames) d->trans_phase -= (float) tr->frames;
+            if (d->trans_phase >= (double) tr->frames) d->trans_phase -= (double) tr->frames;
         }
 
         // Turbo follows true live boost pressure (turboAirPresure/PSI) & spool — silent at idle!
         float turbo_l = 0.0f, turbo_r = 0.0f;
         if (bank->turbo.frames > 0 && (d->turbo_press > 0.04f || d->turbo_norm > 0.06f)) {
             float t_lvl = smoothstep01((d->turbo_press - 0.04f) / 0.65f) * clampf_fast(0.30f + 0.70f * d->turbo_norm, 0.0f, 1.15f);
-            float p_tb = clampf_fast((0.55f + 0.68f * d->turbo_norm) * sr_scale, 0.42f, 1.65f);
+            double p_tb = clampd_fast((0.55 + 0.68 * (double) d->turbo_norm) * sr_scale_d, 0.42, 1.65);
             float tbl = 0.0f, tbr = 0.0f;
             sample_stem_stereo(&bank->turbo, d->turbo_phase, &tbl, &tbr);
             float tbg = t_lvl * tp->turbo_gain * cp->turbo_scale * bank->turbo.gain_scale;
@@ -1389,7 +1399,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
             turbo_r = tbr * tbg;
             if (bank->turbo.channels >= 2) has_native_stereo = true;
             d->turbo_phase += p_tb;
-            if (d->turbo_phase >= (float) bank->turbo.frames) d->turbo_phase -= (float) bank->turbo.frames;
+            if (d->turbo_phase >= (double) bank->turbo.frames) d->turbo_phase -= (double) bank->turbo.frames;
         }
 
         float mguk_l = 0.0f, mguk_r = 0.0f;
@@ -1404,8 +1414,8 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
             mguk_l = mgl * mgg;
             mguk_r = mgr * mgg;
             if (bank->mguk.channels >= 2) has_native_stereo = true;
-            d->mguk_phase += clampf_fast(m_pitch * sr_scale, 0.45f, 1.85f);
-            if (d->mguk_phase >= (float) bank->mguk.frames) d->mguk_phase -= (float) bank->mguk.frames;
+            d->mguk_phase += clampd_fast((double) m_pitch * sr_scale_d, 0.45, 1.85);
+            if (d->mguk_phase >= (double) bank->mguk.frames) d->mguk_phase -= (double) bank->mguk.frames;
         }
 
         // 7. Clean Master Stereo Mix -> DC Block HPF -> Zero-Comb Soft Ceiling
@@ -1425,7 +1435,7 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
             for (int c = 2; c < channels; c++) out_buf[f * channels + c] = 0.0f;
         }
     }
-    atomic_store_explicit(&g_diag_mod_rpm, d->mod_rpm_smooth, memory_order_relaxed);
+    atomic_store_explicit(&g_diag_mod_rpm, (float) d->mod_rpm_smooth, memory_order_relaxed);
     atomic_store_explicit(&g_diag_brk_blend, d->brake_cascade_blend, memory_order_relaxed);
 }
 
