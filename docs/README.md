@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-12-06
+> 状态：**活跃** · 最后编纂：2026-12-16
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -166,7 +166,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态、§6 8.1.0 涂装与头盔材质及运行期重载机制 |
+| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质及运行期重载机制、§7 8.1.0 引擎、变速箱、混动与原厂声浪系统 |
 | [`TRACK_IDENTIFICATION.md`](TRACK_IDENTIFICATION.md) | 活跃 | **20 条**官方赛道权威表（8.1.0：Built-in 0–15 + Addressables DLC 16–19），`TECHNICAL_ANALYSIS` §4 的数据源 |
 
 ### 工程笔记（`notes/`）
@@ -174,7 +174,7 @@
 | 文档 | 状态 | 内容 |
 |---|---|---|
 | [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别 |
-| [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 活跃 | **DLC 护栏双职责**：① 启动卡加载防护（8.1.0 子协程 + `m_CatalogRequestsTimeout=0`、`WebRequestQueue` 元数据 10s 兜底）；② 8.1.0 DLC 赛道暂停重开闪退常驻修复（`RegisterTrackDLC` + `CanStreamedLevelBeLoaded`） |
+| [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 活跃 | **DLC 护栏机制**：① 启动卡加载防护（8.1.0 子协程 + `m_CatalogRequestsTimeout=0`、`WebRequestQueue` 元数据 10s 兜底，Beta 2 续留）；② 8.1.0 DLC 赛道暂停重开闪退修复已随 Beta 2 (`200153`) 官方 `loaderHandler.IsBuiltInScene` 修复而退役移除双 hook（原方案归档留存） |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
 | [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch 五个症状各异的启动/导出问题（Bug A/B/C/D/E）判定与处置；**Bug E = 作用域未勾选，一份导出日志即可定案** |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
@@ -185,6 +185,7 @@
 | [`notes/PADDOCK_UI_NOTES.md`](notes/PADDOCK_UI_NOTES.md) | 活跃 | **围场 UI 实现笔记**：导航栈重复 push 致 `pop()` 失效、`optString` 把 JSON null 变 `"null"` 的假网络错误、头像页成功即退出 |
 | [`notes/BUILD_PERFORMANCE.md`](notes/BUILD_PERFORMANCE.md) | 活跃 | **构建性能优化**：`buildConfigField` 时间戳摧毁增量链（52s→1s）、R8 的 50~73s 是单线程全程序分析物理下限、dev/staging 变体分层、`build/` 误删 31GB 的风险与修复 |
 | [`notes/HUD_HIDE_NOTES.md`](notes/HUD_HIDE_NOTES.md) | 活跃 | **隐藏 HUD 与隐藏态 6 自由度相机调校**：8.1.0 `MobileControlManager` 与动态近车箭头（`+0x3C8`/`CarSync`）隐藏、`CanvasGroup` 隐身原语、`SafePanel/Image` 小地图父框、`GetComponent(Type)` 重载陷阱、主相机 Logic Scope（`localPosition`/`localRotation` 免疫父移）及空白 3/5 击消歧与离屏 `POINTER_UP` 护踏板 |
+| [`notes/ENGINE_SOUND_NOTES.md`](notes/ENGINE_SOUND_NOTES.md) | 活跃 | **真实 F1 引擎声浪系统**：`10` 套 `2023 F1 25`（`FW47/SF25/RB21/MCL39/A525`）+ `2026 FA26` 动力单元外置无损 `48 kHz PCM1/PCM2` `AENG v3`（`111.17 MiB / 248 stems`，`Stored 0%` 于 `8.1.0 Fix 2` 共存包，经 `openFd+mmap` 零拷贝映射）+ 模块 `174,566 B` Vorbis `F5VT` 词典与外置 `.bank`、独立 `AAudio` 48 kHz 立体声直出（4 次失败回落 Unity 2D）、`9` 点 `ShadowHook`（含 `WindSoundUpdate` 风噪静音）+ `18` 个辅助函数、`8` 锚点 `0.44*dr` 宽窗 + 同源相位锁相、`28 ms` 错峰降挡回火及 `12` 项已否决方案 |
 
 ### 设计契约（`design/`）
 

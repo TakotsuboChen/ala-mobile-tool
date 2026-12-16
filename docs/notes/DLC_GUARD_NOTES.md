@@ -1,13 +1,13 @@
 # DLC_GUARD_NOTES — 修复启动 DLC 更新检查超时卡加载
 
-> 状态：**活跃** · 最后编纂：2026-11-29（8.1.0 Addressables 迁移重构）
-> 一句话结论：8.1.0 将启动期 DLC 检查迁入 Addressables 子协程并在 `settings.json` 配了 `m_CatalogRequestsTimeout = 0`，外层协程挂起令旧单点 loop 检测失效；现由 `WebRequestQueue.QueueRequest`（全 Addressables HTTP 唯一入口，对非 `.bundle` 元数据强制 `UnityWebRequest.set_timeout(10)`）+ `IntroLogoManager.<LoadSequence>d__15.MoveNext`（state 8/9 尾段兜底）双层协同。
+> 状态：**活跃** · 最后编纂：2026-12-16（8.1.0 Beta 2 `200153` 适配与重开护栏退役）
+> 一句话结论：8.1.0 起将启动期 DLC 检查迁入 Addressables 子协程并在 `settings.json` 配了 `m_CatalogRequestsTimeout = 0`，外层协程挂起令旧单点 loop 检测失效；现由 `WebRequestQueue.QueueRequest`（全 Addressables HTTP 唯一入口，对非 `.bundle` 元数据强制 `UnityWebRequest.set_timeout(10)`）+ `IntroLogoManager.<LoadSequence>d__15.MoveNext`（state 8/9 尾段兜底）双层协同。Beta 2（`200153`）官方已通过 `loaderHandler.IsBuiltInScene` 原生修复 DLC 赛道暂停重开闪退，模块侧重开双 hook 已退役移除。
 
 ---
 
 ## 1. 结论（发现）
 
-1. **8.1.0 `IntroLogoManager.<LoadSequence>d__15.MoveNext` (`0x1AD6D84`) 机制变化** [V]：
+1. **`IntroLogoManager.<LoadSequence>d__15.MoveNext`（`8.1.0`: `0x1AD6D84` / `8.1.0 Beta 2`: `0x1AED788`）机制** [V]：
    - 8.0.6：启动时 `StartCoroutine` 触发 `CarsDLCManager`，同时 `LoadSequence` 每帧轮询 `IsSynchronizing(+0x39)`。
    - 8.1.0：改为在 `state 4..7` 顺序 `yield return` 四个子协程，外层 `LoadSequence` 在子协程完成前被 Unity 调度器挂起、`MoveNext()` 不再每帧运行：
      - `state 4 → 5`: `AddressablesCatalogManager.Instance.SynchronizeCatalogs(false)` (`0x174F60C`)
@@ -15,25 +15,25 @@
      - `state 6 → 7`: `CarsDLCManager.CheckAndUpdateInstalledDLCs()` (`0x174E78C`)
      - `state 7 → 8`: `TracksDLCManager.CheckAndUpdateInstalledDLCs()` (`0x1750890`)
      - `state 8 / 9`: `while (CarsDLCManager.IsSynchronizing)`（字段 `+0x48`，进度 `+0x4C`）循环。
-2. **目录请求零超时根因** [V]：`split_UnityDataAssetPack.apk/assets/aa/settings.json` 中 `m_CatalogRequestsTimeout = 0`；`InitializationOperation.Execute` (`0x31B1500..0x31B1504`) 直接内联写入 `AddressablesImpl+0x20`。当该值为 `< 1` 时，`TextDataProvider` / `BinaryDataProvider` / `BundledCatalog` 均跳过 `UnityWebRequest.set_timeout`，弱网/被墙 CDN 下永久挂起。
-3. **单一汇聚入口** [V]：全 `.so` 所有 Addressables HTTP 请求均且仅经由 `UnityEngine.ResourceManagement.WebRequestQueue.QueueRequest(UnityWebRequest)` (`0x322DE78`，共 4 个调用点：`BundledCatalog`、`AssetBundleResource`、`BinaryDataProvider`、`TextDataProvider`)。
+2. **目录请求零超时根因（Beta 2 仍未修复）** [V]：`split_UnityDataAssetPack.apk/assets/aa/settings.json` 中 `m_CatalogRequestsTimeout = 0` 在 Beta 2 (`200153`) 仍然存在；`InitializationOperation.Execute` 直接内联写入 `AddressablesImpl+0x20`。当该值为 `< 1` 时，`TextDataProvider` / `BinaryDataProvider` / `BundledCatalog` 均跳过 `UnityWebRequest.set_timeout`，弱网/被墙 CDN 下永久挂起。
+3. **单一汇聚入口** [V]：全 `.so` 所有 Addressables HTTP 请求均且仅经由 `UnityEngine.ResourceManagement.WebRequestQueue.QueueRequest(UnityWebRequest)`（`8.1.0`: `0x322DE78` / `8.1.0 Beta 2`: `0x3261908`）汇入。
 
 ---
 
-## 2. 依据（8.1.0 反汇编实证）
+## 2. 依据（8.1.0 / Beta 2 反汇编实证）
 
-- `IntroLogoManager.<LoadSequence>d__15.MoveNext` @ `0x1AD6D84`：跳表 `0x98346F`（state `0..11`）实测 state `8` 与 `9` 指向 `0x1AD6E48`（读取 `<dlcManager>5__2` @ `+0x28` 的 `IsSynchronizing` `+0x48` 与 `SynchronizationProgress` `+0x4C`）[V]。
-- `InitializationOperation.Execute` @ `0x31B1500`: `ldr w9, [x21, #0x6c]; 0x31B1504: str w9, [x8, #0x20]` [V]。
-- `UnityWebRequest.get_url` @ `0x35713A8` 与 `set_timeout` @ `0x3571960`：均不读取 `MethodInfo` 寄存器，可按 `(req, NULL)` / `(req, 10, NULL)` 安全直调 [V]。
+- `IntroLogoManager.<LoadSequence>d__15.MoveNext`（`200151`: `0x1AD6D84` / `200153`: `0x1AED788`）：Beta 2 仍保持 12 态（state `0..11`）与相同字段偏移（`<>1__state +0x10`、`<dlcManager>5__2 +0x28`、`CarsDLCManager.IsSynchronizing +0x48`）[V]。
+- `InitializationOperation.Execute` @ `0x31B1500` (`200151`): `ldr w9, [x21, #0x6c]; str w9, [x8, #0x20]` [V]。
+- `UnityWebRequest.get_url`（`200151`: `0x35713A8` / `200153`: `0x35A53F4`）与 `set_timeout`（`200151`: `0x3571960` / `200153`: `0x35A59AC`）：均不读取 `MethodInfo` 寄存器，可按 `(req, NULL)` / `(req, 10, NULL)` 安全直调 [V]。
 
 ---
 
 ## 3. 实现（固化）
 
-- `OffsetTable.kt`：维护 `INTRO_LOGO_MANAGER_LOAD_SEQUENCE_MOVE_NEXT`、`WEB_REQUEST_QUEUE_QUEUE_REQUEST`、`UNITY_WEB_REQUEST_GET_URL`、`UNITY_WEB_REQUEST_SET_TIMEOUT`（另登记 `ADDRESSABLES_SET_CATALOG_REQUESTS_TIMEOUT` 供参考）。
+- `OffsetTable.kt`：维护 `INTRO_LOGO_MANAGER_LOAD_SEQUENCE_MOVE_NEXT`、`WEB_REQUEST_QUEUE_QUEUE_REQUEST`、`UNITY_WEB_REQUEST_GET_URL`、`UNITY_WEB_REQUEST_SET_TIMEOUT`（另登记 `ADDRESSABLES_SET_CATALOG_REQUESTS_TIMEOUT = 0x31CD494L` 供参考）。
 - `native/src/dlc_guard_hook.c`：
-  1. hook `WebRequestQueue.QueueRequest(0x322DE78, 264B)`：开关开启时取 URL，若非 `.bundle` 结尾则强制 `set_timeout(10)`（避免误掐断 100–110MB 的 DLC `.bundle` 下载）。
-  2. hook `IntroLogoManager.<LoadSequence>d__15.MoveNext(0x1AD6D84)`：保留 `state 8 / 9` 且 `progress < 0.3f` 停滞超过 3s 时清 `IsSynchronizing(+0x48)`。
+  1. hook `WebRequestQueue.QueueRequest`（`200153`: `0x3261908`）：开关开启时取 URL，若非 `.bundle` 结尾则强制 `set_timeout(10)`（避免误掐断大体积 DLC `.bundle` 下载）。
+  2. hook `IntroLogoManager.<LoadSequence>d__15.MoveNext`（`200153`: `0x1AED788`）：保留 `state 8 / 9` 且 `progress < 0.3f` 停滞超过 3s 时清 `IsSynchronizing(+0x48)`。
 
 ---
 
@@ -49,12 +49,15 @@
 ## 5. 待验证
 
 - `[?]` 8.1.0 弱网 / 断网 / 黑洞 DNS 下真机实测 `QueueRequest timeout=10s` 日志与主界面按时进入（需授权装机后实测）。
+- `[?]` `8.1.0 Beta 2`（`200153`）移除模块侧重开双 hook 后，官方 `loaderHandler.IsBuiltInScene` 原生修复在 `MEIZU_20` 实机 `4` 条 DLC 赛道的暂停重开实跑验收（待用户实机反馈）。
 
 ---
 
-# 二、8.1.0 DLC 赛道暂停重开闪退防护（常驻）
+# 二、8.1.0 DLC 赛道暂停重开闪退防护（已于 8.1.0 Beta 2 `200153` 退役移除）
 
-## 1. 结论
+> **退役结论（2026-12-13）**：8.1.0 Beta 2（`200153`）官方已从 `libil2cpp.so` 移除 `UnityEngine.Application.CanStreamedLevelBeLoaded`，并在 `loaderHandler.<LoadYourAsyncScene>d__8.MoveNext`（`0x180794C`）中于 `Addressables.Release<SceneInstance>` + `WaitForEndOfFrame` 之后改调新增的 `loaderHandler.IsBuiltInScene`（`0x18072E8`，遍历 `SceneManager.sceneCountInBuildSettings` 与 `SceneUtility.GetScenePathByBuildIndex` 判定）。Addressables DLC 赛道不在 BuildSettings 内，因此恒走 `LoadAddressableScene`（`0x1807254`），不再误走 `LoadBuiltInScene` 竞态崩溃 [V]。模块侧已在 [OffsetTable.kt](../../app/src/main/kotlin/tools/alamobile/mod/offsets/OffsetTable.kt)、[NativeBridge.kt](../../app/src/main/kotlin/tools/alamobile/mod/NativeBridge.kt)、[ala_core.c](../../native/src/ala_core.c) 与 [dlc_guard_hook.c](../../native/src/dlc_guard_hook.c) 彻底移除 `RegisterTrackDLC` + `CanStreamedLevelBeLoaded` 双 hook，恢复为 8 参 JNI（6 个 Kotlin 参数）`initDlcGuard` 接口（原 8.1.0 `200151` 工程记录归档于下）。
+
+## 1. 结论（历史 `8.1.0 / 200151`）
 
 模块通过双 hook 联动在不改动游戏场景资源的前提下修复 8.1.0 原版 DLC 赛道暂停重开必现的 `SIGTRAP` 崩溃，且该防闪退护栏**恒开、不随 `enableFixDlcStuck` 开关关闭**：
 
