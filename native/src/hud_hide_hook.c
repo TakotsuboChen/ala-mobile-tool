@@ -151,6 +151,8 @@ static void *g_set_box_cam_stub = NULL;
 static void *g_set_box_cam_orig = NULL;
 static void *g_change_view_stub = NULL;
 static void *g_change_view_orig = NULL;
+static volatile int g_cam_view_index = -1;
+static volatile int g_cam_road_mode = 0;
 static void *g_replay_tv_stub = NULL;
 static void *g_replay_tv_orig = NULL;
 static void *g_cm_push_stub = NULL;
@@ -1008,6 +1010,10 @@ static void proxy_car_cam_late_update_call(void *this, void *method_info) {
     void *my_cam = (this != NULL && g_cfg.car_cam_my_camera_field != 0)
         ? *(void **) ((uint8_t *) this + g_cfg.car_cam_my_camera_field) : NULL;
     bool scope = cam_zoom_begin_logic_scope(true, my_cam);
+    if (this != NULL) {
+        g_cam_road_mode = *(volatile uint8_t *) ((uint8_t *) this + 0x20) ? 1 : 0;
+        g_cam_view_index = *(volatile int32_t *) ((uint8_t *) this + 0x64);
+    }
     ((t) g_car_cam_late_orig)(this, method_info);
     cam_zoom_end_logic_scope(scope);
 }
@@ -1027,6 +1033,10 @@ static void *proxy_car_cam_change_view(void *this, int favourite_camera, void *m
         ? *(void **) ((uint8_t *) this + g_cfg.car_cam_my_camera_field) : NULL;
     bool scope = cam_zoom_begin_logic_scope(true, my_cam);
     void *ret = ((t) g_change_view_orig)(this, favourite_camera, method_info);
+    if (this != NULL) {
+        g_cam_road_mode = *(volatile uint8_t *) ((uint8_t *) this + 0x20) ? 1 : 0;
+        g_cam_view_index = *(volatile int32_t *) ((uint8_t *) this + 0x64);
+    }
     cam_zoom_end_logic_scope(scope);
     return ret;
 }
@@ -1283,4 +1293,9 @@ int hud_hide_get_session_epoch(void) {
     int epoch = g_session_epoch;
     pthread_mutex_unlock(&g_state_lock);
     return epoch;
+}
+
+void hud_hide_get_cam_view_state(int *out_view_index, bool *out_road_cam) {
+    if (out_view_index) *out_view_index = (int) g_cam_view_index;
+    if (out_road_cam) *out_road_cam = (g_cam_road_mode != 0);
 }

@@ -1126,6 +1126,20 @@ fun ConfigureMiscScreen(
                 checked = uiState.enableV10Sound,
                 onCheckedChange = actions::setEnableV10Sound
             )
+            SwitchPreference(
+                title = "真实 F1 引擎声浪",
+                summary = "替换赛车引擎声为现实采样",
+                startAction = {
+                    Icon(
+                        tools.alamobile.mod.ui.EngineIcon,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                checked = uiState.enableRealEngineSound,
+                onCheckedChange = actions::setEnableRealEngineSound
+            )
             // ── 路肩振感反馈（抓地力反馈上方）──
             // 信号源**不是模块自造的判据**：`IRDSWheel.materialIndex
             // (0x2E8) == -5` 就是游戏自己判定"在路肩上"的那一条

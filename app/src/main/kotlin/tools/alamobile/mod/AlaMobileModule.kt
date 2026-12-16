@@ -486,6 +486,8 @@ class AlaMobileModule : XposedModule() {
         // 早期安装 + 装好后主动补设一次（见 fps_unlock_hook.c）覆盖零窗口。
         val enableForce120Fps = settings?.enableForce120Fps
             ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
+        val enableRealEngineSound = settings?.enableRealEngineSound
+            ?: ModConfig.DEFAULT_ENABLE_REAL_ENGINE_SOUND
 
         // forceLoad + initUnlock（deferred 后同步执行，ShadowHook 已 init）
         // 启动门控：激活时跳过早期 unlock/intro hooks。登录门控（evaluateLoginGate
@@ -504,7 +506,9 @@ class AlaMobileModule : XposedModule() {
             return
         }
         logX(Log.INFO, TAG, "NPatch early unlock path: forceLoad + initUnlock (deferred)")
-        if (enableUnlock) {
+        val hasEarlyBillingOffsets =
+            tools.alamobile.mod.offsets.OffsetTable.BILLING_MANAGER_AWAKE != 0L
+        if (enableUnlock && hasEarlyBillingOffsets) {
             try {
                 if (!NativeBridge.isAvailable) {
                     NativeBridge.forceLoad(getAppContext())
@@ -530,6 +534,8 @@ class AlaMobileModule : XposedModule() {
             } catch (e: Throwable) {
                 logX(Log.ERROR, TAG, "Early unlock hooks failed: ${e.message}")
             }
+        } else if (enableUnlock) {
+            logX(Log.WARN, TAG, "billing offsets unset for 200153, skipping early unlock hooks")
         } else {
             logX(Log.INFO, TAG, "enableUnlock=false, skipping early unlock hooks")
         }
@@ -635,6 +641,21 @@ class AlaMobileModule : XposedModule() {
             } catch (e: Throwable) {
                 logX(Log.ERROR, TAG, "IntroSoundPlayer early init failed: ${e.message}")
             }
+        }
+
+        // 真实 F1 引擎声浪系统：早期装好 hooks 与异步解包多动力单元 .aeng 声库，
+        // 即便用户在 15s 延迟块前进入赛道也能立即生效。
+        try {
+            if (!NativeBridge.isAvailable) {
+                NativeBridge.forceLoad(earlyCtx)
+            }
+            if (NativeBridge.isAvailable) {
+                val engineReady = NativeBridge.initEngineSoundSafe(enableRealEngineSound)
+                EngineSoundBankLoader.loadAsync(earlyCtx)
+                logX(Log.INFO, TAG, "Early engine-sound hooks installed (ready=$engineReady, enabled=$enableRealEngineSound)")
+            }
+        } catch (e: Throwable) {
+            logX(Log.ERROR, TAG, "Early engine-sound hooks failed: ${e.message}")
         }
 
         val mainHandler = Handler(Looper.getMainLooper())
@@ -900,9 +921,14 @@ class AlaMobileModule : XposedModule() {
                     // one-shot 强制解锁兜底：只在用户开了解锁开关时调。
                     // enableUnlock=false 时跳过——用户明确不想解锁，不能强制。
                     //（之前这里无条件调 forceUnlockNow，导致开关关了仍弹窗。）
-                    if (enableUnlock) {
+                    val hasForceUnlockOffsets =
+                        OffsetTable.BILLING_MANAGER_GET_INSTANCE != 0L &&
+                            OffsetTable.BILLING_MANAGER_SET_UNLOCKED != 0L
+                    if (enableUnlock && hasForceUnlockOffsets) {
                         val unlocked = NativeBridge.forceUnlockNow()
                         logX(Log.INFO, TAG, "15s delay: forceUnlockNow returned $unlocked")
+                    } else if (enableUnlock) {
+                        logX(Log.WARN, TAG, "15s delay: billing offsets unset for 200153, skipping forceUnlockNow")
                     } else {
                         logX(Log.INFO, TAG, "15s delay: enableUnlock=false, skipping forceUnlockNow")
                     }
@@ -932,6 +958,17 @@ class AlaMobileModule : XposedModule() {
                         logX(Log.INFO, TAG, "initHudHide ready=$hudReady")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "initHudHide failed: ${e.message}")
+                    }
+                    // 真实 F1 引擎声浪：15s 重读 fresh liveSettings 同步最终开关并兜底装钩子+加载声库
+                    val enableRealEngineSound = liveSettings?.enableRealEngineSound
+                        ?: ModConfig.DEFAULT_ENABLE_REAL_ENGINE_SOUND
+                    try {
+                        val engineReady = NativeBridge.initEngineSoundSafe(enableRealEngineSound)
+                        NativeBridge.setEngineSoundEnabledSafe(enableRealEngineSound)
+                        EngineSoundBankLoader.loadAsync(ctx)
+                        logX(Log.INFO, TAG, "initEngineSound ready=$engineReady enabled=$enableRealEngineSound")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "initEngineSound failed: ${e.message}")
                     }
                     // 涂装路径兜底刷新：确保 Context 就绪后同步真实 external media 目录，并覆盖早期未装配成功的窗口。
                     if (ctx != null) {

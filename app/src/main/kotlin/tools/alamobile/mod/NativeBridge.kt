@@ -6,6 +6,7 @@ import tools.alamobile.mod.config.ModConfig
 import tools.alamobile.mod.offsets.OffsetTable
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.zip.ZipFile
 
 object NativeBridge {
@@ -351,8 +352,6 @@ object NativeBridge {
         webRequestQueueRequest: Long,
         uwrGetUrl: Long,
         uwrSetTimeout: Long,
-        canStreamedLevelBeLoaded: Long,
-        registerTrackDlc: Long,
     )
 
     /** 运行时开关修复 DLC 更新检查超时卡加载（配置广播到达后调用，不重装 hook）。 */
@@ -1011,8 +1010,6 @@ object NativeBridge {
                 webRequestQueueRequest = OffsetTable.WEB_REQUEST_QUEUE_QUEUE_REQUEST,
                 uwrGetUrl = OffsetTable.UNITY_WEB_REQUEST_GET_URL,
                 uwrSetTimeout = OffsetTable.UNITY_WEB_REQUEST_SET_TIMEOUT,
-                canStreamedLevelBeLoaded = OffsetTable.APPLICATION_CAN_STREAMED_LEVEL_BE_LOADED,
-                registerTrackDlc = OffsetTable.GAME_DATABASE_REGISTER_TRACK_DLC,
             )
         } catch (e: Throwable) {
             Logger.w(TAG, "initDlcGuard failed", e)
@@ -1078,6 +1075,111 @@ object NativeBridge {
 
     @JvmStatic
     external fun notifyLiveryLiveUpdate()
+
+    // ── 真实 F1 引擎声浪系统 ───────────────────────────────────────────────
+    @JvmStatic
+    external fun initEngineSound(
+        enabled: Boolean,
+        ecOnAudioFilterRead: Long,
+        ecUpdateParameters: Long,
+        eaUpdate: Long,
+        eaStopSound: Long,
+        eaOnDestroy: Long,
+        eaSetSoundLevels: Long,
+        eaOnCamChanged: Long,
+        idtComputeErsTorque: Long,
+        rbGetVelocity: Long,
+        asSetVolume: Long,
+        timeGetTimeScale: Long,
+        alGetPause: Long,
+        behaviourGetEnabled: Long,
+        behaviourSetEnabled: Long,
+        asPlay: Long,
+        asGetIsPlaying: Long,
+        asSetSpatialBlend: Long,
+        asSetSpatialize: Long,
+        asSetBypassEffects: Long,
+        asSetBypassListenerEffects: Long,
+        asSetBypassReverbZones: Long,
+        asSetDopplerLevel: Long,
+        asSetMinDistance: Long,
+        asSetMaxDistance: Long,
+        asSetRolloffMode: Long,
+        scGearShiftUpdate: Long,
+        scWindSoundUpdate: Long
+    ): Boolean
+
+    @JvmStatic
+    external fun loadFsb5VorbisSetups(buffer: ByteBuffer, size: Int): Boolean
+
+    @JvmStatic
+    external fun loadEngineSoundBank(buffer: ByteBuffer, size: Int): Boolean
+
+    @JvmStatic
+    external fun loadEngineSoundBankFile(path: String, offset: Long, length: Long): Boolean
+
+    @JvmStatic
+    external fun registerExternalAcBank(
+        targetSlot: Int,
+        buffer: ByteBuffer,
+        size: Int,
+        guidsTxt: String?,
+        label: String
+    ): Boolean
+
+    @JvmStatic
+    external fun setEngineSoundEnabled(enabled: Boolean)
+
+    fun initEngineSoundSafe(enabled: Boolean): Boolean {
+        if (!isAvailable) {
+            Logger.w(TAG, "Native library not available, skipping initEngineSound")
+            return false
+        }
+        return try {
+            initEngineSound(
+                enabled,
+                OffsetTable.ENGINE_CREATOR_ON_AUDIO_FILTER_READ,
+                OffsetTable.ENGINE_CREATOR_UPDATE_PARAMETERS,
+                OffsetTable.ENGINE_AUDIO_UPDATE,
+                OffsetTable.ENGINE_AUDIO_STOP_SOUND,
+                OffsetTable.ENGINE_AUDIO_ON_DESTROY,
+                OffsetTable.ENGINE_AUDIO_SET_SOUND_LEVELS,
+                OffsetTable.ENGINE_AUDIO_ON_CAM_CHANGED,
+                OffsetTable.IRDS_DRIVETRAIN_COMPUTE_ERS_TORQUE,
+                OffsetTable.UNITY_RIGIDBODY_GET_VELOCITY,
+                OffsetTable.AUDIO_SOURCE_SET_VOLUME_REAL,
+                OffsetTable.UNITY_TIME_GET_TIME_SCALE,
+                OffsetTable.UNITY_AUDIO_LISTENER_GET_PAUSE,
+                OffsetTable.UNITY_BEHAVIOUR_GET_ENABLED,
+                OffsetTable.UNITY_BEHAVIOUR_SET_ENABLED,
+                OffsetTable.UNITY_AUDIO_SOURCE_PLAY,
+                OffsetTable.UNITY_AUDIO_SOURCE_GET_IS_PLAYING,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_SPATIAL_BLEND,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_SPATIALIZE,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_BYPASS_EFFECTS,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_BYPASS_LISTENER_EFFECTS,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_BYPASS_REVERB_ZONES,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_DOPPLER_LEVEL,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_MIN_DISTANCE,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_MAX_DISTANCE,
+                OffsetTable.UNITY_AUDIO_SOURCE_SET_ROLLOFF_MODE,
+                OffsetTable.IRDS_SOUND_CONTROLLER_GEAR_SHIFT_UPDATE,
+                OffsetTable.IRDS_SOUND_CONTROLLER_WIND_SOUND_UPDATE
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initEngineSound failed", e)
+            false
+        }
+    }
+
+    fun setEngineSoundEnabledSafe(enabled: Boolean) {
+        if (!isAvailable) return
+        try {
+            setEngineSoundEnabled(enabled)
+        } catch (e: Throwable) {
+            Logger.w(TAG, "setEngineSoundEnabled failed", e)
+        }
+    }
 
     /** 安装涂装注入与导出防护 hooks（幂等；早期路径和 15s 延迟路径均可安全调用）。 */
     @JvmStatic

@@ -87,6 +87,8 @@ object ModConfig {
     const val DEFAULT_HIDE_GAME_PEDALS = true
     /** V10 开场引擎声浪默认值（2026-10-31 起默认开）。 */
     const val DEFAULT_ENABLE_V10_SOUND = true
+    /** 真实 F1 引擎声浪默认值（2026-12-10 起默认开）。 */
+    const val DEFAULT_ENABLE_REAL_ENGINE_SOUND = true
     /** 线性踏板模式默认值（2026-10-31 起默认双踏板）。 */
     val DEFAULT_PEDAL_MODE = PedalMode.DUAL
 
@@ -123,6 +125,9 @@ object ModConfig {
 
     // V10 引擎声浪开关：替换开场动画的引擎声为 V10 声浪
     const val KEY_ENABLE_V10_SOUND = "enable_v10_sound"
+
+    // 真实 F1 引擎声浪开关：替换赛道内玩家车引擎/涡轮/变速箱/MGU-K 为真实采样与物理建模
+    const val KEY_ENABLE_REAL_ENGINE_SOUND = "enable_real_engine_sound"
 
     // 隐藏游戏原生油门和刹车按钮（不隐藏离合）。
     // native 层通过 IRDSUIMobileControls 单例遍历布局 GameObject 子物体，
@@ -812,6 +817,7 @@ object ModConfig {
         // V10 引擎声浪默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 引用外层 public 常量，避免与早期路径兜底值漂移。
         const val ENABLE_V10_SOUND = DEFAULT_ENABLE_V10_SOUND
+        const val ENABLE_REAL_ENGINE_SOUND = DEFAULT_ENABLE_REAL_ENGINE_SOUND
         // 隐藏游戏原生油门和刹车按钮默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 同上，引用外层 public 常量。
         const val HIDE_GAME_PEDALS = DEFAULT_HIDE_GAME_PEDALS
@@ -967,6 +973,10 @@ object ModConfig {
                     KEY_ENABLE_V10_SOUND,
                     Defaults.ENABLE_V10_SOUND
                 ),
+                enableRealEngineSound = json.optBoolean(
+                    KEY_ENABLE_REAL_ENGINE_SOUND,
+                    Defaults.ENABLE_REAL_ENGINE_SOUND
+                ),
                 hideGamePedals = json.optBoolean(
                     KEY_HIDE_GAME_PEDALS,
                     Defaults.HIDE_GAME_PEDALS
@@ -1069,6 +1079,7 @@ object ModConfig {
         put(KEY_ABS_PRESSURE, settings.absPressure.toDouble())
         put(KEY_ENABLE_MUSIC_REPLACE, settings.enableMusicReplace)
         put(KEY_ENABLE_V10_SOUND, settings.enableV10Sound)
+        put(KEY_ENABLE_REAL_ENGINE_SOUND, settings.enableRealEngineSound)
         put(KEY_HIDE_GAME_PEDALS, settings.hideGamePedals)
         put(KEY_ENABLE_TC_ABS_INDICATOR, settings.enableTcAbsIndicator)
         put(KEY_SLIP_FEEDBACK_MODE, settings.slipFeedbackMode.value)
@@ -1362,6 +1373,7 @@ object ModConfig {
                 absPressure = absPressure,
                 enableMusicReplace = j.optBoolean(KEY_ENABLE_MUSIC_REPLACE, Defaults.ENABLE_MUSIC_REPLACE),
                 enableV10Sound = j.optBoolean(KEY_ENABLE_V10_SOUND, Defaults.ENABLE_V10_SOUND),
+                enableRealEngineSound = j.optBoolean(KEY_ENABLE_REAL_ENGINE_SOUND, Defaults.ENABLE_REAL_ENGINE_SOUND),
                 hideGamePedals = j.optBoolean(KEY_HIDE_GAME_PEDALS, Defaults.HIDE_GAME_PEDALS),
                 enableTcAbsIndicator = j.optBoolean(KEY_ENABLE_TC_ABS_INDICATOR, Defaults.ENABLE_TC_ABS_INDICATOR),
                 slipFeedbackMode = SlipFeedbackMode.from(j.optString(KEY_SLIP_FEEDBACK_MODE, Defaults.SLIP_FEEDBACK_MODE.value)),
@@ -1596,6 +1608,7 @@ object ModConfig {
             absPressure = Defaults.ABS_PRESSURE,
             enableMusicReplace = Defaults.ENABLE_MUSIC_REPLACE,
             enableV10Sound = Defaults.ENABLE_V10_SOUND,
+            enableRealEngineSound = Defaults.ENABLE_REAL_ENGINE_SOUND,
             hideGamePedals = Defaults.HIDE_GAME_PEDALS,
             enableTcAbsIndicator = Defaults.ENABLE_TC_ABS_INDICATOR,
             slipFeedbackMode = Defaults.SLIP_FEEDBACK_MODE,
@@ -1664,6 +1677,7 @@ object ModConfig {
         val absPressure: Float = Defaults.ABS_PRESSURE,
         val enableMusicReplace: Boolean = Defaults.ENABLE_MUSIC_REPLACE,
         val enableV10Sound: Boolean = Defaults.ENABLE_V10_SOUND,
+        val enableRealEngineSound: Boolean = Defaults.ENABLE_REAL_ENGINE_SOUND,
         val hideGamePedals: Boolean = Defaults.HIDE_GAME_PEDALS,
         val pedalDeadzone: Float,
         val pedalTransition: Float,

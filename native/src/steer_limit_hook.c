@@ -74,7 +74,9 @@
 #include <dlfcn.h>
 #include <inttypes.h>
 #include <link.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -153,9 +155,27 @@ static void proxy_set_max_steering_angle(void *this, float value, void *method_i
             // 驱动时调用，且 TiltSteer 只对开启倾斜转向的玩家生效）。
             // 打日志是**可观测性刚需**：本 hook 改变游戏原生判定，必须能
             // 从日志确认它真的拦下了限角（原始 value < base 就是铁证）。
+            // 限频每 3s 一条（前 3 次直通）避免 TiltSteer 125Hz 连喷写爆 2MB native 日志环。
             if (value < base) {
-                LOGI("unlock_steer_angle: SetMaxSteeringAngle(%.3f) → base %.3f "
-                     "(speed-based limit bypassed)", value, base);
+                static atomic_int s_bypass_log_init = 0;
+                static atomic_int_fast64_t s_last_bypass_log_ns = 0;
+                int seq = atomic_fetch_add_explicit(&s_bypass_log_init, 1, memory_order_relaxed);
+                bool do_log = (seq < 3);
+                if (!do_log) {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_MONOTONIC, &ts);
+                    int64_t now_ns = (int64_t) ts.tv_sec * 1000000000LL + (int64_t) ts.tv_nsec;
+                    int64_t prev_ns = atomic_load_explicit(&s_last_bypass_log_ns, memory_order_relaxed);
+                    if ((now_ns - prev_ns) >= 3000000000LL &&
+                        atomic_compare_exchange_weak_explicit(&s_last_bypass_log_ns, &prev_ns, now_ns,
+                                                              memory_order_relaxed, memory_order_relaxed)) {
+                        do_log = true;
+                    }
+                }
+                if (do_log) {
+                    LOGI("unlock_steer_angle: SetMaxSteeringAngle(%.3f) → base %.3f "
+                         "(speed-based limit bypassed)", value, base);
+                }
             }
             field_set_f32(this, g_config.wheel_max_steering_angle_old_field, base);
             return;

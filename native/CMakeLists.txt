@@ -38,12 +38,26 @@ add_library(
     src/crash_hook.c
     src/aliv_crypto.c
     src/livery_hook.c
+    src/fmod_bank_loader.c
+    src/aaudio_output.c
+    src/engine_sound_hook.c
+    third_party/stb_vorbis.c
+)
+
+set_source_files_properties(
+    src/fmod_bank_loader.c
+    src/aaudio_output.c
+    src/engine_sound_hook.c
+    third_party/stb_vorbis.c
+    PROPERTIES COMPILE_FLAGS "-O3"
 )
 
 find_library(log-lib log)
 find_library(z-lib z)
+find_library(m-lib m)
+find_library(aaudio-lib aaudio)
 
-target_link_libraries(ala-core ${log-lib} shadowhook::shadowhook)
+target_link_libraries(ala-core ${log-lib} ${z-lib} ${m-lib} ${aaudio-lib} shadowhook::shadowhook)
 
 add_library(
     livery-png

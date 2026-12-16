@@ -33,7 +33,7 @@ fun isSupportedPackage(packageName: String?): Boolean =
     packageName != null && packageName in SUPPORTED_PACKAGES
 
 const val SUPPORTED_VERSION_NAME = "8.1.0"
-const val SUPPORTED_VERSION_CODE = 200151
+const val SUPPORTED_VERSION_CODE = 200153
 
 /**
  * 适配的**打包修订号**（2026-10-18 从「最低值」改为「精确相等」）。
@@ -60,10 +60,12 @@ const val SUPPORTED_VERSION_CODE = 200151
  * - **精确相等 = 2**（2026-10-18）：用户定案"版本门控要严格等于，而不是大于等于
  *   放行"。
  * - **精确相等 = 0**（2026-11-29）：`Ala Mobile Pro 8.1.0`（外置 NPatch 857，无 Fix 后缀）。
- * - **精确相等 = 1**（2026-12-02）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 1`
+ * - **精确相等 = 1**（2026-12-02）：`Ala Mobile Pro 8.1.0 Fix 1`
  *   （内置免配置 NPatch 875，补 `<queries>` 与外部模块直连，彻底淘汰 Fix 0 包）。
+ * - **精确相等 = 2**（2026-12-11）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 2`
+ *   （新增内置 `assets/f1_pu_banks.aeng` 10 大 2023/2026 真车 PU 声库，避免膨胀模块包体）。
  */
-const val SUPPORTED_COEX_FIX = 1
+const val SUPPORTED_COEX_FIX = 2
 
 // 8.0.4 (200146) 与 8.0.6 (200150) 的 offsets 已不再匹配 8.1.0 的 libil2cpp.so。
 // 当前实现只支持一个版本（8.1.0），旧版本用户会收到 unsupported 警告。
@@ -90,8 +92,8 @@ fun parseGameVersionName(versionName: String?): ParsedGameVersion? {
 
 /**
  * 版本判据（2026-10-18 起仅共存版，且**逐项精确相等**）：
- * `packageName == 共存版包名` 且 `versionCode == 200150` 且
- * `base == "8.0.6"` 且 `fix == [SUPPORTED_COEX_FIX]`。
+ * `packageName == 共存版包名` 且 `versionCode == 200153` 且
+ * `base == "8.1.0"` 且 `fix == [SUPPORTED_COEX_FIX]`。
  *
  * ⚠️ 三个维度全部**严格相等**，不是"至少"：
  * - 官版已停止维护 ⇒ 包名不匹配直接 false（官版 APK 无 VIBRATE，抓地力反馈

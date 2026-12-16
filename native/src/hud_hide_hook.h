@@ -89,6 +89,12 @@ bool hud_hide_has_custom_camera(void);
  */
 int hud_hide_get_session_epoch(void);
 
+/**
+ * 查询当前主赛车视角索引（IRDSCarCamera.viewIndex，-1=未采到）与是否赛道边外机位。
+ * 供实时引擎声浪引擎切换车内/T-Cam/车外视角声学轮廓，无锁轻量只读。
+ */
+void hud_hide_get_cam_view_state(int *out_view_index, bool *out_road_cam);
+
 #ifdef __cplusplus
 }
 #endif
