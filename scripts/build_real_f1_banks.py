@@ -1,1653 +1,1228 @@
 #!/usr/bin/env python3
 """
-Builds Ala Mobile real-sampled 10-PU F1 soundbank container (`f1_pu_banks.aeng` v3)
-directly from FMOD Studio `.bank` mods + FSB5 Vorbis setup dictionary.
+Compiles Ala Mobile 10-PU F1 Soundbank Container (`f1_pu_banks.aeng`, AENG v4 / FGR4).
 
-PU Layout (matches native/src/engine_sound_hook.c g_team_profiles[0..20]):
-  2023 Ground Effect (0..4, F1 25 cockpit soundbanks, FMT 0x92):
-    0: Mercedes FW47      (Williams FW47 Centered -> Mercedes / AstonMartin / Williams)
-    1: Ferrari SF-25      (Ferrari SF25 F1 25 -> Ferrari / Haas / AlfaRomeo)
-    2: Honda RB21         (RB21 Honda F1 25 -> RedBull / AlphaTauri)
-    3: McLaren MCL39      (McLaren MCL39 F1 25 Centered/Split -> McLaren)
-    4: Renault A525       (Alpine A525 Centered/Split -> Alpine)
-  2026 Active Aero (5..9, VRC Formula Alpha 2026 Team Audio Mod, FMT 0x90):
-    5: Mercedes W17       (native int stereo + authentic W17-derived ext)
-    6: Ferrari SF-26      (native int stereo + genuine SF-26/VF-26 ext rear)
-    7: Red Bull Ford RB22 (native int stereo + genuine VCARB03/RB22 ext rear)
-    8: Honda AMR26        (native int stereo + authentic AMR26-derived ext)
-    9: Audi R26           (native int stereo + authentic R26-derived ext)
+All 10 Power Units execute as faithful FMOD Studio graphs via the unified native C runtime:
+  2023 Ground Effect (PU 0..4, hahmad F1 25 cockpit banks, FMT 0x92, zero-transcode FSB5 Vorbis):
+    0: Mercedes FW47   (Williams FW47 Centered -> Mercedes / AstonMartin / Williams)
+    1: Ferrari SF-25   (Ferrari SF25 + wind bass 70% + turbo 70% -> Ferrari / Haas / AlfaRomeo)
+    2: Honda RB21      (Red Bull RB21 turbo 70% + transmission 35% -> RedBull / AlphaTauri)
+    3: McLaren MCL39   (McLaren MCL39 Centered -> McLaren)
+    4: Renault A525    (Alpine A525 Centered -> Alpine)
+  2026 Active Aero (PU 5..9, VRC Formula Alpha 2026 FMT 0x50, Vorbis -q 8):
+    5: Mercedes W17    (engine_int + turbo + backfire_int)
+    6: Ferrari SF-26   (engine_int + turbo + backfire_int)
+    7: Red Bull RB22   (engine_int + turbo + backfire_int)
+    8: Honda AMR26     (engine_int + turbo + backfire_int)
+    9: Audi R26        (engine_int + turbo + backfire_int)
+
+Dependencies: Python >= 3.10 stdlib + numpy + ffmpeg CLI (no scipy / soundfile required).
 """
 
 from __future__ import annotations
 
 import argparse
-import io
 import math
 import os
 import struct
 import subprocess
 import sys
-import tempfile
 import uuid
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
-from scipy import signal
 
 SAMPLE_RATE = 48000
 AENG_MAGIC = b"AENG"
-AENG_VERSION = 3
-OGG_QUALITY = 7.2
-DEFAULT_LOOP_TARGET_S = 6.8
-DEFAULT_NO_TRIM_S = 8.2
+AENG_VERSION = 4
+FGR4_MAGIC = b"FGR4"
+FGR4_VERSION = 1
 
-VIEW_EXT = 0
-VIEW_INT = 1
-VIEW_SHARED = 2
+PU_FLAG_F125_GRAPH = 1 << 0
+PU_FLAG_FA26_SEEK = 1 << 1
 
-ROLE_ENGINE_ON = 0
-ROLE_ENGINE_OFF = 1
-ROLE_TRANSMISSION = 2
-ROLE_TURBO = 3
-ROLE_BOV = 4
-ROLE_MGUK = 5
-ROLE_GEAR_UP = 6
-ROLE_GEAR_DOWN = 7
-ROLE_BACKFIRE = 8
-ROLE_LIMITER = 9
+EXT_RPMS = 0
+EXT_THROTTLE = 1
+EXT_GEAR = 2
+EXT_SPEED_KMH = 3
+EXT_BOOST = 4
+EXT_STANDSTILL_GEAR_TRIG = 5
+EXT_DOWNSHIFT_TRIG = 6
+EXT_INTERNAL = 0xFFFFFFFF
 
-FLAG_LOOP = 1 << 0
-FLAG_FIXED_PITCH = 1 << 1
-FLAG_SHARED_ON_OFF = 1 << 2
+COND_MAX_EXCL = 0x80000000
+COND_PARAM_MASK = 0x7FFFFFFF
 
-MAX_BANDS_PER_LAYER = 20
-SILENT_RMS_FLOOR = 1.5e-4
+MIX_STEREO = 0
+MIX_CENTERED_LR = 1
 
+PID_VOL_DB = 0
+PID_PITCH_OCT2 = 1
+PID_FADE_LIN = 4
+PID_EQ_FREQ_OCT = 1001
+PID_EQ_GAIN_DB = 1003
+PID_EQ2_FREQ_OCT = 1005
+PID_EQ2_GAIN_DB = 1007
 
-def rms(x: np.ndarray) -> float:
-    if x.size == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64))))
+WAIT_STANDALONE = 1 << 0
+WAIT_STANDSTILL_GEAR = 1 << 1
+WAIT_ALWAYS_ON = 1 << 2
 
+MUIT_STANDSTILL_GEAR = 1 << 0
+MUIT_DOWNSHIFT_THUMP = 1 << 1
 
-def apply_biquads(audio: np.ndarray, filters: list[dict], sr: int = SAMPLE_RATE) -> np.ndarray:
-    if not filters or audio.size == 0:
-        return audio
-    y_in = audio.astype(np.float64, copy=True)
-    is_stereo = y_in.ndim == 2
-    # Warm IIR filter state cyclically from the tail so seamlessly looped clips never click at frame 0
-    pad_n = min(y_in.shape[0], 4096)
-    y = np.concatenate([y_in[-pad_n:], y_in], axis=0) if pad_n >= 64 else y_in
-    for f in filters:
-        ft = f["type"]
-        f0 = float(f["hz"])
-        if f0 <= 5.0 or f0 >= sr * 0.49:
-            continue
-        w0 = 2.0 * math.pi * f0 / sr
-        cw = math.cos(w0)
-        sw = math.sin(w0)
-        if ft == "highpass":
-            q = float(f.get("q", 0.7071))
-            al = sw / (2.0 * q)
-            b = np.array([(1.0 + cw) * 0.5, -(1.0 + cw), (1.0 + cw) * 0.5])
-            a = np.array([1.0 + al, -2.0 * cw, 1.0 - al])
-        elif ft == "lowpass":
-            q = float(f.get("q", 0.7071))
-            al = sw / (2.0 * q)
-            b = np.array([(1.0 - cw) * 0.5, 1.0 - cw, (1.0 - cw) * 0.5])
-            a = np.array([1.0 + al, -2.0 * cw, 1.0 - al])
-        elif ft == "peaking":
-            q = float(f.get("q", 1.2))
-            gain_db = float(f["db"])
-            if abs(gain_db) < 0.05:
-                continue
-            aa = 10.0 ** (gain_db / 40.0)
-            al = sw / (2.0 * q)
-            b = np.array([1.0 + al * aa, -2.0 * cw, 1.0 - al * aa])
-            a = np.array([1.0 + al / aa, -2.0 * cw, 1.0 - al / aa])
-        elif ft == "highshelf":
-            gain_db = float(f["db"])
-            if abs(gain_db) < 0.05:
-                continue
-            aa = 10.0 ** (gain_db / 40.0)
-            s = float(f.get("q", 0.9))
-            al = sw * 0.5 * math.sqrt((aa + 1.0 / aa) * (1.0 / s - 1.0) + 2.0)
-            sqa2 = 2.0 * math.sqrt(aa) * al
-            b = np.array([
-                aa * ((aa + 1.0) + (aa - 1.0) * cw + sqa2),
-                -2.0 * aa * ((aa - 1.0) + (aa + 1.0) * cw),
-                aa * ((aa + 1.0) + (aa - 1.0) * cw - sqa2),
-            ])
-            a = np.array([
-                (aa + 1.0) - (aa - 1.0) * cw + sqa2,
-                2.0 * ((aa - 1.0) - (aa + 1.0) * cw),
-                (aa + 1.0) - (aa - 1.0) * cw - sqa2,
-            ])
-        else:
-            continue
-        sos = np.concatenate([b / a[0], a / a[0]])[None, :]
-        sos[:, 3] = 1.0
-        if is_stereo:
-            y[:, 0] = signal.sosfilt(sos, y[:, 0])
-            y[:, 1] = signal.sosfilt(sos, y[:, 1])
-        else:
-            y = signal.sosfilt(sos, y)
-    if pad_n >= 64:
-        y = y[pad_n:]
-    return y.astype(np.float32)
+CODEC_FSB5_VORBIS = 1
+CODEC_OGG_VORBIS = 2
+SUB_FLAG_PRELOAD = 1 << 0
+
+FSB5_FREQ_TABLE = (4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000)
+
+EXT_PARAM_MAP_092 = {
+    "rpms": EXT_RPMS,
+    "throttle": EXT_THROTTLE,
+    "gear": EXT_GEAR,
+    "speed": EXT_SPEED_KMH,
+}
 
 
-def resample_to_48k(audio: np.ndarray, src_sr: int) -> np.ndarray:
-    if src_sr == SAMPLE_RATE:
-        return audio.astype(np.float32, copy=False)
-    g = math.gcd(SAMPLE_RATE, src_sr)
-    up, dn = SAMPLE_RATE // g, src_sr // g
-    if audio.ndim == 2:
-        l = signal.resample_poly(audio[:, 0].astype(np.float64), up, dn)
-        r = signal.resample_poly(audio[:, 1].astype(np.float64), up, dn)
-        return np.stack([l, r], axis=1).astype(np.float32)
-    return signal.resample_poly(audio.astype(np.float64), up, dn).astype(np.float32)
-
-
-def ensure_mono_or_stereo(audio: np.ndarray) -> np.ndarray:
-    if audio.ndim == 1:
-        return audio.astype(np.float32, copy=False)
-    if audio.shape[1] == 1:
-        return audio[:, 0].astype(np.float32, copy=False)
-    if audio.shape[1] == 2:
-        l_rms = float(np.sqrt(np.mean(audio[:, 0].astype(np.float64) ** 2)))
-        r_rms = float(np.sqrt(np.mean(audio[:, 1].astype(np.float64) ** 2)))
-        # Rescue single-channel-only exports (e.g. RB21 backfire_ext has L=0, R=0.38!)
-        if l_rms < 0.04 * r_rms and r_rms > 1e-5:
-            return audio[:, 1].astype(np.float32, copy=False)
-        if r_rms < 0.04 * l_rms and l_rms > 1e-5:
-            return audio[:, 0].astype(np.float32, copy=False)
-        # Collapse pseudo-stereo identical channels to mono to halve Vorbis bitrate cleanly
-        diff = np.mean(np.abs(audio[:, 0] - audio[:, 1]))
-        if diff < 1e-4:
-            return audio[:, 0].astype(np.float32, copy=False)
-        return audio.astype(np.float32, copy=False)
-    return audio[:, :2].astype(np.float32, copy=False)
-
-
-def heal_short_loop(audio: np.ndarray, xfade_s: float = 0.042, stabilize_env: bool = True) -> np.ndarray:
-    """
-    Phase-aligns and crossfades loop wrap seams so short stems never click or thump on repeat,
-    and gently evens out slow 250ms macro-level swell inside short (<4s) loops to eliminate ~1s periodic pulsing.
-    """
-    n = audio.shape[0]
-    if n < 256:
-        return audio
-    out_arr = audio.astype(np.float64, copy=True)
-
-    # Gentle macro-envelope leveling for short (<4.0s) stems that otherwise pulse every loop cycle
-    dur_s = n / SAMPLE_RATE
-    if stabilize_env and dur_s < 4.0 and dur_s >= 0.45:
-        mono_e = out_arr if out_arr.ndim == 1 else 0.5 * (out_arr[:, 0] + out_arr[:, 1])
-        b100 = int(0.10 * SAMPLE_RATE)
-        nc = n // b100
-        if nc >= 4:
-            ers = np.array([math.sqrt(float(np.mean(mono_e[k * b100 : (k + 1) * b100] ** 2))) for k in range(nc)])
-            if float(np.max(ers)) / (float(np.min(ers)) + 1e-7) > 1.20:
-                win = min(int(0.25 * SAMPLE_RATE), max(128, n // 4))
-                sq = mono_e * mono_e
-                cs = np.concatenate([[0.0], np.cumsum(np.concatenate([sq[-win:], sq, sq[:win]]))])
-                mov_rms = np.sqrt(np.maximum(1e-12, (cs[win + win : win + win + n] - cs[:n]) / (2.0 * win)))
-                med_e = float(np.median(mov_rms)) + 1e-7
-                gain_corr = med_e / np.maximum(mov_rms, med_e * 0.65)
-                gain_corr = np.clip(gain_corr, 0.78, 1.32)
-                if out_arr.ndim == 2:
-                    out_arr *= gain_corr[:, None]
-                else:
-                    out_arr *= gain_corr
-
-    xf = min(int(xfade_s * SAMPLE_RATE), n // 6)
-    if xf < 64:
-        return out_arr.astype(np.float32)
-    mono = out_arr if out_arr.ndim == 1 else 0.5 * (out_arr[:, 0] + out_arr[:, 1])
-    head_m = mono[:xf] - float(np.mean(mono[:xf]))
-    hn = float(np.linalg.norm(head_m)) + 1e-9
-    rad = min(int(0.032 * SAMPLE_RATE), n // 5)
-    best_end = n
-    best_corr = -1e9
-    for end_pos in range(max(xf + 256, n - rad), n + 1, 2):
-        tail_m = mono[end_pos - xf : end_pos] - float(np.mean(mono[end_pos - xf : end_pos]))
-        c = float(np.dot(head_m, tail_m)) / (hn * (float(np.linalg.norm(tail_m)) + 1e-9))
-        if c > best_corr:
-            best_corr = c
-            best_end = end_pos
-    head = out_arr[:xf]
-    tail = out_arr[best_end - xf : best_end]
-    ang = np.linspace(0.0, math.pi * 0.5, xf, dtype=np.float64)
-    if out_arr.ndim == 2:
-        ang = ang[:, None]
-    out = out_arr[: best_end - xf].copy()
-    out[:xf] = head * np.sin(ang) + tail * np.cos(ang)
-    return out.astype(np.float32)
-
-
-def measure_am_stats(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[float, float]:
-    """Returns (p95/p10 10ms RMS ratio, 8..60 Hz relative envelope modulation depth)."""
-    mono = audio if audio.ndim == 1 else 0.5 * (audio[:, 0] + audio[:, 1])
-    b = max(1, int(0.01 * sr))
-    n = (len(mono) // b) * b
-    if n < b * 5:
-        return 1.0, 0.0
-    er = np.sqrt(np.mean(mono[:n].astype(np.float64).reshape(-1, b) ** 2, axis=1)) + 1e-7
-    p95_p10 = float(np.percentile(er, 95) / np.percentile(er, 10))
-    step = max(1, sr // 441)
-    env = np.mean(np.abs(mono[: (len(mono) // step) * step]).reshape(-1, step), axis=1).astype(np.float64)
-    env -= np.mean(env)
-    am_rel = 0.0
-    if len(env) >= 32:
-        mag_am = np.abs(np.fft.rfft(env * np.hanning(len(env))))
-        f_am = np.fft.rfftfreq(len(env), step / sr)
-        m = (f_am >= 8.0) & (f_am <= 60.0)
-        if np.any(m):
-            am_rel = float(np.max(mag_am[m]) / (len(env) * 0.25 * (np.mean(np.abs(mono)) + 1e-6)))
-    return p95_p10, am_rel
-
-
-def trim_steady_loop(audio: np.ndarray, target_s: float = DEFAULT_LOOP_TARGET_S,
-                     min_no_trim_s: float = DEFAULT_NO_TRIM_S) -> np.ndarray:
-    """
-    Preserves crisp <= 12.8s natural AC MOD loops verbatim (with safety boundary check);
-    trims 20-97s FMOD tracks to a maximally steady, phase-locked seamless loop (~9.0s).
-    """
-    n = audio.shape[0]
-    dur = n / SAMPLE_RATE
-    if dur <= min_no_trim_s:
-        return heal_short_loop(audio)
-
-    target_n = int(round(target_s * SAMPLE_RATE))
-    xf = min(int(0.075 * SAMPLE_RATE), target_n // 6)
-    margin = int(0.40 * SAMPLE_RATE) if dur > target_s + 1.2 else 0
-    search_end = max(margin + target_n + xf + 1000, n - margin)
-    search_end = min(n, search_end)
-    search_start = max(0, min(margin, search_end - target_n - xf - 1000))
-
-    mono = audio if audio.ndim == 1 else (0.5 * (audio[:, 0] + audio[:, 1]))
-    hop = int(0.15 * SAMPLE_RATE)
-    best_pos = search_start
-    best_score = -1e18
-
-    med_rms = max(rms(mono[search_start:search_end]), 1e-5)
-    b10 = 480  # 10 ms sub-blocks to detect AM flutter / gearshift gaps
-    b_sp = int(0.25 * SAMPLE_RATE)
-    hann_sp = np.hanning(b_sp)
-    freqs_sp = np.fft.rfftfreq(b_sp, 1.0 / SAMPLE_RATE)
-    sp_mask = (freqs_sp >= 90.0) & (freqs_sp <= 3200.0)
-    # 24 log-frequency bins for fast spectral stability scoring (rejects pitch jumps inside 30-97s track laps)
-    f_band_edges = np.geomspace(90.0, 3200.0, 25)
-    f_bins = np.searchsorted(f_band_edges[1:-1], freqs_sp[sp_mask])
-
-    for pos in range(search_start, max(search_start + 1, search_end - target_n - xf - 1024), hop):
-        blk = mono[pos : pos + target_n + xf]
-        n10 = (len(blk) // b10) * b10
-        if n10 < b10 * 10:
-            continue
-        chunks10 = blk[:n10].reshape(-1, b10)
-        er10 = np.sqrt(np.mean(chunks10.astype(np.float64) ** 2, axis=1)) + 1e-7
-        flat10 = float(np.std(er10) / np.mean(er10))
-        level_pen = abs(float(np.mean(er10)) - med_rms) / med_rms
-
-        n_sp = max(1, len(blk) // b_sp)
-        specs = []
-        for si in range(min(n_sp, 10)):
-            seg = blk[si * b_sp : (si + 1) * b_sp].astype(np.float64) * hann_sp
-            mag = np.abs(np.fft.rfft(seg))[sp_mask]
-            band_e = np.bincount(f_bins, weights=mag, minlength=24) + 1e-7
-            band_e /= np.linalg.norm(band_e) + 1e-9
-            specs.append(band_e)
-        if len(specs) >= 2:
-            S = np.stack(specs, axis=0)
-            spec_drift = float(np.mean(np.std(S, axis=0)) * 24.0)
-        else:
-            spec_drift = 0.0
-
-        score = -flat10 - 1.5 * spec_drift - 0.4 * level_pen
-        if score > best_score:
-            best_score = score
-            best_pos = pos
-
-    # Fine phase-lock within +-18ms around end for zero phase cancellation in overlap
-    lag_rad = int(0.018 * SAMPLE_RATE)
-    ref = mono[best_pos : best_pos + xf].astype(np.float64)
-    ref -= ref.mean()
-    ref_n = float(np.linalg.norm(ref)) + 1e-9
-    base_end = best_pos + target_n
-    best_lag = 0
-    best_corr = -1e9
-    for lag in range(-lag_rad, lag_rad + 1, 2):
-        t0 = base_end + lag
-        if t0 < best_pos + target_n // 2 or t0 + xf >= n:
-            continue
-        cand = mono[t0 : t0 + xf].astype(np.float64)
-        cand -= cand.mean()
-        c = float(np.dot(ref, cand)) / (ref_n * (float(np.linalg.norm(cand)) + 1e-9))
-        if c > best_corr:
-            best_corr = c
-            best_lag = lag
-
-    t_tail = min(max(best_pos + target_n // 2, base_end + best_lag), n - xf)
-    body = audio[best_pos : t_tail + xf].astype(np.float64, copy=True)
-    m_len = body.shape[0] - xf
-    ang = np.linspace(0.0, math.pi * 0.5, xf, dtype=np.float64)
-    if body.ndim == 2:
-        ang = ang[:, None]
-    out = body[:m_len].copy()
-    out[:xf] = body[:xf] * np.sin(ang) + body[m_len:] * np.cos(ang)
-    return out.astype(np.float32)
-
-
-def trim_oneshot(audio: np.ndarray, max_s: float = 0.75) -> np.ndarray:
-    """Trims leading/trailing dead air from one-shot gear/backfire impacts cleanly."""
-    x = ensure_mono_or_stereo(audio).astype(np.float32, copy=True)
-    n = x.shape[0]
-    mag = np.abs(x) if x.ndim == 1 else np.max(np.abs(x), axis=1)
-    peak = float(np.max(mag)) if mag.size else 0.0
-    if peak < 1e-5:
-        return x[: min(2048, len(x))]
-    nz = np.where(mag > peak * 0.015)[0]
-    if nz.size > 0:
-        lead = max(0, int(nz[0]) - int(0.002 * SAMPLE_RATE))
-        tail = min(n, int(nz[-1]) + int(0.025 * SAMPLE_RATE))
-        max_n = int(round(max_s * SAMPLE_RATE))
-        x = x[lead : min(tail, lead + max_n)]
-    else:
-        x = x[: min(n, int(round(max_s * SAMPLE_RATE)))]
-    # Smooth 1.5ms attack + 8ms release fade so one-shots never click
-    att = min(int(0.0015 * SAMPLE_RATE), len(x) // 8)
-    if att > 4:
-        wa = np.linspace(0.0, 1.0, att, dtype=np.float32)
-        x[:att] *= wa[:, None] if x.ndim == 2 else wa
-    rel = min(int(0.008 * SAMPLE_RATE), len(x) // 4)
-    if rel > 4:
-        w = np.linspace(1.0, 0.0, rel, dtype=np.float32)
-        x[-rel:] *= w[:, None] if x.ndim == 2 else w
-    return x
-
-
-# ── RIFF / FEV + FSB5 Reader ──
-def _rc(buf: bytes) -> list[tuple[bytes, bytes]]:
-    i, out = 0, []
-    while i + 8 <= len(buf):
-        cid = buf[i : i + 4]
-        sz = struct.unpack_from("<I", buf, i + 4)[0]
-        out.append((cid, buf[i + 8 : i + 8 + sz]))
-        i += 8 + sz + (sz & 1)
-    return out
-
-
-def _pl(buf: bytes) -> dict:
-    out: dict = {}
-    for cid, payload in _rc(buf):
-        if cid == b"LIST" and len(payload) >= 4:
-            out.setdefault(b"LIST:" + payload[:4], []).append(_pl(payload[4:]))
-        else:
-            out.setdefault(cid, []).append(payload)
-    return out
-
-
-def _gs(b16: bytes) -> str:
-    return str(uuid.UUID(bytes_le=b16))
+def rd_uuid(buf: bytes, off: int = 0) -> uuid.UUID:
+    return uuid.UUID(bytes_le=buf[off : off + 16])
 
 
 @dataclass
-class FmodTrig:
-    event_name: str
-    param_name: str
-    st: float
-    en: float
-    sub_idx: int
-    sub_name: str
-    ap: str | None
-    root_val: float
-    thr_t0: float | None
-    thr_t1: float | None
-    cone_t0: float | None
-    cone_t1: float | None
-    dist_t0: float | None = None
-    dist_t1: float | None = None
-    rpm_vol_pts: list[tuple[float, float]] = field(default_factory=list)
-    bus_guid: str | None = None
-    bus_gear_tag: str = "ALL"
-    is_swarm_only: bool = False
+class FsbSubsong:
+    idx: int
+    name: str
+    freq: int
+    channels: int
+    samples: int
+    vorbis_crc32: int
+    has_loop: bool
+    mode: int
+    data: bytes
 
 
-class ParsedFmodBank:
-    def __init__(self, bank_path: Path, ref_fsb5_dir: Path):
-        if str(ref_fsb5_dir) not in sys.path:
-            sys.path.insert(0, str(ref_fsb5_dir))
-        import fsb5
+def parse_fsb5(raw: bytes) -> tuple[int, list[FsbSubsong]]:
+    pos = raw.find(b"FSB5")
+    if pos < 0:
+        raise ValueError("FSB5 header not found in bank")
+    ver, n_samp, sh_sz, name_sz, data_sz, mode = struct.unpack_from("<6I", raw, pos + 4)
+    hdr_len = 64 if ver == 0 else 60
+    shdr = raw[pos + hdr_len : pos + hdr_len + sh_sz]
+    names = raw[pos + hdr_len + sh_sz : pos + hdr_len + sh_sz + name_sz]
+    data_base = pos + hdr_len + sh_sz + name_sz
 
-        self.path = bank_path
-        data = bank_path.read_bytes()
-        self.guids = self._load_guids(bank_path.with_name("GUIDs.txt"))
-        top = _pl(data[12:])
-        self.fmt = struct.unpack_from("<I", top[b"FMT "][0], 0)[0] if b"FMT " in top else 0x90
-        self.proj = top[b"LIST:PROJ"][0]
-        self.fsb = fsb5.FSB5(data[data.find(b"FSB5") :])
-        self._pcm_cache: dict[int, np.ndarray | None] = {}
-        self._parse_fev()
+    subs_meta = []
+    sp = 0
+    for i in range(n_samp):
+        desc = struct.unpack_from("<Q", shdr, sp)[0]
+        sp += 8
+        extra = bool(desc & 1)
+        fidx = (desc >> 1) & 0xF
+        freq = FSB5_FREQ_TABLE[fidx] if fidx <= 10 else 48000
+        ch = 2 if ((desc >> 5) & 1) else 1
+        doff = ((desc >> 6) & 0xFFFFFFF) << 4
+        scnt = desc >> 34
+        crc = 0
+        has_loop = False
+        while extra and sp + 4 <= len(shdr):
+            ck = struct.unpack_from("<I", shdr, sp)[0]
+            sp += 4
+            extra = bool(ck & 1)
+            csz = (ck >> 1) & 0xFFFFFF
+            ctp = (ck >> 25) & 0x7F
+            if ctp == 0x01 and csz >= 1:
+                ch = shdr[sp]
+            elif ctp == 0x02 and csz >= 4:
+                freq = struct.unpack_from("<I", shdr, sp)[0]
+            elif ctp == 0x03 and csz >= 8:
+                has_loop = True
+            elif ctp == 0x0B and csz >= 4:
+                crc = struct.unpack_from("<I", shdr, sp)[0]
+            elif ctp == 0x0E and csz >= 4:
+                layers = struct.unpack_from("<I", shdr, sp)[0]
+                if 1 <= layers <= 8:
+                    ch *= layers
+            sp += csz
+        nm = ""
+        if name_sz >= n_samp * 4:
+            noff = struct.unpack_from("<I", names, i * 4)[0]
+            if noff < name_sz:
+                end0 = names.find(b"\x00", noff)
+                nm = names[noff : end0 if end0 >= 0 else name_sz].decode("utf-8", "ignore")
+        subs_meta.append((i, nm, freq, ch, doff, scnt, crc, has_loop))
 
-    @staticmethod
-    def _load_guids(gp: Path) -> dict[str, str]:
-        out = {}
-        if gp.exists():
-            for ln in gp.read_text(errors="ignore").splitlines():
-                ln = ln.strip()
-                if ln and " " in ln:
-                    gid, nm = ln.split(None, 1)
-                    out[gid.strip("{}").lower()] = nm.strip()
+    out: list[FsbSubsong] = []
+    for i in range(n_samp):
+        idx, nm, freq, ch, doff, scnt, crc, has_loop = subs_meta[i]
+        nxt = data_sz
+        for j in range(i + 1, n_samp):
+            other_off = subs_meta[j][4]
+            if doff < other_off < nxt:
+                nxt = other_off
+        payload = raw[data_base + doff : data_base + nxt]
+        out.append(FsbSubsong(idx, nm, freq, ch, scnt, crc, has_loop, mode, payload))
+    return mode, out
+
+
+def parse_guids_txt(text: str) -> dict[uuid.UUID, str]:
+    out: dict[uuid.UUID, str] = {}
+    for line in text.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].startswith("{"):
+            out[uuid.UUID(parts[0].strip("{}"))] = parts[1].strip()
+    return out
+
+
+def walk_riff_chunks(raw: bytes):
+    """Yields (chunk_id, list_type_or_none, body_bytes, stack_tuple)."""
+    def _walk(off: int, end: int, stack: tuple[bytes, ...]):
+        q = off
+        while q + 8 <= end:
+            cid = raw[q : q + 4]
+            sz = struct.unpack_from("<I", raw, q + 4)[0]
+            bs = q + 8
+            be = min(end, bs + sz)
+            if cid in (b"RIFF", b"LIST"):
+                lt = raw[bs : bs + 4]
+                yield (cid, lt, raw[bs + 4 : be], stack + (lt,))
+                yield from _walk(bs + 4, be, stack + (lt,))
+            else:
+                yield (cid, None, raw[bs:be], stack)
+            q = bs + ((sz + 1) & ~1)
+
+    yield from _walk(0, len(raw), ())
+
+
+def parse_pmef(buf: bytes) -> list[tuple[str, object]]:
+    if len(buf) < 4:
+        return []
+    cnt = struct.unpack_from("<I", buf, 0)[0]
+    pos = 4
+    out: list[tuple[str, object]] = []
+    for _ in range(cnt):
+        if pos + 4 > len(buf):
+            break
+        pt = struct.unpack_from("<I", buf, pos)[0]
+        pos += 4
+        if pt == 0 and pos + 4 <= len(buf):
+            out.append(("f", struct.unpack_from("<f", buf, pos)[0]))
+            pos += 4
+        elif pt == 1 and pos + 4 <= len(buf):
+            out.append(("i", struct.unpack_from("<i", buf, pos)[0]))
+            pos += 4
+        elif pt == 2 and pos + 1 <= len(buf):
+            out.append(("b", buf[pos]))
+            pos += 1
+        elif pt == 3 and pos + 4 <= len(buf):
+            dl = struct.unpack_from("<I", buf, pos)[0]
+            pos += 4
+            out.append(("d", buf[pos : pos + dl]))
+            pos += dl
+        else:
+            break
+    return out
+
+
+@dataclass
+class Fgr4Builder:
+    """Packs one self-contained FGR4 blob with dense verified indices."""
+    pu_id: int
+    label: str
+    pu_flags: int
+    master_gain: float
+    rpm_smooth_tau_s: float
+    idle_rpm: float
+    limit_rpm: float
+
+    params: list[tuple[int, float, float, float, float, float, int]] = field(default_factory=list)
+    buses: list[tuple[int, float, int, float, float, int, int, float, float]] = field(default_factory=list)
+    curve_pts: list[tuple[float, float]] = field(default_factory=list)
+    ctrls: list[tuple[int, int, int, int, int]] = field(default_factory=list)
+    conds: list[tuple[int, float, float]] = field(default_factory=list)
+    cmds: list[tuple[int, float, int, int]] = field(default_factory=list)
+    waits: list[tuple[int, int, int, float, float, int, float, float, float, int, int, int, int, int]] = field(default_factory=list)
+    muits: list[tuple[int, int, float, int, int, int, int, int, int, int]] = field(default_factory=list)
+    muit_children: list[int] = field(default_factory=list)
+    subsongs: list[tuple[int, int, int, int, int, int, bytes]] = field(default_factory=list)
+
+    def add_curve(self, pts: list[tuple[float, float]]) -> tuple[int, int]:
+        st = len(self.curve_pts)
+        self.curve_pts.extend(pts)
+        return st, len(pts)
+
+    def add_conds(self, cond_list: list[tuple[int, float, float]]) -> tuple[int, int]:
+        st = len(self.conds)
+        self.conds.extend(cond_list)
+        return st, len(cond_list)
+
+    def add_ctrls(self, ctrl_list: list[tuple[int, int, list[tuple[float, float]], int]]) -> tuple[int, int]:
+        st = len(self.ctrls)
+        for param_idx, pid, pts, flags in ctrl_list:
+            p_st, p_cnt = self.add_curve(pts)
+            self.ctrls.append((param_idx, pid, p_st, p_cnt, flags))
+        return st, len(ctrl_list)
+
+    def pack_blob(self) -> bytes:
+        hdr_size = 96
+        t_param = b"".join(struct.pack("<I5fI", *p) for p in self.params)
+        t_bus = b"".join(struct.pack("<ifIffIIff", *b) for b in self.buses)
+        t_pt = b"".join(struct.pack("<ff", x, y) for x, y in self.curve_pts)
+        t_ctrl = b"".join(struct.pack("<5I", *c) for c in self.ctrls)
+        t_cond = b"".join(struct.pack("<Iff", *c) for c in self.conds)
+        t_cmd = b"".join(struct.pack("<IfII", *c) for c in self.cmds)
+        t_wait = b"".join(struct.pack("<IIiffifffIIIII", *w) for w in self.waits)
+        t_muit = b"".join(struct.pack("<IifIIIIIII", *m) for m in self.muits)
+        t_mchild = struct.pack(f"<{len(self.muit_children)}H", *self.muit_children) if self.muit_children else b""
+        if len(t_mchild) % 4 != 0:
+            t_mchild += b"\x00" * (4 - (len(t_mchild) % 4))
+
+        sub_tbl_size = len(self.subsongs) * 28
+        off = hdr_size
+        off_param = off; off += len(t_param)
+        off_bus = off; off += len(t_bus)
+        off_pt = off; off += len(t_pt)
+        off_ctrl = off; off += len(t_ctrl)
+        off_cond = off; off += len(t_cond)
+        off_cmd = off; off += len(t_cmd)
+        off_wait = off; off += len(t_wait)
+        off_muit = off; off += len(t_muit)
+        off_mchild = off; off += len(t_mchild)
+        off_sub = off; off += sub_tbl_size
+
+        data_off = (off + 15) & ~15
+        pad_before_data = b"\x00" * (data_off - off)
+
+        t_sub = bytearray()
+        audio_chunks = []
+        cur = data_off
+        for codec, sr, ch, flags, samples, crc32, payload in self.subsongs:
+            t_sub.extend(struct.pack("<IIHHIIII", codec, sr, ch, flags, samples, crc32, cur, len(payload)))
+            pad = (-len(payload)) & 15
+            audio_chunks.append(payload + (b"\x00" * pad))
+            cur += len(payload) + pad
+
+        hdr = struct.pack(
+            "<4sI20III",
+            FGR4_MAGIC,
+            FGR4_VERSION,
+            len(self.params), off_param,
+            len(self.buses), off_bus,
+            len(self.curve_pts), off_pt,
+            len(self.ctrls), off_ctrl,
+            len(self.conds), off_cond,
+            len(self.cmds), off_cmd,
+            len(self.waits), off_wait,
+            len(self.muits), off_muit,
+            len(self.muit_children), off_mchild,
+            len(self.subsongs), off_sub,
+            0, 0,
+        )
+        assert len(hdr) == hdr_size
+        return b"".join([
+            hdr,
+            t_param, t_bus, t_pt, t_ctrl, t_cond, t_cmd, t_wait, t_muit, t_mchild,
+            bytes(t_sub), pad_before_data, *audio_chunks,
+        ])
+
+
+def compile_f125_pu(
+    pu_id: int,
+    label: str,
+    zip_path: Path,
+    bank_suffix: str,
+    centered_folder: bool,
+    event_mix: dict[str, tuple[float, int]],
+    master_gain: float,
+    known_crcs: set[int],
+) -> Fgr4Builder:
+    """
+    Compiles an F1 25 FMT 0x92 bank cleanly into FGR4 without transcoding Vorbis frames.
+    event_mix maps short event name ('turbo', 'wind', 'transmission', 'gear_int') -> (gain, mix_mode).
+    """
+    with zipfile.ZipFile(zip_path) as zf:
+        cands = [n for n in zf.namelist() if n.endswith(bank_suffix)]
+        if centered_folder:
+            bank_entry = next((n for n in cands if "centered" in n.lower()), cands[0])
+        else:
+            bank_entry = cands[0]
+        g_dir = bank_entry.rsplit("/", 1)[0] if "/" in bank_entry else ""
+        guid_cands = [n for n in zf.namelist() if n.endswith("GUIDs.txt") and (not g_dir or n.startswith(g_dir + "/"))]
+        if not guid_cands:
+            guid_cands = [n for n in zf.namelist() if n.endswith("GUIDs.txt")]
+        raw = zf.read(bank_entry)
+        gname = parse_guids_txt(zf.read(guid_cands[0]).decode("utf-8", "ignore"))
+
+    mode, fsb_subs = parse_fsb5(raw)
+    if mode != 15:
+        raise RuntimeError(f"{label}: expected FSB5 mode=15 (Vorbis), got {mode}")
+    for s in fsb_subs:
+        if s.vorbis_crc32 not in known_crcs:
+            raise RuntimeError(f"{label}: subsong[{s.idx}] missing Vorbis setup CRC 0x{s.vorbis_crc32:08X}")
+
+    # Pass 1: collect all raw RIFF nodes
+    parms_raw: dict[uuid.UUID, tuple[str, float, float, float]] = {}
+    pmlos_raw: list[tuple[bytes, bytes | None]] = []
+    curvs_raw: dict[uuid.UUID, list[tuple[float, float]]] = {}
+    ctrls_raw: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID, int]] = {}
+    beffs_raw: dict[uuid.UUID, tuple[int, list, list[tuple[int, uuid.UUID]]]] = {}
+    buses_raw: dict[uuid.UUID, tuple[str, uuid.UUID | None, float, list[uuid.UUID]]] = {}
+    evnts_raw: dict[uuid.UUID, bytes] = {}
+    wav_map: dict[uuid.UUID, int] = {}
+    waits_raw: dict[uuid.UUID, tuple[uuid.UUID, bytes]] = {}
+    muits_raw: dict[uuid.UUID, tuple[bytes, bytes, bytes | None]] = {}
+    cmdis_raw: list[tuple[bytes, bytes]] = []
+    modbs_raw: list[bytes] = []
+
+    p = raw.find(b"LIST")
+    # Walk full RIFF tree
+    for cid, lt, body, stack in walk_riff_chunks(raw):
+        if lt is not None:
+            if lt == b"PMLO":
+                pb = ct = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"PMLB":
+                        pb = sb
+                    elif sc == b"CTRO":
+                        ct = sb
+                if pb:
+                    pmlos_raw.append((pb, ct))
+            elif lt == b"BEFF":
+                bg = None
+                et = -1
+                pm: list = []
+                props: list[tuple[int, uuid.UUID]] = []
+                for sc, slt, sb, _ in walk_riff_chunks(body):
+                    if sc == b"BEFB" and len(sb) >= 20:
+                        bg = rd_uuid(sb, 0)
+                        et = struct.unpack_from("<I", sb, 16)[0]
+                    elif sc == b"PMEF":
+                        pm = parse_pmef(sb)
+                    elif sc == b"PROP" and len(sb) >= 46:
+                        pid_p = struct.unpack_from("<I", sb, 0)[0]
+                        cg = rd_uuid(sb, 28)
+                        props.append((pid_p, cg))
+                if bg is not None:
+                    beffs_raw[bg] = (et, pm, props)
+            elif lt in (b"GBUS", b"MBUS"):
+                bg = None
+                par = None
+                bc = b""
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc in (b"GBSB", b"MBSB") and len(sb) >= 16:
+                        bg = rd_uuid(sb, 0)
+                        if len(sb) >= 34:
+                            par = rd_uuid(sb, 18)
+                    elif sc == b"BUS ":
+                        bc = sb
+                if bg is not None:
+                    vol_db = 0.0
+                    mk = bc.find(b"\xff\xff\xff\x7f")
+                    if mk >= 10:
+                        cand_db = struct.unpack_from("<f", bc, mk - 10)[0]
+                        if math.isfinite(cand_db) and -80.0 <= cand_db <= 24.0:
+                            vol_db = cand_db
+                    # Extract referenced BEFF GUIDs inside BUS chunk
+                    effs: list[uuid.UUID] = []
+                    for o in range(0, len(bc) - 15):
+                        cg = rd_uuid(bc, o)
+                        if cg in beffs_raw or len(cg.bytes) == 16:
+                            effs.append(cg)
+                    buses_raw[bg] = (lt.decode(), par, 10.0 ** (vol_db / 20.0), effs)
+            elif lt == b"WAIT":
+                wb = inst = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"WAIB":
+                        wb = sb
+                    elif sc == b"INST":
+                        inst = sb
+                if wb and inst and len(wb) >= 32:
+                    waits_raw[rd_uuid(wb, 0)] = (rd_uuid(wb, 16), inst)
+            elif lt == b"MUIT":
+                mb = inst = pl = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"MUIB":
+                        mb = sb
+                    elif sc == b"INST":
+                        inst = sb
+                    elif sc == b"PLST":
+                        pl = sb
+                if mb and inst:
+                    muits_raw[rd_uuid(mb, 0)] = (mb, inst, pl)
+            elif lt == b"CMDI":
+                cb = inst = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"CMDB":
+                        cb = sb
+                    elif sc == b"INST":
+                        inst = sb
+                if cb and inst:
+                    cmdis_raw.append((cb, inst))
+        else:
+            if cid == b"PRMB" and len(body) >= 38:
+                g = rd_uuid(body, 0)
+                ulen = struct.unpack_from("<H", body, 24)[0]
+                nm = body[26 : 26 + ulen].decode("utf-8", "ignore")
+                mn, mx, df = struct.unpack_from("<3f", body, 26 + ulen)
+                parms_raw[g] = (nm, float(mn), float(mx), float(df))
+            elif cid == b"CURV" and len(body) >= 36:
+                g = rd_uuid(body, 0)
+                pts = [struct.unpack_from("<ff", body, 36 + k * 16) for k in range((len(body) - 36) // 16)]
+                curvs_raw[g] = [(float(x), float(y)) for x, y in pts]
+            elif cid == b"CTRL" and len(body) >= 52:
+                cg = rd_uuid(body, 0)
+                tgt = rd_uuid(body, 16)
+                cvg = rd_uuid(body, 32)
+                pid = struct.unpack_from("<I", body, 48)[0]
+                ctrls_raw[cg] = (tgt, cvg, int(pid))
+            elif cid == b"WAV " and len(body) >= 24:
+                wav_map[rd_uuid(body, 0)] = struct.unpack_from("<H", body, 22)[0]
+            elif cid == b"EVTB" and len(body) >= 16:
+                evnts_raw[rd_uuid(body, 0)] = body
+            elif cid == b"MODB":
+                modbs_raw.append(body)
+
+    # Filter BEFF references inside BUS chunks now that all BEFFs have been discovered
+    bus_beffs: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for bg, (_, _, _, cand_guids) in buses_raw.items():
+        bus_beffs[bg] = [cg for cg in cand_guids if cg in beffs_raw]
+
+    # Pass 2: link PMLO -> CTRL param, SEEK modulators, and ADSR modulators
+    ctrl_param_guid: dict[uuid.UUID, uuid.UUID] = {}
+    for pb, ct in pmlos_raw:
+        if len(pb) < 32 or not ct or len(ct) < 4:
+            continue
+        pg = rd_uuid(pb, 16)
+        for o in range(4, len(ct) - 15, 16):
+            ctrl_param_guid[rd_uuid(ct, o)] = pg
+
+    param_seek: dict[uuid.UUID, tuple[float, float]] = {}
+    wait_adsr: dict[uuid.UUID, tuple[float, float]] = {}
+    for mb in modbs_raw:
+        tgt = rd_uuid(mb, 18)
+        mtype = struct.unpack_from("<I", mb, 34)[0] if len(mb) >= 38 else -1
+        if len(mb) == 62 and mtype == 2:
+            su, sd = struct.unpack_from("<ff", mb, 54)
+            param_seek[tgt] = (float(su), float(sd))
+        elif len(mb) == 94 and mtype == 0:
+            flts = struct.unpack_from("<11f", mb, 50)
+            # flts[3]=attack_ms, flts[6]=release_ms
+            wait_adsr[tgt] = (float(flts[3]), float(flts[6]))
+
+    # Resolve event root MBUS -> event short name
+    mbus_to_ev: dict[uuid.UUID, str] = {}
+    for eg, eb in evnts_raw.items():
+        ev_short = gname.get(eg, str(eg)).rsplit("/", 1)[-1]
+        for o in range(16, len(eb) - 15):
+            cand = rd_uuid(eb, o)
+            if cand in buses_raw and buses_raw[cand][0] == "MBUS":
+                mbus_to_ev[cand] = ev_short
+                break
+
+    def root_bus_of(bg: uuid.UUID | None) -> uuid.UUID | None:
+        cur = bg
+        seen = set()
+        while cur in buses_raw and cur not in seen:
+            seen.add(cur)
+            par = buses_raw[cur][1]
+            if par not in buses_raw:
+                return cur
+            cur = par
+        return cur if cur in buses_raw else None
+
+    def event_of_bus(bg: uuid.UUID | None) -> str:
+        rb = root_bus_of(bg)
+        return mbus_to_ev.get(rb, "unknown") if rb else "unknown"
+
+    # Build dense parameter table
+    bldr = Fgr4Builder(
+        pu_id=pu_id,
+        label=label,
+        pu_flags=PU_FLAG_F125_GRAPH,
+        master_gain=master_gain,
+        rpm_smooth_tau_s=0.018,
+        idle_rpm=3950.0,
+        limit_rpm=12800.0,
+    )
+    parm_idx_map: dict[uuid.UUID, int] = {}
+    for pg, (nm, mn, mx, df) in sorted(parms_raw.items(), key=lambda kv: kv[1][0]):
+        ext_slot = EXT_PARAM_MAP_092.get(nm, EXT_INTERNAL)
+        # Keep FMT 0x92 SeekModulator speeds unscaled; runtime multiplies by (max - min) for F125_GRAPH
+        su, sd = param_seek.get(pg, (0.0, 0.0))
+        parm_idx_map[pg] = len(bldr.params)
+        bldr.params.append((ext_slot, mn, mx, df, su, sd, 0))
+
+    # Map every CTRL GUID -> resolved tuple grouped by target GUID
+    target_ctrls: dict[uuid.UUID, list[tuple[int, int, list[tuple[float, float]], int]]] = {}
+    for cg, (tgt, cvg, pid) in ctrls_raw.items():
+        pg = ctrl_param_guid.get(cg)
+        if pg not in parm_idx_map or cvg not in curvs_raw:
+            continue
+        pidx = parm_idx_map[pg]
+        pts = curvs_raw[cvg]
+        if tgt in beffs_raw:
+            et, _, _ = beffs_raw[tgt]
+            if et == 7 and pid == 1000:
+                target_ctrls.setdefault(tgt, []).append((pidx, PID_VOL_DB, pts, 0))
+            elif et == 36 and pid in (PID_EQ_FREQ_OCT, PID_EQ_GAIN_DB, PID_EQ2_FREQ_OCT, PID_EQ2_GAIN_DB):
+                target_ctrls.setdefault(tgt, []).append((pidx, pid, pts, 0))
+        else:
+            if pid in (PID_VOL_DB, PID_PITCH_OCT2, PID_FADE_LIN):
+                target_ctrls.setdefault(tgt, []).append((pidx, pid, pts, 0))
+
+    # Topologically sort all included buses (parent_idx < child_idx)
+    included_buses: set[uuid.UUID] = set()
+    for bg in buses_raw:
+        ev = event_of_bus(bg)
+        if ev in event_mix:
+            included_buses.add(bg)
+
+    topo_buses: list[uuid.UUID] = []
+    visited: set[uuid.UUID] = set()
+
+    def visit_bus(bg: uuid.UUID) -> None:
+        if bg in visited or bg not in included_buses:
+            return
+        par = buses_raw[bg][1]
+        if par in included_buses:
+            visit_bus(par)
+        visited.add(bg)
+        topo_buses.append(bg)
+
+    for bg in buses_raw:
+        visit_bus(bg)
+
+    bus_idx_map: dict[uuid.UUID, int] = {}
+    for bg in topo_buses:
+        btype, par, static_g, _ = buses_raw[bg]
+        par_idx = bus_idx_map[par] if (par in bus_idx_map) else -1
+        ev = event_of_bus(bg)
+        ev_gain, ev_mix_mode = event_mix[ev]
+        mix_mode = ev_mix_mode if btype == "MBUS" else MIX_STEREO
+        mix_l = 0.50 if mix_mode == MIX_CENTERED_LR else 1.0
+        mix_r = 0.50 if mix_mode == MIX_CENTERED_LR else 1.0
+        if par_idx == -1:
+            static_g *= ev_gain
+
+        # Attach direct bus ctrls + BEFF ctrls (fader -> VOL_DB, EQ -> bus EQ)
+        b_ctrls = list(target_ctrls.get(bg, []))
+        eq_freq_hz = 0.0
+        eq_q = 0.0
+        for efg in bus_beffs.get(bg, []):
+            et, pm, _ = beffs_raw[efg]
+            b_ctrls.extend(target_ctrls.get(efg, []))
+            if et == 36 and len(pm) >= 4:
+                # pm = [eq_type(i), freq(f), q(f), gain(f), ...]
+                eq_freq_hz = float(pm[1][1])
+                eq_q = float(pm[2][1])
+        # Inherit Centered mix on child buses whose root MBUS uses Centered
+        rb = root_bus_of(bg)
+        if rb in event_mix or (par_idx >= 0 and bldr.buses[par_idx][2] == MIX_CENTERED_LR):
+            pass
+        if par_idx >= 0 and bldr.buses[par_idx][2] == MIX_CENTERED_LR:
+            mix_mode = MIX_CENTERED_LR
+            mix_l, mix_r = 0.50, 0.50
+
+        c_st, c_cnt = bldr.add_ctrls(b_ctrls)
+        bus_idx_map[bg] = len(bldr.buses)
+        bldr.buses.append((par_idx, static_g, mix_mode, mix_l, mix_r, c_st, c_cnt, eq_freq_hz, eq_q))
+
+    def parse_inst_conds(inst: bytes) -> list[tuple[int, float, float]]:
+        out: list[tuple[int, float, float]] = []
+        pos = 130
+        while pos + 4 <= len(inst):
+            tok = struct.unpack_from("<I", inst, pos)[0]
+            if tok == 0x11 and pos + 32 <= len(inst):
+                pg = rd_uuid(inst, pos + 4)
+                cflags = struct.unpack_from("<I", inst, pos + 20)[0]
+                mn, mx = struct.unpack_from("<ff", inst, pos + 24)
+                if pg in parm_idx_map:
+                    pidx_enc = parm_idx_map[pg] | (COND_MAX_EXCL if (cflags & 0x200) else 0)
+                    out.append((pidx_enc, float(mn), float(mx)))
+                pos += 32
+            else:
+                pos += 4
         return out
 
-    @staticmethod
-    def _curve_root_val(pts: list[tuple[float, float]], min_x: float) -> float | None:
-        cand = [xy for xy in pts if xy[0] > min_x]
-        if not cand:
-            return None
-        x0, y0 = min(cand, key=lambda xy: abs(xy[1]))
-        return round(x0 / (2.0 ** (y0 * 2.0)), 1)
+    # CMDI commands (filter to included event buses & valid target params)
+    for cb, inst in cmdis_raw:
+        if len(cb) < 40:
+            continue
+        bg = rd_uuid(inst, 86) if len(inst) >= 102 else None
+        if bg not in bus_idx_map:
+            continue
+        tgt_pg = rd_uuid(cb, 20)
+        if tgt_pg not in parm_idx_map:
+            continue
+        val = float(struct.unpack_from("<f", cb, 36)[0])
+        conds = parse_inst_conds(inst)
+        c_st, c_cnt = bldr.add_conds(conds)
+        bldr.cmds.append((parm_idx_map[tgt_pg], val, c_st, c_cnt))
 
-    def _parse_fev(self) -> None:
-        proj = self.proj
-        is_092 = self.fmt >= 0x92
-        prmb_len_off = 24 if is_092 else 21
-        prmb_str_off = prmb_len_off + 2
+    # Identify MUIT child WAIT GUIDs
+    muit_child_waits: dict[uuid.UUID, uuid.UUID] = {}
+    for mg, (mb, inst, pl) in muits_raw.items():
+        bg = rd_uuid(inst, 86) if len(inst) >= 102 else None
+        if bg not in bus_idx_map:
+            continue
+        if pl and len(pl) >= 12:
+            for o in range(12, len(pl) - 15, 20):
+                cg = rd_uuid(pl, o)
+                if cg in waits_raw:
+                    muit_child_waits[cg] = mg
 
-        parms: dict[str, str] = {}
-        for pm in proj.get(b"LIST:PRMS", [{}])[0].get(b"LIST:PARM", []):
-            pb = pm[b"PRMB"][0]
-            ulen = struct.unpack_from("<H", pb, prmb_len_off)[0]
-            parms[_gs(pb[:16])] = pb[prmb_str_off : prmb_str_off + ulen].rstrip(b"\x00").decode("utf-8", "replace")
-        self.parms = parms
+    # Collect & densely pack only referenced FSB5 subsongs
+    sub_remap: dict[int, int] = {}
+    preloaded_subs: set[int] = set()
 
-        curvs: dict[str, list[tuple[float, float]]] = {}
-        for c in proj.get(b"LIST:CRVS", [{}])[0].get(b"CURV", []):
-            pts = [
-                (struct.unpack_from("<f", c, 36 + k * 16)[0], struct.unpack_from("<f", c, 40 + k * 16)[0])
-                for k in range((len(c) - 36) // 16)
-            ]
-            curvs[_gs(c[:16])] = pts
+    def ensure_sub(orig_sub_idx: int, preload: bool) -> int:
+        if orig_sub_idx in sub_remap:
+            idx = sub_remap[orig_sub_idx]
+            if preload and idx not in preloaded_subs and len(preloaded_subs) < 32:
+                preloaded_subs.add(idx)
+                c, sr, ch, fl, sc, crc, pl = bldr.subsongs[idx]
+                bldr.subsongs[idx] = (c, sr, ch, fl | SUB_FLAG_PRELOAD, sc, crc, pl)
+            return idx
+        s = fsb_subs[orig_sub_idx]
+        idx = len(bldr.subsongs)
+        sub_remap[orig_sub_idx] = idx
+        use_pre = bool(preload and len(preloaded_subs) < 32)
+        if use_pre:
+            preloaded_subs.add(idx)
+        bldr.subsongs.append((
+            CODEC_FSB5_VORBIS,
+            s.freq,
+            s.channels,
+            SUB_FLAG_PRELOAD if use_pre else 0,
+            s.samples,
+            s.vorbis_crc32,
+            s.data,
+        ))
+        return idx
 
-        pml_nodes = proj.get(b"LIST:PMLS", [{}])[0].get(b"LIST:PMLO", [])
-        ctrl_parm: dict[str, str] = {}
-        pmlos_by_guid: dict[str, tuple[str, bytes]] = {}
-        if is_092:
-            for pm in pml_nodes:
-                pb = pm[b"PMLB"][0]
-                pnm = parms.get(_gs(pb[16:32]), "?")
-                pmlos_by_guid[_gs(pb[:16])] = (pnm, pb)
-                ctro = pm.get(b"CTRO", [b""])[0]
-                for o in range(4, len(ctro) - 15, 16):
-                    ctrl_parm[_gs(ctro[o : o + 16])] = pnm
+    wait_idx_map: dict[uuid.UUID, int] = {}
+    for wg, (wref, inst) in waits_raw.items():
+        if wref not in wav_map:
+            continue
+        orig_si = wav_map[wref]
+        if orig_si < 0 or orig_si >= len(fsb_subs):
+            continue
+        bg = rd_uuid(inst, 86) if len(inst) >= 102 else None
+        is_muit_child = wg in muit_child_waits
+        if not is_muit_child and bg not in bus_idx_map:
+            continue
+        if is_muit_child:
+            mg = muit_child_waits[wg]
+            m_bg = rd_uuid(muits_raw[mg][1], 86)
+            if m_bg not in bus_idx_map:
+                continue
+            b_idx = bus_idx_map[m_bg]
+            ev_nm = event_of_bus(m_bg)
+        else:
+            b_idx = bus_idx_map[bg]
+            ev_nm = event_of_bus(bg)
 
-        ctrls: dict[str, list[tuple[str, int, list[tuple[float, float]]]]] = {}
-        for c in proj.get(b"LIST:CTRS", [{}])[0].get(b"CTRL", []):
-            if is_092:
-                cg = _gs(c[:16])
-                tg = _gs(c[16:32])
-                pts = curvs.get(_gs(c[32:48]), [])
-                pid = struct.unpack_from("<I", c, 48)[0]
-                pn = ctrl_parm.get(cg, "?")
-            else:
-                tg = _gs(c[16:32])
-                pn = parms.get(_gs(c[32:48]), "?")
-                pts = curvs.get(_gs(c[48:64]), [])
-                pid = struct.unpack_from("<I", c, 64)[0]
-            ctrls.setdefault(tg, []).append((pn, pid, pts))
+        loop_cnt = struct.unpack_from("<i", inst, 24)[0]
+        base_vol_db = float(struct.unpack_from("<f", inst, 16)[0])
+        base_pitch = float(struct.unpack_from("<f", inst, 20)[0])
+        conds = parse_inst_conds(inst)
+        w_ctrls = list(target_ctrls.get(wg, []))
+        att_ms, rel_ms = wait_adsr.get(wg, (5.0, 20.0))
 
-        buses: dict[str, list] = {}
-        raw_gbus: dict[str, tuple[bytes, bytes]] = {}
-        for sec, nt, ht in [(b"LIST:GBSS", b"LIST:GBUS", b"GBSB"), (b"LIST:MBSS", b"LIST:MBUS", b"MBSB"), (b"LIST:RBSS", b"LIST:RBUS", b"RBSB")]:
-            for bn in proj.get(sec, [{}])[0].get(nt, []):
-                gb = bn[ht][0]
-                bg = _gs(gb[:16])
-                buses[bg] = ctrls.get(bg, [])
-                if sec == b"LIST:GBSS":
-                    raw_gbus[bg] = (gb, bn.get(b"BUS ", [b""])[0])
+        # Preload wind stems plus up to 32 idle & steady rpms looping stems
+        rpms_bounds = [(mn, mx) for pidx, mn, mx in conds if bldr.params[pidx & COND_PARAM_MASK][0] == EXT_RPMS]
+        is_idle_or_narrow_rpm = False
+        if not is_muit_child and loop_cnt < 0:
+            if rpms_bounds:
+                mn = max(lo for lo, _ in rpms_bounds)
+                mx = min(hi for _, hi in rpms_bounds)
+                span = mx - mn
+                if mn <= 4600.0 <= mx and span < 4500.0:
+                    is_idle_or_narrow_rpm = True
+                elif 0.0 < span <= 2600.0 and any(
+                    mn <= tgt <= mx for tgt in (4000.0, 5500.0, 7000.0, 8500.0, 10000.0, 11500.0)
+                ):
+                    is_idle_or_narrow_rpm = True
+                elif span >= 15000.0:
+                    # Wait gated primarily by FADE_LIN/VOL_DB curves (e.g. RB21): check idle..launch <=8500 RPM
+                    for cpidx, pid, pts, _ in w_ctrls:
+                        if bldr.params[cpidx][0] == EXT_RPMS and len(pts) >= 2:
+                            if pid == PID_FADE_LIN and any(px <= 8500.0 and py > 0.05 for px, py in pts):
+                                is_idle_or_narrow_rpm = True
+                                break
+                            if pid == PID_VOL_DB and any(px <= 8500.0 and py > -20.0 for px, py in pts):
+                                is_idle_or_narrow_rpm = True
+                                break
+            elif any(bldr.params[pidx][0] == EXT_RPMS and pid == PID_FADE_LIN for pidx, pid, _, _ in w_ctrls):
+                is_idle_or_narrow_rpm = True
+        preload = (ev_nm == "wind") or is_idle_or_narrow_rpm
+        sub_i = ensure_sub(orig_si, preload=preload)
 
-        parent_bus: dict[str, str] = {}
-        if is_092:
-            for bg, (gb, b_ch) in raw_gbus.items():
-                for src in (gb[16:], b_ch):
-                    for o in range(len(src) - 15):
-                        pg = _gs(src[o : o + 16])
-                        if pg != bg and pg in buses:
-                            parent_bus[bg] = pg
-                            break
-                    if bg in parent_bus:
+        w_flags = 0 if is_muit_child else WAIT_STANDALONE
+        if ev_nm == "gear_int":
+            w_flags |= WAIT_STANDSTILL_GEAR
+        elif not is_muit_child and not conds:
+            w_flags |= WAIT_ALWAYS_ON
+
+        c_st, c_cnt = bldr.add_conds(conds)
+        ct_st, ct_cnt = bldr.add_ctrls(w_ctrls)
+        wait_idx_map[wg] = len(bldr.waits)
+        bldr.waits.append((
+            sub_i, b_idx, loop_cnt, base_vol_db, base_pitch,
+            -1, 0.0, att_ms, rel_ms, c_st, c_cnt, ct_st, ct_cnt, w_flags,
+        ))
+
+    # Build MUIT table
+    for mg, (mb, inst, pl) in muits_raw.items():
+        bg = rd_uuid(inst, 86) if len(inst) >= 102 else None
+        if bg not in bus_idx_map:
+            continue
+        ev_nm = event_of_bus(bg)
+        b_idx = bus_idx_map[bg]
+        loop_cnt = struct.unpack_from("<i", inst, 24)[0]
+        base_vol_db = float(struct.unpack_from("<f", inst, 16)[0])
+        conds = parse_inst_conds(inst)
+        m_ctrls = list(target_ctrls.get(mg, []))
+        child_indices: list[int] = []
+        if pl and len(pl) >= 12:
+            for o in range(12, len(pl) - 15, 20):
+                cg = rd_uuid(pl, o)
+                if cg in wait_idx_map:
+                    child_indices.append(wait_idx_map[cg])
+        if not child_indices:
+            continue
+        m_flags = MUIT_STANDSTILL_GEAR if ev_nm == "gear_int" else 0
+        c_st, c_cnt = bldr.add_conds(conds)
+        ct_st, ct_cnt = bldr.add_ctrls(m_ctrls)
+        ch_st = len(bldr.muit_children)
+        bldr.muit_children.extend(child_indices)
+        bldr.muits.append((
+            b_idx, loop_cnt, base_vol_db, c_st, c_cnt, ct_st, ct_cnt, ch_st, len(child_indices), m_flags,
+        ))
+
+    return bldr
+
+
+def make_seamless_loop_slice_and_encode_vorbis(
+    raw_bytes: bytes, src_sr: int, channels: int, q: float = 8.0,
+) -> tuple[bytes, int]:
+    """
+    Decodes uncompressed FA26 PCM16 bytes, trims constant-RPM >16s tracks (upshift/downshift)
+    into a clean 10.0s crossfaded loop, and encodes to 48 kHz Ogg Vorbis via ffmpeg.
+    """
+    pcm = np.frombuffer(raw_bytes, dtype="<i2")
+    if channels == 2:
+        n_frames = len(pcm) // 2
+        pcm = pcm[: n_frames * 2].reshape(n_frames, 2)
+    else:
+        n_frames = len(pcm)
+    dur_s = n_frames / float(src_sr)
+
+    if dur_s > 16.0:
+        target_n = int(10.0 * src_sr)
+        xf = int(0.045 * src_sr)
+        start = min(int(4.0 * src_sr), max(0, (n_frames - target_n - xf) // 2))
+        seg = pcm[start : start + target_n + xf].astype(np.float64)
+        ang = np.linspace(0.0, math.pi * 0.5, xf, dtype=np.float64)
+        if channels == 2:
+            ang = ang[:, None]
+        out = seg[:target_n].copy()
+        out[:xf] = seg[:xf] * np.sin(ang) + seg[target_n : target_n + xf] * np.cos(ang)
+        pcm = np.clip(np.round(out), -32768, 32767).astype("<i2")
+
+    out_frames_48k = int(round(pcm.shape[0] * (float(SAMPLE_RATE) / float(src_sr))))
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "s16le", "-ar", str(src_sr), "-ac", str(channels), "-i", "pipe:0",
+        "-af", f"aresample={SAMPLE_RATE}:resampler=soxr",
+        "-c:a", "libvorbis", "-q:a", str(q), "-f", "ogg", "pipe:1",
+    ]
+    proc = subprocess.run(cmd, input=pcm.tobytes(), capture_output=True, check=True)
+    return proc.stdout, out_frames_48k
+
+
+def bake_fmod_curve(raw_pts: list[tuple[float, float, float, int]], steps: int = 24) -> list[tuple[float, float]]:
+    """Evaluates FMOD Studio FMT 0x50 curveShape tension into dense piecewise-linear curve points."""
+    if not raw_pts:
+        return []
+    if len(raw_pts) == 1:
+        return [(float(raw_pts[0][0]), float(raw_pts[0][1]))]
+    out: list[tuple[float, float]] = []
+    for i in range(len(raw_pts) - 1):
+        x0, y0, shape, flags = raw_pts[i]
+        x1, y1, _, _ = raw_pts[i + 1]
+        out.append((float(x0), float(y0)))
+        if abs(shape) > 1e-4 and flags == 0 and math.isfinite(shape) and x1 > x0 + 1e-6:
+            k = max(-1.0, min(1.0, float(shape))) * 10.0 * math.log(2.0)
+            denom = math.expm1(k)
+            if abs(denom) > 1e-9:
+                dx = x1 - x0
+                dy = y1 - y0
+                for s_i in range(1, steps):
+                    t = s_i / float(steps)
+                    u = math.expm1(k * t) / denom
+                    out.append((float(x0 + dx * t), float(y0 + dy * u)))
+    out.append((float(raw_pts[-1][0]), float(raw_pts[-1][1])))
+    return out
+
+
+def compile_fa26_pu(
+    pu_id: int,
+    label: str,
+    zf: zipfile.ZipFile,
+    bank_rel: str,
+    guid_rel: str,
+    headroom: float,
+    vorbis_pool: ThreadPoolExecutor,
+) -> Fgr4Builder:
+    """
+    Compiles a VRC FA26 2026 FMT 0x50 bank accurately into FGR4 with Vorbis -q 8 audio:
+      - engine_int (rpms PMLB windows + pid=4 fade curves + throttle ON/OFF bus curves + redline)
+      - turbo (WAIT turbo + boost curves)
+      - backfire_int (500_backfire3..7 MUIT @ -8.5 dB, 0.14 max gain, downshift thump only)
+      - ZERO foreign layers (no RB21 trans, no synthetic MGU-K, no suspension flutter_4)
+    """
+    raw = zf.read(bank_rel)
+    gname = parse_guids_txt(zf.read(guid_rel).decode("utf-8", "ignore"))
+    mode, fsb_subs = parse_fsb5(raw)
+    if mode != 2:
+        raise RuntimeError(f"{label}: expected FA26 FSB5 mode=2 (PCM16), got {mode}")
+
+    parms_raw: dict[uuid.UUID, tuple[str, float, float, float]] = {}
+    pmlos: list[tuple[uuid.UUID, uuid.UUID, list[tuple[uuid.UUID, float, float]], list[uuid.UUID]]] = []
+    curvs_raw: dict[uuid.UUID, list[tuple[float, float]]] = {}
+    ctrls_raw: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID, uuid.UUID, int]] = {}
+    wav_map: dict[uuid.UUID, int] = {}
+    waits_raw: dict[uuid.UUID, dict] = {}
+    muits_raw: dict[uuid.UUID, dict] = {}
+    buses_raw: dict[uuid.UUID, tuple[str, uuid.UUID | None]] = {}
+    evnts_raw: dict[uuid.UUID, uuid.UUID] = {}
+
+    for cid, lt, body, _ in walk_riff_chunks(raw):
+        if lt is not None:
+            if lt == b"PMLO":
+                pb = ct = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"PMLB":
+                        pb = sb
+                    elif sc == b"CTRO":
+                        ct = sb
+                if pb and len(pb) >= 50:
+                    pg = rd_uuid(pb, 16)
+                    eg = rd_uuid(pb, 32)
+                    ents = []
+                    if len(pb) >= 52:
+                        _, stride = struct.unpack_from("<HH", pb, 48)
+                        if stride >= 24:
+                            for k in range((len(pb) - 52) // stride):
+                                ok = 52 + k * stride
+                                ig = rd_uuid(pb, ok)
+                                st, ln = struct.unpack_from("<ff", pb, ok + 16)
+                                ents.append((ig, float(st), float(st + ln)))
+                    cgs = []
+                    if ct and len(ct) >= 4:
+                        for k in range((len(ct) - 4) // 16):
+                            cgs.append(rd_uuid(ct, 4 + k * 16))
+                    pmlos.append((pg, eg, ents, cgs))
+            elif lt == b"WAIT":
+                wb = inst = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"WAIB":
+                        wb = sb
+                    elif sc == b"INST":
+                        inst = sb
+                if wb and inst and len(wb) >= 32 and len(inst) >= 99:
+                    waits_raw[rd_uuid(wb, 0)] = {
+                        "wav": rd_uuid(wb, 16),
+                        "loop": struct.unpack_from("<i", inst, 24)[0],
+                        "vol_db": float(struct.unpack_from("<f", inst, 16)[0]),
+                        "pitch": float(struct.unpack_from("<f", inst, 20)[0]),
+                        "ap_param": rd_uuid(inst, 53),
+                        "ap_root": float(struct.unpack_from("<f", inst, 69)[0]),
+                        "bus": rd_uuid(inst, 83),
+                    }
+            elif lt == b"MUIT":
+                mb = inst = pl = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc == b"MUIB":
+                        mb = sb
+                    elif sc == b"INST":
+                        inst = sb
+                    elif sc == b"PLST":
+                        pl = sb
+                if mb and inst and len(inst) >= 99:
+                    children = []
+                    if pl and len(pl) >= 12:
+                        for o in range(12, len(pl) - 15, 20):
+                            children.append(rd_uuid(pl, o))
+                    muits_raw[rd_uuid(mb, 0)] = {
+                        "loop": struct.unpack_from("<i", inst, 24)[0],
+                        "vol_db": float(struct.unpack_from("<f", inst, 16)[0]),
+                        "bus": rd_uuid(inst, 83),
+                        "children": children,
+                    }
+            elif lt in (b"GBUS", b"MBUS"):
+                bg = par = None
+                for sc, _, sb, _ in walk_riff_chunks(body):
+                    if sc in (b"GBSB", b"MBSB") and len(sb) >= 16:
+                        bg = rd_uuid(sb, 0)
+                        par = rd_uuid(sb, 18) if len(sb) >= 34 else None
+                if bg:
+                    buses_raw[bg] = (lt.decode(), par)
+        else:
+            if cid == b"PRMB" and len(body) >= 32:
+                g = rd_uuid(body, 0)
+                ulen = struct.unpack_from("<H", body, 21)[0]
+                nm = body[23 : 23 + ulen].decode("utf-8", "ignore")
+                mn, mx, df = struct.unpack_from("<3f", body, 23 + ulen) if 23 + ulen + 12 <= len(body) else (0.0, 1.0, 0.0)
+                parms_raw[g] = (nm, float(mn), float(mx), float(df))
+            elif cid == b"CURV" and len(body) >= 36:
+                raw_pts = [
+                    struct.unpack_from("<fffI", body, 36 + k * 16) for k in range((len(body) - 36) // 16)
+                ]
+                curvs_raw[rd_uuid(body, 0)] = bake_fmod_curve(raw_pts)
+            elif cid == b"CTRL" and len(body) >= 68:
+                ctrls_raw[rd_uuid(body, 0)] = (
+                    rd_uuid(body, 16),
+                    rd_uuid(body, 32),
+                    rd_uuid(body, 48),
+                    struct.unpack_from("<I", body, 64)[0],
+                )
+            elif cid == b"WAV " and len(body) >= 24:
+                wav_map[rd_uuid(body, 0)] = struct.unpack_from("<H", body, 22)[0]
+            elif cid == b"EVTB" and len(body) >= 32:
+                eg = rd_uuid(body, 0)
+                # Locate MBUS GUID inside EVTB
+                mb = uuid.UUID(int=0)
+                for o in range(16, len(body) - 15):
+                    cand = rd_uuid(body, o)
+                    if cand in buses_raw and buses_raw[cand][0] == "MBUS":
+                        mb = cand
                         break
+                evnts_raw[eg] = mb
 
-        def bus_chain(bg: str | None) -> list:
-            out, seen, cur = [], set(), bg
-            while cur and cur not in seen:
-                seen.add(cur)
-                out.extend(buses.get(cur, []))
-                cur = parent_bus.get(cur)
-            return out
+    # Resolve target events
+    def find_ev(suffix: str) -> uuid.UUID:
+        return next(eg for eg in evnts_raw if gname.get(eg, "").endswith("/" + suffix))
 
-        wavs = {_gs(w[:16]): struct.unpack_from("<HI", w, 20)[1] for w in proj.get(b"LIST:WAVS", [{}])[0].get(b"WAV ", [])}
-        wais: dict[str, dict] = {}
-        for w in proj.get(b"LIST:WAIS", [{}])[0].get(b"LIST:WAIT", []):
-            wb = w[b"WAIB"][0]
-            inst = w[b"INST"][0]
-            ig = _gs(wb[:16])
-            wg = _gs(wb[16:32])
-            ap_name, rt_val = None, 0.0
-            rpm_range: tuple[float, float] | None = None
-            spd_range: tuple[float, float] | None = None
-            prngs: dict[str, tuple[float, float]] = {}
-            for off in range(len(inst) - 20):
-                cand = _gs(inst[off : off + 16])
-                if cand not in parms:
-                    continue
-                if is_092 and off + 28 <= len(inst) and inst[off + 16 : off + 20] == b"\x20\x50\x00\x00":
-                    v0, v1 = struct.unpack_from("<ff", inst, off + 20)
-                    pnm = parms[cand]
-                    prngs[pnm] = (float(v0), float(v1))
-                    if pnm == "rpms" and (rpm_range is None or (v0 > 0.0 or v1 < 15999.0)):
-                        rpm_range = (float(v0), float(v1))
-                    elif pnm == "speed" and (spd_range is None or v1 > spd_range[1]):
-                        spd_range = (float(v0), float(v1))
-                elif not is_092 and ap_name is None:
-                    ap_name = parms[cand]
-                    rt_val = float(struct.unpack_from("<f", inst, off + 16)[0])
-            bus_g = next((_gs(inst[o : o + 16]) for o in range(len(inst) - 15) if _gs(inst[o : o + 16]) in buses), None)
-            wais[ig] = dict(
-                wav=wavs.get(wg, -1),
-                ap=ap_name,
-                root=rt_val,
-                bus=bus_g,
-                ci=ctrls.get(ig, []),
-                rng=rpm_range or spd_range,
-                prngs=prngs,
-            )
+    ev_eng = find_ev("engine_int")
+    ev_turbo = find_ev("turbo")
+    ev_bf = find_ev("backfire_int")
 
-        muis: dict[str, list[dict]] = {}
-        for m in proj.get(b"LIST:MUIS", [{}])[0].get(b"LIST:MUIT", []):
-            mg = _gs(m[b"MUIB"][0][:16])
-            inst = m[b"INST"][0]
-            plst = m.get(b"PLST", [b""])[0]
-            bus_g = next((_gs(inst[o : o + 16]) for o in range(len(inst) - 15) if _gs(inst[o : o + 16]) in buses), None)
-            m_ci = ctrls.get(mg, [])
-            subs = [wais[_gs(plst[o : o + 16])] for o in range(0, len(plst) - 15, 4) if _gs(plst[o : o + 16]) in wais]
-            for s in subs:
-                if s["bus"] is None:
-                    s = dict(s, bus=bus_g)
-                if m_ci:
-                    s = dict(s, ci=s["ci"] + m_ci)
-                muis.setdefault(mg, []).append(s)
+    bldr = Fgr4Builder(
+        pu_id=pu_id,
+        label=label,
+        pu_flags=PU_FLAG_FA26_SEEK,
+        master_gain=headroom * 1.48,
+        rpm_smooth_tau_s=0.0,  # Seek-rate limiting handled dynamically inside engine runtime
+        idle_rpm=3950.0,
+        limit_rpm=12800.0,
+    )
 
-        self.events: dict[str, list[FmodTrig]] = {}
-        ev_map = {}
-        pmlo_ev: dict[str, str] = {}
-        for ev in proj.get(b"LIST:EVTS", [{}])[0].get(b"LIST:EVNT", []):
-            eb = ev[b"EVTB"][0]
-            eg = _gs(eb[:16])
-            en = self.guids.get(eg, eg[:8]).rsplit("/", 1)[-1]
-            ev_map[eg] = en
-            if is_092:
-                for o in range(len(eb) - 15):
-                    pg = _gs(eb[o : o + 16])
-                    if pg in pmlos_by_guid:
-                        pmlo_ev[pg] = en
+    # Create canonical parameter slots matching TeamEngineSwapper.lua seekSpeed
+    P_RPMS = 0; bldr.params.append((EXT_RPMS, 0.0, 20000.0, 4000.0, 30000.0, 26000.0, 0))
+    P_THR = 1;  bldr.params.append((EXT_THROTTLE, 0.0, 1.0, 0.0, 6.2, 5.0, 0))
+    P_BST = 2;  bldr.params.append((EXT_BOOST, 0.0, 1.0, 0.2, 2.5, 2.0, 0))
 
-        def emit_trig(ev_short: str, pname: str, st: float, en: float, ig: str) -> None:
-            items = [wais[ig]] if ig in wais else muis.get(ig, [])
-            for w in items:
-                si = w["wav"]
-                if si < 0 or si >= len(self.fsb.samples):
-                    continue
-                smp = self.fsb.samples[si]
-                if len(smp.data) <= 64:
-                    continue
-                bc = bus_chain(w["bus"]) if w["bus"] else []
-                all_c = bc + w["ci"]
-                thr_pts = [pts for nm, pid, pts in all_c if nm in ("throttle", "Xth", "Mth", "Lth") and pid == 0 and pts]
-                has_dead_thr = is_092 and any(max(y for _, y in pts) < -12.0 for pts in thr_pts)
-                active_thr = [pts for pts in thr_pts if max(y for _, y in pts) >= -12.0] if thr_pts else []
-                use_thr = [] if has_dead_thr else (active_thr or thr_pts)
-                t0, t1 = (use_thr[0][0][1], use_thr[0][-1][1]) if use_thr else ((-42.0, -42.0) if has_dead_thr else (None, None))
-                cone = [pts for nm, pid, pts in all_c if nm == "Event Cone Angle" and pid == 0 and pts]
-                c0, c1 = (cone[0][0][1], cone[0][-1][1]) if cone else (None, None)
-                dist = [pts for nm, pid, pts in all_c if nm == "Distance" and pid == 0 and pts]
-                d0, d1 = (dist[0][0][1], dist[0][-1][1]) if dist else (None, None)
-                vc = [pts for nm, pid, pts in all_c if nm == "rpms" and pid == 0 and pts]
-                pc = [pts for nm, pid, pts in w["ci"] if nm == "rpms" and pid == 1 and pts]
-                sc = [pts for nm, pid, pts in w["ci"] if nm == "speed" and pid == 1 and pts]
+    # Map FA26 parameter GUIDs by name -> our canonical indices
+    fa_param_map: dict[uuid.UUID, int] = {}
+    for pg, (nm, _, _, _) in parms_raw.items():
+        if nm == "rpms":
+            fa_param_map[pg] = P_RPMS
+        elif nm == "throttle":
+            fa_param_map[pg] = P_THR
+        elif nm == "boost":
+            fa_param_map[pg] = P_BST
 
-                vr = w["root"]
-                ap = w["ap"]
-                if pc and ap is None:
-                    r_est = self._curve_root_val(pc[0], 500.0)
-                    if r_est is not None:
-                        vr = r_est
-                        ap = "rpms_curve"
-                elif sc and ap is None and is_092:
-                    s_est = self._curve_root_val(sc[0], 5.0)
-                    if s_est is not None:
-                        vr = s_est
-                        ap = "speed_curve"
+    # Group controllers for included events
+    eng_rpm_ents: list[tuple[uuid.UUID, float, float]] = []
+    eng_fades: dict[uuid.UUID, list[list[tuple[float, float]]]] = {}
+    bus_vol_ctrls: dict[uuid.UUID, list[tuple[int, int, list[tuple[float, float]], int]]] = {}
+    wait_extra_ctrls: dict[uuid.UUID, list[tuple[int, int, list[tuple[float, float]], int]]] = {}
 
-                rng = w["rng"] if (is_092 and w["rng"] is not None) else (st, en)
-                swarm_pts = [pts for nm, pid, pts in bc if nm == "swarm" and pid == 0 and pts]
-                is_swarm = bool(swarm_pts and swarm_pts[0][0][1] < -15.0 and swarm_pts[0][-1][1] > -5.0)
-                gear_pts = [pts for nm, pid, pts in bc if nm == "gear" and pid == 0 and pts]
-                gtag = "ALL"
-                if gear_pts:
-                    pk_g = [round(px) for px, py in gear_pts[0] if py > -3.0]
-                    if pk_g:
-                        gtag = f"gear={pk_g[0]}"
+    for pg, eg, ents, cgs in pmlos:
+        if eg not in (ev_eng, ev_turbo, ev_bf):
+            continue
+        pnm = parms_raw.get(pg, ("", 0, 0, 0))[0]
+        if eg == ev_eng and pnm == "rpms":
+            eng_rpm_ents = ents
+        for cg in cgs:
+            if cg not in ctrls_raw:
+                continue
+            tgt, cpg, cvg, pid = ctrls_raw[cg]
+            if cvg not in curvs_raw:
+                continue
+            pidx = fa_param_map.get(cpg)
+            if pidx is None:
+                continue
+            pts = curvs_raw[cvg]
+            if pid == PID_FADE_LIN:
+                eng_fades.setdefault(tgt, []).append(pts)
+            elif pid in (PID_VOL_DB, PID_PITCH_OCT2):
+                if tgt in buses_raw:
+                    bus_vol_ctrls.setdefault(tgt, []).append((pidx, pid, pts, 0))
                 else:
-                    gk = sorted(k for k in w.get("prngs", {}) if k.startswith(("gi", "go")))
-                    if gk:
-                        gtag = gk[0]
-                self.events.setdefault(ev_short, []).append(
-                    FmodTrig(
-                        event_name=ev_short,
-                        param_name=pname,
-                        st=rng[0],
-                        en=rng[1],
-                        sub_idx=si,
-                        sub_name=smp.name or f"sub_{si}",
-                        ap=ap,
-                        root_val=vr,
-                        thr_t0=t0,
-                        thr_t1=t1,
-                        cone_t0=c0,
-                        cone_t1=c1,
-                        dist_t0=d0,
-                        dist_t1=d1,
-                        rpm_vol_pts=vc[0] if vc else [],
-                        bus_guid=w["bus"],
-                        bus_gear_tag=gtag,
-                        is_swarm_only=is_swarm,
-                    )
-                )
+                    wait_extra_ctrls.setdefault(tgt, []).append((pidx, pid, pts, 0))
 
-        if is_092:
-            for pg, (pname, pb) in pmlos_by_guid.items():
-                ev_short = pmlo_ev.get(pg)
-                if not ev_short:
-                    continue
-                for off in range(32, len(pb) - 15, 4):
-                    ig = _gs(pb[off : off + 16])
-                    if ig in wais or ig in muis:
-                        emit_trig(ev_short, pname, 0.0, 0.0, ig)
-        else:
-            for pm in pml_nodes:
-                pb = pm[b"PMLB"][0]
-                eg = _gs(pb[32:48])
-                if eg not in ev_map:
-                    continue
-                ev_short = ev_map[eg]
-                pname = parms.get(_gs(pb[16:32]), "?")
-                for off in range(52, len(pb) - 23, 24):
-                    ig = _gs(pb[off : off + 16])
-                    st, du = struct.unpack_from("<ff", pb, off + 16)
-                    emit_trig(ev_short, pname, st, st + du, ig)
+    # Build buses: root buses for engine_int, turbo, backfire_int + their child GBUSes
+    mb_eng = evnts_raw[ev_eng]
+    mb_turbo = evnts_raw[ev_turbo]
+    mb_bf = evnts_raw[ev_bf]
 
-    def decode_subsong_48k(self, sub_idx: int) -> np.ndarray | None:
-        if sub_idx in self._pcm_cache:
-            return self._pcm_cache[sub_idx]
-        smp = self.fsb.samples[sub_idx]
-        mode = int(self.fsb.header.mode)
-        arr: np.ndarray | None = None
-        if mode == 15:
-            ogg_bytes = bytes(self.fsb.rebuild_sample(smp))
-            with io.BytesIO(ogg_bytes) as bio:
-                pcm, sr = sf.read(bio, dtype="float32")
-            arr = resample_to_48k(ensure_mono_or_stereo(pcm), sr)
-        elif mode == 2:
-            raw = np.frombuffer(smp.data, dtype="<i2").astype(np.float32) / 32768.0
-            if smp.channels >= 2:
-                frames = len(raw) // smp.channels
-                raw = raw[: frames * smp.channels].reshape(frames, smp.channels)[:, :2]
-            arr = resample_to_48k(ensure_mono_or_stereo(raw), smp.frequency)
-        elif mode == 3:
-            raw = np.frombuffer(smp.data, dtype="<i4").astype(np.float32) / float(1 << 23)
-            if smp.channels >= 2:
-                frames = len(raw) // smp.channels
-                raw = raw[: frames * smp.channels].reshape(frames, smp.channels)[:, :2]
-            arr = resample_to_48k(ensure_mono_or_stereo(raw), smp.frequency)
-        if arr is not None and rms(arr) < SILENT_RMS_FLOOR:
-            arr = None
-        self._pcm_cache[sub_idx] = arr
-        return arr
+    # Classify child buses of engine_int/turbo/backfire_int
+    bus_idx_map: dict[uuid.UUID, int] = {}
 
+    def add_fa_bus(bg: uuid.UUID, parent_idx: int, static_g: float) -> int:
+        if bg in bus_idx_map:
+            return bus_idx_map[bg]
+        c_st, c_cnt = bldr.add_ctrls(bus_vol_ctrls.get(bg, []))
+        idx = len(bldr.buses)
+        bus_idx_map[bg] = idx
+        bldr.buses.append((parent_idx, static_g, MIX_STEREO, 1.0, 1.0, c_st, c_cnt, 0.0, 0.0))
+        return idx
 
-def rpm_vol_window(pts: list[tuple[float, float]], max_limit: float = 15000.0) -> tuple[float, float, float, float] | None:
-    if not pts:
-        return None
-    pk = max(y for _, y in pts)
-    if pk < -15.0:
-        return None
-    hi_pts = [x for x, y in pts if y >= pk - 0.6]
-    act_pts = [x for x, y in pts if y > -22.0]
-    if not hi_pts or not act_pts:
-        return None
-    return (min(act_pts), min(hi_pts), max(hi_pts), max(act_pts))
+    # MBUS static gains match TeamEngineSwapper.lua headroom parity
+    # engine_int ON curve reaches +0.39 dB and OFF reaches -0.17 dB; apply 1.43 linear at engine root MBUS
+    idx_mb_eng = add_fa_bus(mb_eng, -1, 1.0)
+    idx_mb_turbo = add_fa_bus(mb_turbo, -1, 0.42)
+    idx_mb_bf = add_fa_bus(mb_bf, -1, 0.14)
 
-
-def assign_smooth_windows(bands: list[dict], bottom_clamp: bool = True, top_clamp: bool = True) -> None:
-    """
-    Assigns continuous dual-band equal-power crossover windows strictly ordered by root RPM.
-    Spans 86% of each [cur.root .. nxt.root] interval so pitch/harmonic shifts morph seamlessly
-    with zero 25ms 'Do-Re-Mi' step jumps while strictly forbidding 3+ band comb stacking.
-    """
-    bands.sort(key=lambda b: (b["root"], b["st"], b["en"]))
-    for i in range(len(bands)):
-        b = bands[i]
-        b["w_min"] = 0.0 if (i == 0 and bottom_clamp) else float(b["st"])
-        b["w_fin"] = 0.0 if (i == 0 and bottom_clamp) else float(b["st"])
-        b["w_fout"] = 99999.0 if (i == len(bands) - 1 and top_clamp) else float(b["en"])
-        b["w_max"] = 99999.0 if (i == len(bands) - 1 and top_clamp) else float(b["en"])
-
-    for i in range(len(bands) - 1):
-        cur, nxt = bands[i], bands[i + 1]
-        dr = max(120.0, nxt["root"] - cur["root"])
-        mid = 0.5 * (cur["root"] + nxt["root"])
-        # Bounded strictly inside [cur.root, nxt.root] -> guaranteed zero >=3 band overlaps!
-        hw = 0.43 * dr
-        cur["w_fout"] = max(cur["w_fin"], mid - hw)
-        cur["w_max"] = max(cur["w_fout"] + 40.0, mid + hw)
-        nxt["w_min"] = cur["w_fout"]
-        nxt["w_fin"] = cur["w_max"]
-
-    if bands:
-        if bottom_clamp:
-            bands[0]["w_min"] = 0.0
-            bands[0]["w_fin"] = 0.0
-        if top_clamp:
-            bands[-1]["w_fout"] = 99999.0
-            bands[-1]["w_max"] = 99999.0
-        for b in bands:
-            b["w_fin"] = max(b["w_fin"], b["w_min"])
-            b["w_fout"] = max(b["w_fout"], b["w_fin"])
-            b["w_max"] = max(b["w_max"], b["w_fout"])
-
-
-def assign_f125_fmod_windows(bands: list[dict]) -> None:
-    """
-    Replicates true FMOD Studio F1 25 narrow crossfades (fw = 37..150 RPM) so >=78% of the RPM
-    band plays a single unphased real recording instead of comb-filtering two offset loops together.
-    """
-    bands.sort(key=lambda b: (b["root"], b["st"], b["en"]))
-    if not bands:
-        return
-    bands[0]["w_min"] = 0.0
-    bands[0]["w_fin"] = 0.0
-    for i in range(len(bands) - 1):
-        cur, nxt = bands[i], bands[i + 1]
-        dr = max(120.0, nxt["root"] - cur["root"])
-        if i == 0 and cur["root"] <= 4200.0:
-            mid = min(4650.0, 0.5 * (cur["root"] + nxt["root"]))
-            hw = min(180.0, max(60.0, 0.25 * (mid - cur["root"])))
-        else:
-            mid = 0.5 * (cur["root"] + nxt["root"])
-            hw = min(max(0.11 * dr, 38.0), 95.0)
-        lo = max(cur["w_fin"] + 25.0, mid - hw)
-        hi = max(lo + 40.0, mid + hw)
-        cur["w_fout"] = lo
-        cur["w_max"] = hi
-        nxt["w_min"] = lo
-        nxt["w_fin"] = hi
-    bands[-1]["w_fout"] = 99999.0
-    bands[-1]["w_max"] = 99999.0
-
-
-def _screech_ratio(pcm: np.ndarray, sr: int = SAMPLE_RATE) -> float:
-    """Energy ratio in the harsh 1350..1900 Hz whine band (flags MCL39 screech stems)."""
-    x = pcm if pcm.ndim == 1 else 0.5 * (pcm[:, 0] + pcm[:, 1])
-    nfft = min(len(x), 32768)
-    if nfft < 512:
-        return 0.0
-    sp = np.abs(np.fft.rfft(x[:nfft].astype(np.float64) * np.hanning(nfft))) ** 2
-    fr = np.fft.rfftfreq(nfft, 1.0 / sr)
-    tot = float(np.sum(sp)) + 1e-12
-    return float(np.sum(sp[(fr >= 1350.0) & (fr <= 1900.0)]) / tot)
-
-
-def assign_wide_coherent_windows(bands: list[dict]) -> None:
-    """
-    Assigns wide equal-power dual-band crossfade windows (hw = 0.44 * dr) over curated anchors
-    plus a smooth 4150..4650 RPM idle handoff while strictly forbidding 3+ band overlap.
-    """
-    bands.sort(key=lambda b: (b["root"], b["st"], b["en"]))
-    if not bands:
-        return
-    bands[0]["w_min"] = 0.0
-    bands[0]["w_fin"] = 0.0
-    for i in range(len(bands) - 1):
-        cur, nxt = bands[i], bands[i + 1]
-        if i == 0 and cur["root"] <= 4500.0:
-            lo = 4150.0
-            hi = min(4650.0, max(4350.0, nxt["root"] - 100.0))
-            if cur["w_fin"] + 25.0 > lo:
-                lo = cur["w_fin"] + 25.0
-            hi = max(lo + 80.0, hi)
-        else:
-            dr = max(140.0, nxt["root"] - cur["root"])
-            mid = 0.5 * (cur["root"] + nxt["root"])
-            hw = 0.44 * dr
-            lo = max(cur["w_fin"] + 25.0, mid - hw)
-            hi = max(lo + 60.0, mid + hw)
-        cur["w_fout"] = lo
-        cur["w_max"] = hi
-        nxt["w_min"] = lo
-        nxt["w_fin"] = hi
-    bands[-1]["w_fout"] = 99999.0
-    bands[-1]["w_max"] = 99999.0
-
-
-def curate_smooth_anchors(bands: list[dict], target_anchors: int = 8) -> list[dict]:
-    """
-    Reduces dense 500-RPM ladders (~15-17 stems) to ~8 evenly spaced timbrally coherent anchors,
-    rejecting high-whine (gw > 0.20) or centroid outliers before assigning 0.44*dr crossfades.
-    """
-    bands.sort(key=lambda b: (b["root"], b["st"], b["en"]))
-    if len(bands) <= target_anchors:
-        assign_wide_coherent_windows(bands)
-        return bands
-
-    metrics = []
-    for b in bands:
-        dur = b["pcm"].shape[0] / SAMPLE_RATE
-        cent = _spectral_centroid_hz(b["pcm"])
-        gw = _screech_ratio(b["pcm"])
-        metrics.append((dur, cent, gw))
-
-    # Build clean centroid trend line for outlier detection.
-    clean_pts = [(bands[i]["root"], metrics[i][1]) for i in range(len(bands))
-                 if metrics[i][2] <= 0.18 and metrics[i][0] >= 1.2]
-    if not clean_pts:
-        clean_pts = [(bands[i]["root"], metrics[i][1]) for i in range(len(bands))]
-    clean_roots = np.array([p[0] for p in clean_pts], dtype=np.float64)
-    clean_cents = np.array([p[1] for p in clean_pts], dtype=np.float64)
-
-    first = bands[0]
-    last_idx = len(bands) - 1
-    if metrics[-1][2] > 0.20 and len(bands) >= 3 and metrics[-2][2] <= 0.20 and bands[-2]["root"] >= 11400.0:
-        last_idx = len(bands) - 2
-    last = bands[last_idx]
-
-    k_mid = max(0, target_anchors - 2)
-    mid_pool = list(range(1, last_idx))
-    picks: list[dict] = []
-    if k_mid > 0 and mid_pool:
-        lo_t = max(first["root"] + 900.0, bands[mid_pool[0]]["root"])
-        hi_t = min(last["root"] - 700.0, bands[mid_pool[-1]]["root"])
-        targets = np.linspace(lo_t, hi_t, k_mid) if hi_t > lo_t + 200.0 else [lo_t]
-        used: set[int] = set()
-        prev_root = first["root"]
-        for rem_slots, t_rpm in enumerate(targets):
-            min_rem_span = 420.0 * max(1, k_mid - rem_slots)
-            best_idx = None
-            best_cost = 1e18
-            for idx in mid_pool:
-                if idx in used:
-                    continue
-                r = bands[idx]["root"]
-                if r < prev_root + 480.0 or r > last["root"] - 420.0:
-                    continue
-                if last["root"] - r < min_rem_span * 0.65 and idx != mid_pool[-1]:
-                    pass
-                dur, cent, gw = metrics[idx]
-                exp_cent = float(np.interp(r, clean_roots, clean_cents))
-                dist_cost = abs(r - float(t_rpm)) / 500.0
-                screech_cost = (200.0 if gw > 0.20 else 0.0) + 35.0 * max(0.0, gw - 0.14)
-                short_cost = 1.5 if dur < 1.5 else (0.4 if dur < 3.0 else 0.0)
-                cent_cost = abs(cent - exp_cent) / 450.0
-                shared_bonus = -0.35 if (bands[idx]["flags"] & FLAG_SHARED_ON_OFF) else 0.0
-                cost = dist_cost + screech_cost + short_cost + cent_cost + shared_bonus
-                if cost < best_cost:
-                    best_cost = cost
-                    best_idx = idx
-            if best_idx is not None:
-                used.add(best_idx)
-                picks.append(bands[best_idx])
-                prev_root = bands[best_idx]["root"]
-
-    curated = [first] + picks + [last]
-    assign_wide_coherent_windows(curated)
-    return curated
-
-
-def assign_vrc_fmod_windows(bands: list[dict]) -> None:
-    """
-    Preserves true VRC FA26 FMOD trigger overlaps with wider smooth morph transitions (cap 460 RPM)
-    and an idle transition locked at 4150..4650 RPM while strictly preventing 3+ band overlap.
-    """
-    bands.sort(key=lambda b: (b["st"], b["root"], b["en"]))
-    if not bands:
-        return
-    bands[0]["w_min"] = 0.0
-    bands[0]["w_fin"] = 0.0
-    for i in range(len(bands) - 1):
-        cur, nxt = bands[i], bands[i + 1]
-        if i == 0 and cur["root"] <= 4300.0:
-            lo, hi = 4150.0, 4650.0
-        else:
-            ov_lo, ov_hi = float(nxt["st"]), float(cur["en"])
-            if ov_hi > ov_lo + 40.0:
-                c = 0.5 * (ov_lo + ov_hi)
-                hw = min(0.5 * (ov_hi - ov_lo), 460.0)
-            else:
-                c = 0.5 * (cur["root"] + nxt["root"])
-                hw = min(max(0.28 * max(120.0, nxt["root"] - cur["root"]), 100.0), 460.0)
-            lo = max(cur["w_fin"] + 40.0, c - hw)
-            hi = max(lo + 60.0, c + hw)
-        cur["w_fout"] = lo
-        cur["w_max"] = hi
-        nxt["w_min"] = lo
-        nxt["w_fin"] = hi
-    bands[-1]["w_fout"] = 99999.0
-    bands[-1]["w_max"] = 99999.0
-
-
-def _estimate_harmonic_score(pcm: np.ndarray, target_rpm: float, sr: int = SAMPLE_RATE) -> float:
-    """Measures how strongly a trimmed steady slice contains V6 harmonics matching target_rpm."""
-    if target_rpm < 1500.0 or pcm.shape[0] < 4096:
-        return 0.0
-    mono = pcm if pcm.ndim == 1 else 0.5 * (pcm[:, 0] + pcm[:, 1])
-    n_seg = min(len(mono), 32768)
-    seg = mono[:n_seg].astype(np.float64) * np.hanning(n_seg)
-    nfft = 65536
-    sp = np.abs(np.fft.rfft(seg, n=nfft)) ** 2
-    df = sr / nfft
-    tot = float(np.sum(sp)) + 1e-12
-    fc = target_rpm / 60.0
-    hits = 0.0
-    for order in (1.0, 1.5, 2.0, 3.0, 4.5, 6.0):
-        f = fc * order
-        lo = max(1, int((f - 8.0) / df))
-        hi = min(len(sp), int((f + 8.0) / df) + 1)
-        if hi > lo:
-            hits += float(np.max(sp[lo:hi]))
-    return hits / tot
-
-
-def extract_vrc_style_layer(
-    bank: ParsedFmodBank,
-    ev_name: str,
-    is_on: bool,
-    cone_pref: str | None = None,
-    trim_s: float = DEFAULT_LOOP_TARGET_S,
-) -> list[dict]:
-    """Extracts clean continuous engine_int / engine_ext stems for VRC FA26, W16, and A525 style banks."""
-    trigs = [t for t in bank.events.get(ev_name, []) if t.param_name == "rpms"]
-    # First group candidate triggers by sub_idx / effective root to avoid multi-track stacking
-    raw_cands: list[dict] = []
-
-    for t in trigs:
-        low_nm = t.sub_name.lower()
-        if any(k in low_nm for k in ("second_phase", "startup", "flutter", "missgear")):
+    for bg, (bt, par) in buses_raw.items():
+        if bg in bus_idx_map:
             continue
-        if "redline" in low_nm or (t.ap is None and t.st >= 12400.0):
-            continue
-        if "w16_upshift_1" in low_nm:
-            # Skip redundant un-rooted alt upshift (w16_upshift_2 covers 10640 cleanly)
-            continue
-        if t.dist_t0 is not None and t.dist_t0 < -15.0:
-            continue
-        if t.thr_t0 is not None and t.thr_t1 is not None:
-            if max(t.thr_t0, t.thr_t1) < -20.0:
-                continue
-            if is_on and not (t.thr_t1 > -5.0 and t.thr_t0 < -15.0):
-                continue
-            if (not is_on) and not (t.thr_t0 > -10.0 and t.thr_t1 < -15.0):
-                continue
-        if cone_pref == "rear" and t.cone_t0 is not None and t.cone_t1 is not None:
-            if t.cone_t0 < -20.0:
-                continue
-        elif t.cone_t0 is not None and t.cone_t1 is not None:
-            if max(t.cone_t0, t.cone_t1) < -20.0:
-                continue
+        if par == mb_eng:
+            # ON vs OFF child GBUS: ON curve rises with throttle (end > start), OFF falls
+            b_ctrls = bus_vol_ctrls.get(bg, [])
+            is_on_bus = any(pts[-1][1] > pts[0][1] for _, pid, pts, _ in b_ctrls if pid == PID_VOL_DB and len(pts) >= 2)
+            add_fa_bus(bg, idx_mb_eng, 1.0 if is_on_bus else 0.90)
+        elif par == mb_turbo:
+            add_fa_bus(bg, idx_mb_turbo, 1.0)
+        elif par == mb_bf:
+            add_fa_bus(bg, idx_mb_bf, 1.0)
 
-        pcm = bank.decode_subsong_48k(t.sub_idx)
-        dur_orig = pcm.shape[0] / SAMPLE_RATE if pcm is not None else 0.0
-        if pcm is None or dur_orig < 0.70:
-            continue
-        pcm = ensure_mono_or_stereo(pcm)
-        p95, am_rel = measure_am_stats(pcm)
-        is_low_band = t.en <= 7800.0 or "idle" in low_nm or "very_low" in low_nm
-        max_am = 0.21 if (not is_on and is_low_band) else 0.165
-        max_p95 = 2.40 if (not is_on and is_low_band) else 2.25
-        if p95 > max_p95 or am_rel > max_am:
-            continue
+    # Identify all referenced subsongs to encode in parallel
+    needed_subs: dict[int, FsbSubsong] = {}
+    for ig, _, _ in eng_rpm_ents:
+        w = waits_raw.get(ig)
+        if w and w["wav"] in wav_map:
+            si = wav_map[w["wav"]]
+            needed_subs[si] = fsb_subs[si]
+    for wg, w in waits_raw.items():
+        if w["bus"] in bus_idx_map and w["wav"] in wav_map:
+            si = wav_map[w["wav"]]
+            needed_subs[si] = fsb_subs[si]
+    bf_muit_guid = None
+    for mg, m in muits_raw.items():
+        if m["bus"] in bus_idx_map:
+            bf_muit_guid = mg
+            for cwg in m["children"]:
+                cw = waits_raw.get(cwg)
+                if cw and cw["wav"] in wav_map:
+                    si = wav_map[cw["wav"]]
+                    needed_subs[si] = fsb_subs[si]
 
-        # Allow idle stems to bend smoothly above idle RPM instead of holding a frozen flat note
-        fixed_pitch = False
-        root = float(t.root_val)
-        if "w16_low_on_eng" in low_nm and root > 9000.0:
-            root = 6300.0
-        if root < 1000.0:
-            if "idle" in low_nm or low_nm == "ide" or t.en <= 4600.0:
-                root = 4000.0
-            elif "upshift_2" in low_nm or "upshift" in low_nm:
-                root = 10640.0
-            else:
-                root = 0.5 * (max(t.st, 3500.0) + min(t.en, 13000.0))
-
-        # Prefer short pure steady loops over 70-97s lap files and close mics over far mics
-        is_far = 1 if ("far" in low_nm or (t.dist_t0 is not None and t.dist_t0 < -10.0)) else 0
-        is_long = 1 if dur_orig > 18.0 else 0
-        trimmed = trim_steady_loop(pcm, target_s=trim_s, min_no_trim_s=DEFAULT_NO_TRIM_S)
-        h_score = _estimate_harmonic_score(trimmed, root)
-        p95_t, am_t = measure_am_stats(trimmed)
-        if p95_t > 2.45 or am_t > 0.21:
-            continue
-        score = (-is_far * 100.0) + (-is_long * 5.0) + h_score * 10.0 - am_t * 20.0 - 0.5 * p95_t
-        raw_cands.append(
-            dict(
-                pcm=trimmed,
-                root=root,
-                flags=FLAG_LOOP | (FLAG_FIXED_PITCH if fixed_pitch else 0),
-                st=float(t.st),
-                en=min(float(t.en), 20000.0),
-                from_curve=False,
-                name=t.sub_name,
-                score=score,
-                sub_idx=t.sub_idx,
-            )
+    # Parallel encode via ffmpeg to compact Ogg Vorbis q=8
+    ordered_sis = sorted(needed_subs.keys())
+    futures = {
+        si: vorbis_pool.submit(
+            make_seamless_loop_slice_and_encode_vorbis,
+            needed_subs[si].data, needed_subs[si].freq, needed_subs[si].channels, 8.0,
         )
+        for si in ordered_sis
+    }
+    sub_remap: dict[int, int] = {}
+    for si in ordered_sis:
+        ogg_bytes, out_frames = futures[si].result()
+        sub_remap[si] = len(bldr.subsongs)
+        bldr.subsongs.append((
+            CODEC_OGG_VORBIS,
+            SAMPLE_RATE,
+            needed_subs[si].channels,
+            0,
+            out_frames,
+            0,
+            ogg_bytes,
+        ))
 
-    # Deduplicate only closely overlapping roots while preserving distinct low-band bridges (e.g. W17 7300 + 7500)
-    raw_cands.sort(key=lambda b: (b["root"], -b["score"]))
-    dedup: list[dict] = []
-    for b in raw_cands:
-        if dedup and abs(dedup[-1]["root"] - b["root"]) < 180.0:
-            if b["score"] > dedup[-1]["score"]:
-                dedup[-1] = b
-            continue
-        dedup.append(b)
-    if len(dedup) > MAX_BANDS_PER_LAYER:
-        idx = np.linspace(0, len(dedup) - 1, MAX_BANDS_PER_LAYER, dtype=int)
-        dedup = [dedup[i] for i in idx]
-    assign_smooth_windows(dedup)
-    return dedup
+    fa_preloaded: set[int] = set()
 
+    def mark_fa_preload(sub_i: int) -> None:
+        if sub_i not in fa_preloaded and len(fa_preloaded) < 28:
+            fa_preloaded.add(sub_i)
+            c, sr, ch, fl, sc, crc, pl = bldr.subsongs[sub_i]
+            bldr.subsongs[sub_i] = (c, sr, ch, fl | SUB_FLAG_PRELOAD, sc, crc, pl)
 
-def extract_vrc_limiter(bank: ParsedFmodBank, ev_name: str = "engine_int") -> tuple[np.ndarray, float] | None:
-    """Extracts smooth *_redline* stem with centroid >= 420 Hz (no 60Hz hum) when AM modulation passes threshold."""
-    for t in bank.events.get(ev_name, []):
-        if "redline" not in t.sub_name.lower():
+    # Add engine_int WAITs from PMLB windows
+    for ig, st, en in eng_rpm_ents:
+        w = waits_raw.get(ig)
+        if not w or w["wav"] not in wav_map or w["bus"] not in bus_idx_map:
             continue
-        pcm = bank.decode_subsong_48k(t.sub_idx)
-        if pcm is None or (pcm.shape[0] / SAMPLE_RATE) < 0.35:
-            continue
-        pcm = ensure_mono_or_stereo(pcm)
-        p95, am_rel = measure_am_stats(pcm)
-        if p95 <= 1.85 and am_rel <= 0.14:
-            root = float(t.root_val) if t.root_val >= 8000.0 else 12800.0
-            return level_to_rms(heal_short_loop(pcm), 0.155), root
-    return None
+        sub_i = sub_remap[wav_map[w["wav"]]]
+        if st <= 7500.0:
+            mark_fa_preload(sub_i)
+        b_idx = bus_idx_map[w["bus"]]
+        conds = [(P_RPMS, float(st), float(en))]
+        c_st, c_cnt = bldr.add_conds(conds)
+        w_ctrls = [(P_RPMS, PID_FADE_LIN, pts, 0) for pts in eng_fades.get(ig, [])]
+        w_ctrls.extend(wait_extra_ctrls.get(ig, []))
+        ct_st, ct_cnt = bldr.add_ctrls(w_ctrls)
+        ap_pidx = fa_param_map.get(w["ap_param"], -1)
+        ap_root = w["ap_root"] if ap_pidx >= 0 and w["ap_root"] > 1.0 else 0.0
+        bldr.waits.append((
+            sub_i, b_idx, w["loop"], w["vol_db"], w["pitch"],
+            ap_pidx, ap_root, 5.0, 25.0, c_st, c_cnt, ct_st, ct_cnt, WAIT_STANDALONE,
+        ))
 
+    # Add always-on turbo WAIT (from turbo event bus)
+    for wg, w in waits_raw.items():
+        if w["wav"] not in wav_map or w["bus"] not in bus_idx_map:
+            continue
+        rb = buses_raw[w["bus"]][1]
+        if w["bus"] == mb_turbo or rb == mb_turbo:
+            sub_i = sub_remap[wav_map[w["wav"]]]
+            mark_fa_preload(sub_i)
+            b_idx = bus_idx_map[w["bus"]]
+            w_ctrls = list(wait_extra_ctrls.get(wg, []))
+            ct_st, ct_cnt = bldr.add_ctrls(w_ctrls)
+            bldr.waits.append((
+                sub_i, b_idx, -1, w["vol_db"], w["pitch"],
+                -1, 0.0, 10.0, 30.0, 0, 0, ct_st, ct_cnt, WAIT_STANDALONE | WAIT_ALWAYS_ON,
+            ))
 
-def extract_hahmad_layer(
-    bank: ParsedFmodBank,
-    ev_name: str,
-    is_on: bool,
-    eq_filters: list[dict] | None = None,
-    trim_s: float = DEFAULT_LOOP_TARGET_S,
-    min_dur_s: float = 0.85,
-) -> list[dict]:
-    """
-    Extracts non-chattering, close-mic 500-RPM ladder stems for hahmad FMOD banks (SF25, RB21, MCL39).
-    Uses crisp tight windows instead of wide FMOD curve overlaps to prevent dual-stem comb phasing.
-    """
-    ev_trigs = bank.events.get(ev_name, [])
-    fam_roots: dict[tuple[str, int], set[int]] = {}
-    for t in ev_trigs:
-        if t.root_val < 2000.0 or (t.dist_t0 is not None and t.dist_t0 < -15.0):
-            continue
-        if t.thr_t0 is None or t.thr_t1 is None or max(t.thr_t0, t.thr_t1) < -20.0:
-            continue
-        is_trig_on = t.thr_t1 > -5.0 and t.thr_t0 < -15.0
-        is_trig_off = t.thr_t0 > -10.0 and t.thr_t1 < -15.0
-        if (is_on and is_trig_on) or ((not is_on) and is_trig_off):
-            fk = (t.param_name, len(t.sub_name))
-            fam_roots.setdefault(fk, set()).add(int(round(t.root_val / 450.0) * 450))
-    dom_fam = max(fam_roots, key=lambda fk: (len(fam_roots[fk]), 1 if fk[0] == "rpms" else 0)) if fam_roots else None
-
-    best_by_root: dict[int, tuple[tuple, FmodTrig]] = {}
-
-    for t in ev_trigs:
-        if t.root_val < 2000.0:
-            continue
-        if t.param_name == "Distance" and t.st > 10.0:
-            continue
-        if t.dist_t0 is not None and t.dist_t0 < -15.0:
-            continue
-        if t.thr_t0 is None or t.thr_t1 is None:
-            continue
-        if max(t.thr_t0, t.thr_t1) < -20.0:
-            continue
-        is_trig_on = t.thr_t1 > -5.0 and t.thr_t0 < -15.0
-        is_trig_off = t.thr_t0 > -10.0 and t.thr_t1 < -15.0
-        if is_on and not is_trig_on:
-            continue
-        if (not is_on) and not is_trig_off:
-            continue
-
-        pcm = bank.decode_subsong_48k(t.sub_idx)
-        if pcm is None:
-            continue
-        pcm = ensure_mono_or_stereo(pcm)
-        dur_s = pcm.shape[0] / SAMPLE_RATE
-        if dur_s < min_dur_s:
-            continue
-        p95, am_rel = measure_am_stats(pcm)
-        max_am = 0.21 if (not is_on and t.root_val < 5200.0) else 0.165
-        if p95 > 2.25 or am_rel > max_am:
-            continue
-
-        win = rpm_vol_window(t.rpm_vol_pts)
-        fam_match = 1 if (dom_fam is not None and (t.param_name, len(t.sub_name)) == dom_fam) else 0
-        pml_score = 3 if t.param_name == "rpms" else (2 if t.param_name in ("Xapp", "Mapp", "Lapp") else 1)
-        win_score = 1 if win is not None else 0
-        key = int(round(t.root_val / 450.0) * 450)
-        rank = (fam_match, pml_score, win_score, min(dur_s, 9.0), -p95, -am_rel)
-        if key not in best_by_root or rank > best_by_root[key][0]:
-            best_by_root[key] = (rank, t)
-
-    out = []
-    for key in sorted(best_by_root):
-        _, t = best_by_root[key]
-        pcm = bank.decode_subsong_48k(t.sub_idx)
-        if pcm is None:
-            continue
-        pcm = ensure_mono_or_stereo(pcm)
-        if eq_filters:
-            pcm = apply_biquads(pcm, eq_filters)
-        pcm = trim_steady_loop(pcm, target_s=trim_s, min_no_trim_s=DEFAULT_NO_TRIM_S)
-        out.append(
-            dict(
-                pcm=pcm,
-                root=float(t.root_val),
-                flags=FLAG_LOOP,
-                st=max(2000.0, float(t.root_val) - 380.0),
-                en=min(20000.0, float(t.root_val) + 380.0),
-                from_curve=False,
-                name=f"wav#{t.sub_idx}",
-            )
-        )
-
-    out.sort(key=lambda b: b["root"])
-    dedup: list[dict] = []
-    for b in out:
-        if dedup and abs(dedup[-1]["root"] - b["root"]) < 360.0:
-            continue
-        dedup.append(b)
-    if len(dedup) > MAX_BANDS_PER_LAYER:
-        idx = np.linspace(0, len(dedup) - 1, MAX_BANDS_PER_LAYER, dtype=int)
-        dedup = [dedup[i] for i in idx]
-    assign_smooth_windows(dedup)
-    return dedup
-
-
-def extract_f125_coherent_layer(
-    bank: ParsedFmodBank,
-    is_on: bool,
-    preferred_buses: tuple[str, ...] = (),
-    companion_buses: tuple[str, ...] = (),
-    include_idle: bool = True,
-    skip_sub_ids: tuple[int, ...] = (),
-    trim_s: float = DEFAULT_LOOP_TARGET_S,
-    min_dur_s: float = 0.72,
-    max_dur_s: float = 25.0,
-) -> list[dict]:
-    """
-    Extracts a timbrally coherent single-bus RPM ladder from FMT=0x92 F1 25 cockpit banks,
-    filling only missing RPM rungs from same-family companion buses plus genuine 3950 RPM idle.
-    """
-    trigs = bank.events.get("turbo", []) + bank.events.get("engine_int", [])
-
-    def matches_load(t: FmodTrig) -> bool:
-        if t.thr_t0 is None or t.thr_t1 is None:
-            return False
-        return (t.thr_t1 > -5.0 and t.thr_t0 < -15.0) if is_on else (t.thr_t0 > -10.0 and t.thr_t1 < -15.0)
-
-    def collect_from_buses(bus_prefixes: tuple[str, ...]) -> dict[int, tuple[tuple, float, np.ndarray, str, int]]:
-        bins: dict[int, tuple[tuple, float, np.ndarray, str, int]] = {}
-        for t in trigs:
-            if t.ap != "rpms_curve" or t.root_val < 4300.0 or t.is_swarm_only:
+    # Add backfire_int MUIT + its 5 children
+    if bf_muit_guid is not None:
+        m = muits_raw[bf_muit_guid]
+        b_idx = bus_idx_map[m["bus"]]
+        child_indices = []
+        for cwg in m["children"]:
+            cw = waits_raw.get(cwg)
+            if not cw or cw["wav"] not in wav_map:
                 continue
-            if t.sub_idx in skip_sub_ids or not matches_load(t):
-                continue
-            bg = t.bus_guid or ""
-            if bus_prefixes and not any(bg.startswith(p) for p in bus_prefixes):
-                continue
-            pcm = bank.decode_subsong_48k(t.sub_idx)
-            if pcm is None:
-                continue
-            pcm = ensure_mono_or_stereo(pcm)
-            dur_s = pcm.shape[0] / SAMPLE_RATE
-            if dur_s < min_dur_s or dur_s > max_dur_s:
-                continue
-            p95, am_rel = measure_am_stats(pcm)
-            if p95 > 2.40:
-                continue
-            # Prefer exact preferred bus order, longer stable stems (>= 1.5s), and low flutter
-            b_pri = 0
-            if bus_prefixes:
-                for pi, pref in enumerate(bus_prefixes):
-                    if bg.startswith(pref):
-                        b_pri = len(bus_prefixes) - pi
-                        break
-            bkey = int(round(t.root_val / 350.0) * 350)
-            rank = (b_pri, 1 if dur_s >= 1.5 else 0, min(dur_s, 10.0), -am_rel, -p95)
-            if bkey not in bins or rank > bins[bkey][0]:
-                bins[bkey] = (rank, float(t.root_val), pcm, f"sub#{t.sub_idx}", t.sub_idx)
-        return bins
+            sub_i = sub_remap[wav_map[cw["wav"]]]
+            mark_fa_preload(sub_i)
+            w_idx = len(bldr.waits)
+            bldr.waits.append((
+                sub_i, b_idx, 0, cw["vol_db"], cw["pitch"],
+                -1, 0.0, 2.0, 12.0, 0, 0, 0, 0, 0,
+            ))
+            child_indices.append(w_idx)
+        if child_indices:
+            ch_st = len(bldr.muit_children)
+            bldr.muit_children.extend(child_indices)
+            bldr.muits.append((
+                b_idx, 0, m["vol_db"], 0, 0, 0, 0, ch_st, len(child_indices), MUIT_DOWNSHIFT_THUMP,
+            ))
 
-    # Auto-detect best coherent primary bus if preferred_buses yields < 4 stems
-    chosen_bins = collect_from_buses(preferred_buses) if preferred_buses else {}
-    if len(chosen_bins) < 4:
-        all_bins_by_bus: dict[str, set[int]] = {}
-        for t in trigs:
-            if t.ap == "rpms_curve" and t.root_val >= 4300.0 and not t.is_swarm_only and matches_load(t) and t.bus_guid:
-                all_bins_by_bus.setdefault(t.bus_guid, set()).add(int(round(t.root_val / 350.0) * 350))
-        if all_bins_by_bus:
-            best_bg = max(all_bins_by_bus, key=lambda g: len(all_bins_by_bus[g]))
-            chosen_bins = collect_from_buses((best_bg,))
-
-    selected: list[dict] = []
-    for bkey in sorted(chosen_bins):
-        _, root_v, pcm, nm, sidx = chosen_bins[bkey]
-        trimmed = trim_steady_loop(pcm, target_s=trim_s, min_no_trim_s=DEFAULT_NO_TRIM_S)
-        selected.append(dict(pcm=trimmed, root=root_v, flags=FLAG_LOOP, st=root_v - 300.0, en=root_v + 300.0, name=nm, sub_idx=sidx))
-
-    if companion_buses:
-        comp_bins = collect_from_buses(companion_buses)
-        for bkey in sorted(comp_bins):
-            _, root_v, pcm, nm, sidx = comp_bins[bkey]
-            if all(abs(b["root"] - root_v) >= 360.0 for b in selected):
-                trimmed = trim_steady_loop(pcm, target_s=trim_s, min_no_trim_s=DEFAULT_NO_TRIM_S)
-                selected.append(dict(pcm=trimmed, root=root_v, flags=FLAG_LOOP, st=root_v - 300.0, en=root_v + 300.0, name=nm, sub_idx=sidx))
-
-    if include_idle:
-        idle_cands = []
-        for t in trigs:
-            if t.ap != "rpms_curve" or not (3500.0 <= t.root_val <= 4250.0):
-                continue
-            if t.sub_idx in skip_sub_ids:
-                continue
-            pcm = bank.decode_subsong_48k(t.sub_idx)
-            if pcm is None:
-                continue
-            pcm = ensure_mono_or_stereo(pcm)
-            dur_s = pcm.shape[0] / SAMPLE_RATE
-            if dur_s < 2.0 or dur_s > max_dur_s:
-                continue
-            _, am_rel = measure_am_stats(pcm)
-            idle_cands.append((1 if matches_load(t) else 0, min(dur_s, 12.0), -am_rel, float(t.root_val), pcm, t.sub_idx))
-        if idle_cands:
-            idle_cands.sort(key=lambda x: x[:3], reverse=True)
-            _, _, _, rt_i, pcm_i, sidx_i = idle_cands[0]
-            if all(abs(b["root"] - rt_i) >= 400.0 for b in selected):
-                selected.append(
-                    dict(
-                        pcm=trim_steady_loop(pcm_i, target_s=trim_s, min_no_trim_s=DEFAULT_NO_TRIM_S),
-                        root=rt_i,
-                        flags=FLAG_LOOP | FLAG_SHARED_ON_OFF,
-                        st=0.0,
-                        en=4800.0,
-                        name=f"idle#{sidx_i}",
-                        sub_idx=sidx_i,
-                    )
-                )
-
-    selected.sort(key=lambda b: b["root"])
-    dedup: list[dict] = []
-    for b in selected:
-        if dedup and abs(dedup[-1]["root"] - b["root"]) < 240.0:
-            continue
-        dedup.append(b)
-    if len(dedup) > MAX_BANDS_PER_LAYER:
-        idx = np.linspace(0, len(dedup) - 1, MAX_BANDS_PER_LAYER, dtype=int)
-        dedup = [dedup[i] for i in idx]
-    assign_f125_fmod_windows(dedup)
-    return dedup
+    return bldr
 
 
-def bridge_missing_rungs(on_bands: list[dict], source_layer: list[dict], max_fill_rpm: float = 6300.0,
-                        max_gap_rpm: float = 1100.0) -> list[dict]:
-    """
-    Fills missing sub-6300 RPM rungs (e.g. MCL39 ON 5502/6000) using identical shared stems marked
-    with FLAG_SHARED_ON_OFF so native DSP phase-locks ON and OFF cursors (zero comb-filtering!).
-    """
-    if not source_layer or not on_bands:
-        return on_bands
-    merged = list(on_bands)
-    merged.sort(key=lambda b: b["root"])
-    for b in source_layer:
-        if b["root"] <= max_fill_rpm and all(abs(b["root"] - cur["root"]) >= 360.0 for cur in merged):
-            # Mark BOTH source and target copy as SHARED_ON_OFF so audio cursors stay 100% phase-locked!
-            b["flags"] |= FLAG_SHARED_ON_OFF
-            merged.append(dict(b, pcm=b["pcm"].copy(), flags=int(b["flags"]) | FLAG_SHARED_ON_OFF))
-    merged.sort(key=lambda b: b["root"])
-    if len(merged) > MAX_BANDS_PER_LAYER:
-        idx = np.linspace(0, len(merged) - 1, MAX_BANDS_PER_LAYER, dtype=int)
-        merged = [merged[i] for i in idx]
-    assign_f125_fmod_windows(merged)
-    return merged
-
-
-def extract_split_gearbox_whine(
-    split_bank: ParsedFmodBank,
-    min_root_rpm: float = 9500.0,
-    max_root_rpm: float = 11600.0,
-    root_mps: float = 54.0,
-) -> tuple[np.ndarray, float] | None:
-    """Isolates straight-cut cockpit gearbox whine from right channel of a Split F1 25 bank."""
-    cands = []
-    for t in split_bank.events.get("turbo", []):
-        if t.ap != "rpms_curve" or not (min_root_rpm <= t.root_val <= max_root_rpm):
-            continue
-        pcm = split_bank.decode_subsong_48k(t.sub_idx)
-        if pcm is None or pcm.ndim < 2 or pcm.shape[1] < 2 or (pcm.shape[0] / SAMPLE_RATE) < 2.2:
-            continue
-        r_ch = pcm[:, 1].astype(np.float64)
-        l_ch = pcm[:, 0].astype(np.float64)
-        r_rms = float(np.sqrt(np.mean(r_ch ** 2)))
-        l_rms = float(np.sqrt(np.mean(l_ch ** 2))) + 1e-6
-        if r_rms <= l_rms * 1.15:
-            continue
-        whine_raw = apply_biquads(
-            (r_ch - 0.55 * l_ch).astype(np.float32),
-            [{"type": "highpass", "hz": 1050.0, "q": 0.707}, {"type": "lowpass", "hz": 5600.0, "q": 0.707}],
-        )
-        cands.append((r_rms / l_rms, min(pcm.shape[0] / SAMPLE_RATE, 9.0), whine_raw))
-    if not cands:
-        return None
-    cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return level_to_rms(trim_steady_loop(cands[0][2], target_s=DEFAULT_LOOP_TARGET_S), 0.115, max_boost=4.5), root_mps
-
-
-def fill_low_rpm_gap(layer: list[dict], source_low_layer: list[dict], threshold_rpm: float = 5400.0,
-                     eq_filters: list[dict] | None = None) -> list[dict]:
-    """Fills missing idle/low-RPM bands if a layer starts above threshold_rpm (avoids 0.48x pitch stretch)."""
-    if not source_low_layer:
-        return layer
-    layer_sorted = sorted(layer, key=lambda b: b["root"])
-    non_idle = [b for b in layer_sorted if b["root"] > 4500.0]
-    first_active = non_idle[0]["root"] if non_idle else 99999.0
-    if first_active <= threshold_rpm and len(layer_sorted) > 0 and layer_sorted[0]["root"] <= 4400.0:
-        return layer
-    existing_roots = [b["root"] for b in layer_sorted]
-    extra = []
-    for b in source_low_layer:
-        if b["root"] < first_active - 350.0 and all(abs(b["root"] - er) >= 340.0 for er in existing_roots):
-            pcm = apply_biquads(b["pcm"], eq_filters) if eq_filters else b["pcm"].copy()
-            nb = dict(b, pcm=pcm, from_curve=False)
-            extra.append(nb)
-            existing_roots.append(b["root"])
-    merged = extra + layer_sorted
-    merged.sort(key=lambda b: b["root"])
-    if len(merged) > MAX_BANDS_PER_LAYER:
-        idx = np.linspace(0, len(merged) - 1, MAX_BANDS_PER_LAYER, dtype=int)
-        merged = [merged[i] for i in idx]
-    assign_smooth_windows(merged)
-    return merged
-
-
-def _spectral_centroid_hz(pcm: np.ndarray, sr: int = SAMPLE_RATE) -> float:
-    x = pcm if pcm.ndim == 1 else 0.5 * (pcm[:, 0] + pcm[:, 1])
-    nfft = min(len(x), 32768)
-    if nfft < 256:
-        return 0.0
-    sp = np.abs(np.fft.rfft(x[:nfft].astype(np.float64) * np.hanning(nfft))) ** 2
-    fr = np.fft.rfftfreq(nfft, 1.0 / sr)
-    return float(np.sum(fr * sp) / (np.sum(sp) + 1e-12))
-
-
-def normalize_layer_pair(on_bands: list[dict], off_bands: list[dict], target_on_rms: float = 0.165) -> tuple[list[dict], list[dict]]:
-    """Matches ON/OFF loudness purely linearly without coloring or muffled EQ cuts."""
-    mid_vals = [rms(b["pcm"]) for b in on_bands if 5500.0 <= b["root"] <= 12500.0]
-    if not mid_vals:
-        mid_vals = [rms(b["pcm"]) for b in on_bands]
-    ref_rms = float(np.median(mid_vals)) if mid_vals else target_on_rms
-    g_on = float(np.clip(target_on_rms / max(ref_rms, 1e-4), 0.35, 3.5))
-
-    for b in on_bands:
-        scaled = b["pcm"].astype(np.float64) * g_on
-        pk = float(np.max(np.abs(scaled)))
-        if pk > 0.92:
-            scaled *= 0.92 / pk
-        b["pcm"] = scaled.astype(np.float32)
-
-    off_mid_vals = [rms(b["pcm"]) for b in off_bands if 5500.0 <= b["root"] <= 12500.0]
-    off_ref = float(np.median(off_mid_vals)) if off_mid_vals else ref_rms
-    g_off = float(np.clip((target_on_rms * 0.90) / max(off_ref, 1e-4), 0.35, 3.5))
-    for b in off_bands:
-        scaled = b["pcm"].astype(np.float64) * g_off
-        pk = float(np.max(np.abs(scaled)))
-        if pk > 0.92:
-            scaled *= 0.92 / pk
-        b["pcm"] = scaled.astype(np.float32)
-    return on_bands, off_bands
-
-
-def derive_ext_layer_from_int(int_bands: list[dict], warm_body: bool = True) -> list[dict]:
-    """Derives open-air chase exhaust EXT stems with minimal air-distance roll-off (preserves raw timbre)."""
-    filters = [
-        {"type": "highpass", "hz": 32.0, "q": 0.707},
-        {"type": "peaking", "hz": 205.0, "db": 0.4 if warm_body else 0.0, "q": 0.75},
-        {"type": "lowpass", "hz": 14800.0, "q": 0.707},
-    ]
-    out = []
-    for b in int_bands:
-        ext_pcm = apply_biquads(b["pcm"], filters)
-        out.append(dict(b, pcm=ext_pcm))
-    return out
-
-
-def level_to_rms(audio: np.ndarray, target_rms: float, max_peak: float = 0.85,
-                 max_boost: float = 3.2) -> np.ndarray:
-    r = rms(audio)
-    if r < 1e-6:
-        return audio
-    gain = min(target_rms / r, max_boost)
-    y = audio.astype(np.float64) * gain
-    pk = float(np.max(np.abs(y)))
-    if pk > max_peak:
-        y *= max_peak / pk
-    return y.astype(np.float32)
-
-
-def extract_best_trans(bank: ParsedFmodBank, default_root_mps: float = 55.0,
-                       min_root_spd: float = 30.0) -> tuple[np.ndarray, float] | None:
-    cands = []
-    for t in bank.events.get("transmission", []):
-        if t.param_name in ("drivetrain_speed", "speed") or t.ap == "speed_curve" or t.en >= 200.0:
-            span = max(10.0, t.en - t.st)
-            pcm = bank.decode_subsong_48k(t.sub_idx)
-            if pcm is None or pcm.shape[0] < 4096:
-                continue
-            pcm = ensure_mono_or_stereo(pcm)
-            if rms(pcm) < 0.008:
-                continue
-            x = pcm if pcm.ndim == 1 else 0.5 * (pcm[:, 0] + pcm[:, 1])
-            nfft = min(len(x), 32768)
-            sp = np.abs(np.fft.rfft(x[:nfft].astype(np.float64) * np.hanning(nfft))) ** 2
-            fr = np.fft.rfftfreq(nfft, 1.0 / SAMPLE_RATE)
-            tot = float(np.sum(sp)) + 1e-12
-            cent = float(np.sum(fr * sp) / tot)
-            e_whine = float(np.sum(sp[fr >= 550.0]) / tot)
-            # Reject 60Hz rumble / wind impostors that would silence MGU-K whine after 1600Hz HPF
-            if cent < 700.0 or e_whine < 0.35:
-                continue
-            r = rms(pcm)
-            spd_bonus = 25.0 if 180.0 <= t.root_val <= 250.0 else 0.0
-            score = span + spd_bonus + (30.0 if t.param_name in ("drivetrain_speed", "speed") else 0.0) + min(len(pcm) / SAMPLE_RATE, 15.0) + e_whine * 25.0
-            cands.append((score, t, pcm, r))
-    if not cands:
-        return None
-    cands.sort(key=lambda x: x[0], reverse=True)
-    _, t, pcm, _ = cands[0]
-    root_mps = (t.root_val / 3.6) if t.root_val >= min_root_spd else default_root_mps
-    root_mps = max(root_mps, 38.0)
-    return level_to_rms(trim_steady_loop(pcm, target_s=DEFAULT_LOOP_TARGET_S), 0.120, max_boost=5.5), float(root_mps)
-
-
-def extract_oneshots(bank: ParsedFmodBank, ev_names: tuple[str, ...], max_count: int = 4,
-                     target_rms: float = 0.048, max_s: float = 0.42, min_s: float = 0.015,
-                     hp_hz: float = 38.0, max_peak: float = 0.48, max_boost: float = 3.2,
-                     min_cent_hz: float = 0.0, param_names: tuple[str, ...] | None = None,
-                     prefer_sub_ids: tuple[int, ...] | None = None) -> list[np.ndarray]:
-    seen_subs = set()
-    trigs = []
-    for ev in ev_names:
-        for t in bank.events.get(ev, []):
-            if param_names and t.param_name not in param_names:
-                continue
-            if t.sub_idx not in seen_subs:
-                seen_subs.add(t.sub_idx)
-                trigs.append(t)
-    if prefer_sub_ids:
-        pref_set = set(prefer_sub_ids)
-        trigs.sort(key=lambda t: (0 if t.sub_idx in pref_set else 1, prefer_sub_ids.index(t.sub_idx) if t.sub_idx in pref_set else t.sub_idx))
-    out = []
-    for t in trigs:
-        if prefer_sub_ids is not None and t.sub_idx not in prefer_sub_ids:
-            continue
-        pcm = bank.decode_subsong_48k(t.sub_idx)
-        if pcm is None:
-            continue
-        pcm = ensure_mono_or_stereo(pcm)
-        dur_s = pcm.shape[0] / SAMPLE_RATE
-        if dur_s < min_s or dur_s > max_s:
-            continue
-        if min_cent_hz > 0.0 and _spectral_centroid_hz(pcm) < min_cent_hz:
-            continue
-        if hp_hz > 20.0:
-            pcm = apply_biquads(pcm, [{"type": "highpass", "hz": hp_hz, "q": 0.707}])
-        trimmed = trim_oneshot(pcm, max_s=max_s)
-        if rms(trimmed) < 1e-4:
-            continue
-        out.append(level_to_rms(trimmed, target_rms, max_peak=max_peak, max_boost=max_boost))
-        if len(out) >= max_count:
-            return out
-    return out
-
-
-def extract_vrc_backfires(bank: ParsedFmodBank, max_count: int = 4,
-                          target_rms: float = 0.060, max_s: float = 0.19,
-                          hp_hz: float = 55.0, max_peak: float = 0.44) -> list[np.ndarray]:
-    """Extracts crisp short exhaust backfire pops from VRC/W16 backfireEXT subsongs (ignoring 500_ Fiat booms)."""
-    cands = []
-    for si, smp in enumerate(bank.fsb.samples):
-        nm = (smp.name or "").lower()
-        if "backfireext" not in nm or "500_" in nm:
-            continue
-        dur_orig = smp.samples / max(1, smp.frequency)
-        if dur_orig > 1.4:
-            continue
-        pcm = bank.decode_subsong_48k(si)
-        if pcm is None:
-            continue
-        pcm = ensure_mono_or_stereo(pcm)
-        mag = np.abs(pcm) if pcm.ndim == 1 else np.max(np.abs(pcm), axis=1)
-        pk_idx = int(np.argmax(mag)) if mag.size else 0
-        # Slice a tight burst centered around the main exhaust crack/thump impact
-        pre = int(0.012 * SAMPLE_RATE)
-        post = int((max_s - 0.020) * SAMPLE_RATE)
-        i0 = max(0, pk_idx - pre)
-        i1 = min(pcm.shape[0], pk_idx + post)
-        burst = pcm[i0:i1]
-        if burst.shape[0] < int(0.03 * SAMPLE_RATE):
-            continue
-        burst = apply_biquads(burst, [{"type": "highpass", "hz": hp_hz, "q": 0.707}])
-        trimmed = trim_oneshot(burst, max_s=max_s)
-        cands.append((dur_orig, si, level_to_rms(trimmed, target_rms, max_peak=max_peak, max_boost=3.2)))
-    cands.sort(key=lambda x: (x[0], x[1]))
-    return [c[2] for c in cands[:max_count]]
-
-
-def extract_subsong_by_name(bank: ParsedFmodBank, keyword: str) -> np.ndarray | None:
-    kw = keyword.lower()
-    for si, smp in enumerate(bank.fsb.samples):
-        if kw in (smp.name or "").lower():
-            return bank.decode_subsong_48k(si)
-    return None
-
-
-def make_bov_from_flutter(flutter_pcm: np.ndarray) -> np.ndarray:
-    """Shapes delicate 2026 turbo compressor flutter burst without sub-180Hz boom."""
-    L = int(0.42 * SAMPLE_RATE)
-    seg = flutter_pcm[:L].copy() if flutter_pcm.shape[0] >= L else np.resize(flutter_pcm, L if flutter_pcm.ndim == 1 else (L, 2))
-    seg = apply_biquads(seg, [{"type": "highpass", "hz": 1400.0}, {"type": "lowpass", "hz": 6400.0}])
-    tb = np.arange(L, dtype=np.float32) / SAMPLE_RATE
-    env = sum(np.exp(-0.5 * ((tb - (0.025 + i * (0.052 + 0.008 * i))) / 0.016) ** 2) * (0.80 ** i) for i in range(5))
-    env = np.clip(env, 0.0, 1.0) * np.exp(-tb / 0.24)
-    # 4ms soft ramp at start
-    att = int(0.004 * SAMPLE_RATE)
-    env[:att] *= np.linspace(0.0, 1.0, att, dtype=np.float32)
-    y = seg * (env[:, None] if seg.ndim == 2 else env)
-    return level_to_rms(y, 0.048, max_peak=0.28, max_boost=2.4)
-
-
-def make_mguk_from_trans(trans_pcm: np.ndarray, is_2026: bool) -> np.ndarray:
-    """Derives clean electric MGU-K whine stem from straight-cut inverter/gear recording."""
-    f = [
-        {"type": "highpass", "hz": 1600.0},
-        {"type": "lowpass", "hz": 6000.0},
-        {"type": "peaking", "hz": 2700.0 if is_2026 else 2400.0, "db": 4.0, "q": 2.4},
-    ]
-    return level_to_rms(apply_biquads(trans_pcm, f), 0.090)
-
-
-def encode_pcm16_bytes(pcm: np.ndarray) -> bytes:
-    """Lossless 48 kHz 16-bit PCM payload ('PCM1' mono or 'PCM2' interleaved stereo)."""
-    pcm = np.clip(pcm, -1.0, 1.0)
-    if pcm.ndim == 2 and pcm.shape[1] == 2:
-        arr = np.round(pcm * 32767.0).astype("<i2")
-        return b"PCM2" + arr.tobytes()
-    mono = pcm if pcm.ndim == 1 else pcm[:, 0]
-    arr = np.round(mono * 32767.0).astype("<i2")
-    return b"PCM1" + arr.tobytes()
-
-
-def encode_vorbis_bytes(ffmpeg_bin: str, pcm: np.ndarray, sr: int = SAMPLE_RATE, q: float = OGG_QUALITY) -> bytes:
-    pcm = np.clip(pcm, -1.0, 1.0)
-    ch = 2 if (pcm.ndim == 2 and pcm.shape[1] == 2) else 1
-    arr = (pcm * 32767.0).astype("<i2")
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf_w:
-        tmp_w = tf_w.name
-    with tempfile.NamedTemporaryFile(suffix=".ogg", delete=False) as tf_o:
-        tmp_o = tf_o.name
-    try:
-        with wave_open_write(tmp_w, ch, sr) as w:
-            w.writeframes(arr.tobytes())
-        subprocess.run(
-            [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y", "-i", tmp_w, "-c:a", "libvorbis", "-q:a", str(q), tmp_o],
-            check=True,
-        )
-        return Path(tmp_o).read_bytes()
-    finally:
-        for p in (tmp_w, tmp_o):
-            if os.path.exists(p):
-                os.remove(p)
-
-
-def wave_open_write(path: str, ch: int, sr: int):
-    import wave
-    w = wave.open(path, "wb")
-    w.setnchannels(ch)
-    w.setsampwidth(2)
-    w.setframerate(sr)
-    return w
-
-
-def build_fsb5_vorbis_table(out_path: Path, ref_fsb5_dir: Path) -> None:
-    sys.path.insert(0, str(ref_fsb5_dir))
+def build_fsb5_vorbis_table(out_path: Path, ref_fsb5_dir: Path) -> set[int]:
+    if str(ref_fsb5_dir) not in sys.path:
+        sys.path.insert(0, str(ref_fsb5_dir))
     from fsb5 import vorbis_headers
 
     raw = b"".join(struct.pack("<II", k, len(v)) + v for k, v in sorted(vorbis_headers.lookup.items()))
@@ -1655,240 +1230,120 @@ def build_fsb5_vorbis_table(out_path: Path, ref_fsb5_dir: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     header = struct.pack("<4sII", b"F5VT", len(vorbis_headers.lookup), len(raw))
     out_path.write_bytes(header + comp)
-    print(f"Wrote {out_path} ({len(header) + len(comp)} B)")
+    print(f"Verified & wrote {out_path} ({len(header) + len(comp)} B, {len(vorbis_headers.lookup)} CRCs)")
+    return set(vorbis_headers.lookup.keys())
 
 
 def main() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mods-dir", type=Path, required=True, help="Directory holding unpacked user MOD packs")
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--out", type=Path, required=True, help="Output path for f1_pu_banks.aeng")
-    parser.add_argument("--quality", type=float, default=OGG_QUALITY)
-    parser.add_argument("--codec", choices=("pcm16", "vorbis"), default="pcm16",
-                        help="Stem payload codec: lossless 16-bit PCM1/PCM2 (default) or Ogg Vorbis")
+    parser.add_argument("--downloads-dir", type=Path, default=Path("/mnt/d/Downloads"))
+    parser.add_argument("--repo-root", type=Path, default=repo_root)
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=repo_root / "build/v8.1.0-official/v8.1.0-fix2-dec/assets/f1_pu_banks.aeng",
+    )
     args = parser.parse_args()
 
-    ref_fsb5 = args.repo_root / "references/python-fsb5"
-    build_fsb5_vorbis_table(args.repo_root / "app/src/main/assets/fsb5_vorbis_setups.zbin", ref_fsb5)
-
-    M = args.mods_dir
-    banks_cache: dict[Path, ParsedFmodBank] = {}
-
-    def get_bank(rel: str) -> ParsedFmodBank:
-        p = M / rel
-        if not p.exists():
-            raise FileNotFoundError(f"Missing required MOD bank: {p}")
-        if p not in banks_cache:
-            print(f"Loading FMOD bank: {rel} ({p.stat().st_size / 1048576:.2f} MiB)")
-            banks_cache[p] = ParsedFmodBank(p, ref_fsb5)
-        return banks_cache[p]
-
-    fw47_cen = get_bank("f1_25_new/fw47/Williams_FW47_F1_25_Sound_v1.0/Centered/williams_fw47.bank")
-    fw47_spl = get_bank("f1_25_new/fw47/Williams_FW47_F1_25_Sound_v1.0/Split/williams_fw47.bank")
-    sf25_f25 = get_bank("f1_25_new/sf25_f25/Ferrari_SF25_F1_25_Sound_v1.0/ferrari_sf25.bank")
-    rb21_f25 = get_bank("f1_25_new/rb21_f25/RB21_Honda_F1_25_Sound_v1.0/redbull_rb21.bank")
-    mcl39_cen = get_bank("f1_25_new/mcl39_f25/McLaren_MCL39_F1_25_Sound_v1.0/Centered/mclaren_mcl39.bank")
-    mcl39_spl = get_bank("f1_25_new/mcl39_f25/McLaren_MCL39_F1_25_Sound_v1.0/Split/mclaren_mcl39.bank")
-    a525_cen = get_bank("f1_25_new/a525_f25/Alpine_A525_F1_25_Sound_v1.0/Centered/alpine_a525.bank")
-    a525_spl = get_bank("f1_25_new/a525_f25/Alpine_A525_F1_25_Sound_v1.0/Split/alpine_a525.bank")
-    fa26_merc = get_bank("vrc_fa26/payload/content/cars/vrc_formula_alpha_2026_csp/extension/data_override/audio/teams/mercedes/mercedes_w17_f125.bank")
-    fa26_ferr = get_bank("vrc_fa26/payload/content/cars/vrc_formula_alpha_2026_csp/extension/data_override/audio/teams/ferrari/ferrari_sf26_f125.bank")
-    fa26_rbr = get_bank("vrc_fa26/payload/content/cars/vrc_formula_alpha_2026_csp/extension/data_override/audio/teams/red_bull/redbull_rb22_f125.bank")
-    fa26_hon = get_bank("vrc_fa26/payload/content/cars/vrc_formula_alpha_2026_csp/extension/data_override/audio/teams/aston_martin/aston_martin_amr26_f125.bank")
-    fa26_aud = get_bank("vrc_fa26/payload/content/cars/vrc_formula_alpha_2026_csp/extension/data_override/audio/teams/audi/audi_r26_f125.bank")
-
-    # Genuine transmission / gearbox whine stems & FA26 turbo / BOV flutter
-    rb21_trans = extract_best_trans(rb21_f25, default_root_mps=61.1)
-    fw47_trans = extract_split_gearbox_whine(fw47_spl, root_mps=54.0) or rb21_trans
-    mcl39_trans = extract_split_gearbox_whine(mcl39_spl, root_mps=54.0) or rb21_trans
-    a525_trans = extract_split_gearbox_whine(a525_spl, root_mps=54.0) or rb21_trans
-    sf25_trans = rb21_trans
-
-    shared_turbo_raw = extract_subsong_by_name(fa26_merc, "turbo")
-    shared_turbo = (
-        level_to_rms(
-            apply_biquads(
-                trim_steady_loop(shared_turbo_raw, target_s=DEFAULT_LOOP_TARGET_S),
-                [{"type": "highpass", "hz": 650.0}, {"type": "lowpass", "hz": 4400.0, "q": 0.707}],
-            ),
-            0.068,
-            max_peak=0.35,
-            max_boost=2.4,
-        )
-        if shared_turbo_raw is not None
-        else None
+    known_crcs = build_fsb5_vorbis_table(
+        args.repo_root / "app/src/main/assets/fsb5_vorbis_setups.zbin",
+        args.repo_root / "references/python-fsb5",
     )
-    shared_flutter_raw = extract_subsong_by_name(fa26_merc, "flutter_4")
-    shared_bov = make_bov_from_flutter(shared_flutter_raw) if shared_flutter_raw is not None else None
 
-    raw_stems: list[tuple[int, int, int, int, float, float, float, float, float, float, np.ndarray]] = []
-    pu_metas: list[tuple[float, float, float, float, float, float]] = []
-
-    def add_layer(pu_id: int, view: int, role: int, bands: list[dict]) -> None:
-        for b in bands:
-            raw_stems.append((
-                pu_id, view, role, int(b["flags"]), float(b["root"]), 1.0,
-                float(b["w_min"]), float(b["w_fin"]), float(b["w_fout"]), float(b["w_max"]), b["pcm"],
-            ))
-
-    def add_aux(pu_id: int, trans: tuple[np.ndarray, float] | None, gear_up: list[np.ndarray],
-                gear_dn: list[np.ndarray], pops: list[np.ndarray], is_2026: bool,
-                limiter: tuple[np.ndarray, float] | None = None,
-                add_turbo: bool = True, add_mguk: bool = True) -> None:
-        if trans is not None:
-            tr_pcm, tr_root = trans
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_TRANSMISSION, FLAG_LOOP, tr_root, 1.0, 0.0, 0.0, 0.0, 0.0, tr_pcm))
-            if add_mguk:
-                raw_stems.append((pu_id, VIEW_SHARED, ROLE_MGUK, FLAG_LOOP, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, make_mguk_from_trans(tr_pcm, is_2026)))
-        if add_turbo and shared_turbo is not None:
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_TURBO, FLAG_LOOP, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, shared_turbo))
-        if is_2026 and shared_bov is not None:
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_BOV, 0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, shared_bov))
-        if limiter is not None:
-            lim_pcm, lim_root = limiter
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_LIMITER, FLAG_LOOP, lim_root, 1.0, 0.0, 0.0, 0.0, 0.0, lim_pcm))
-        for w in gear_up[:4]:
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_GEAR_UP, 0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, w))
-        for w in gear_dn[:4]:
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_GEAR_DOWN, 0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, w))
-        for w in pops[:6]:
-            raw_stems.append((pu_id, VIEW_SHARED, ROLE_BACKFIRE, 0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, w))
-
-    # Pre-extract crisp exhaust backfire & downshift impact libraries for authentic downshift bite
-    merc_pops = extract_vrc_backfires(fa26_merc, max_count=4, target_rms=0.056, max_s=0.18, max_peak=0.42)
-    ferr_pops = extract_vrc_backfires(fa26_ferr, max_count=4, target_rms=0.060, max_s=0.19, max_peak=0.44)
-    rbr_pops  = extract_vrc_backfires(fa26_rbr,  max_count=4, target_rms=0.064, max_s=0.19, max_peak=0.45)
-    aud_pops  = extract_vrc_backfires(fa26_aud,  max_count=4, target_rms=0.060, max_s=0.19, max_peak=0.44)
-
-    # ── PU 0: 2023 Mercedes PU (Williams FW47 F1 25 coherent bus -> curated 8-anchor INT + shared) ──
-    fw_off_raw = curate_smooth_anchors(extract_f125_coherent_layer(fw47_cen, False, preferred_buses=("4040bbad",), companion_buses=("d3d728f4",)), target_anchors=8)
-    fw_on_raw  = curate_smooth_anchors(extract_f125_coherent_layer(fw47_cen, True,  preferred_buses=("84e71771",), companion_buses=("d30c0487", "2d017ea9")), target_anchors=8)
-    fw_int_on, fw_int_off = normalize_layer_pair(fw_on_raw, fw_off_raw)
-    fw_gear_up = extract_oneshots(fw47_cen, ("turbo",), max_count=4, target_rms=0.048, max_s=0.08, hp_hz=45.0, min_cent_hz=850.0, max_peak=0.38, max_boost=3.2, param_names=("gear",))
-    fw_gear_dn = extract_oneshots(fw47_cen, ("gear_int",), max_count=1, target_rms=0.062, max_s=0.26, hp_hz=38.0, max_peak=0.44, max_boost=3.8)
-    add_layer(0, VIEW_INT, ROLE_ENGINE_ON, fw_int_on)
-    add_layer(0, VIEW_INT, ROLE_ENGINE_OFF, fw_int_off)
-    add_aux(0, None, fw_gear_up, fw_gear_dn, merc_pops, False, add_turbo=False, add_mguk=False)
-    pu_metas.append((3950.0, 11800.0, 12550.0, 12650.0, 0.36, 0.90))
-    print(f"Built PU 0 (23_MERCEDES_FW47): int=({len(fw_int_on)}/{len(fw_int_off)}) up={len(fw_gear_up)} dn={len(fw_gear_dn)} pops={len(merc_pops)}")
-
-    # ── PU 1: 2023 Ferrari PU (Ferrari SF25 F1 25 coherent bus -> curated 8-anchor INT + shared) ──
-    sf_off_raw = curate_smooth_anchors(extract_f125_coherent_layer(sf25_f25, False, preferred_buses=("c6351209",), companion_buses=("7c3d54c0",)), target_anchors=8)
-    sf_on_raw  = curate_smooth_anchors(extract_f125_coherent_layer(sf25_f25, True,  preferred_buses=("97b1b99d",), companion_buses=("1bfbca93",)), target_anchors=8)
-    sf_int_on, sf_int_off = normalize_layer_pair(sf_on_raw, sf_off_raw)
-    sf_gear_up = extract_oneshots(sf25_f25, ("turbo",), max_count=4, target_rms=0.048, max_s=0.10, hp_hz=45.0, min_cent_hz=1200.0, max_peak=0.38, max_boost=3.2, param_names=("gear",))
-    sf_gear_dn = extract_oneshots(sf25_f25, ("gear_int",), max_count=4, target_rms=0.064, max_s=0.38, hp_hz=38.0, max_peak=0.44, max_boost=3.8)
-    add_layer(1, VIEW_INT, ROLE_ENGINE_ON, sf_int_on)
-    add_layer(1, VIEW_INT, ROLE_ENGINE_OFF, sf_int_off)
-    add_aux(1, None, sf_gear_up, sf_gear_dn, ferr_pops, False, add_turbo=False, add_mguk=False)
-    pu_metas.append((3950.0, 11800.0, 12550.0, 12650.0, 0.36, 0.90))
-    print(f"Built PU 1 (23_FERRARI_SF25_F25): int=({len(sf_int_on)}/{len(sf_int_off)}) up={len(sf_gear_up)} dn={len(sf_gear_dn)} pops={len(ferr_pops)}")
-
-    # ── PU 2: 2023 Honda RBPT PU (RB21 Honda F1 25 coherent bus -> curated 8-anchor + stutter thuds) ──
-    rb_off_raw = curate_smooth_anchors(extract_f125_coherent_layer(rb21_f25, False, preferred_buses=("2b6244b0",)), target_anchors=8)
-    rb_on_raw  = curate_smooth_anchors(extract_f125_coherent_layer(rb21_f25, True,  preferred_buses=("24166085",)), target_anchors=8)
-    rb_int_on, rb_int_off = normalize_layer_pair(rb_on_raw, rb_off_raw)
-    rb_gear_up  = extract_oneshots(rb21_f25, ("turbo",), max_count=4, target_rms=0.052, max_s=0.09, hp_hz=45.0, min_cent_hz=1200.0, max_peak=0.38, max_boost=3.2, param_names=("gear",))
-    rb_ug_thuds = extract_oneshots(rb21_f25, ("turbo",), max_count=4, target_rms=0.068, max_s=0.06, min_s=0.020, hp_hz=35.0, max_peak=0.46, max_boost=4.0, param_names=("ug",))
-    rb_pops     = (rb_ug_thuds[:3] + rbr_pops[:3])
-    add_layer(2, VIEW_INT, ROLE_ENGINE_ON, rb_int_on)
-    add_layer(2, VIEW_INT, ROLE_ENGINE_OFF, rb_int_off)
-    add_aux(2, None, rb_gear_up, rb_ug_thuds, rb_pops, False, add_turbo=False, add_mguk=False)
-    pu_metas.append((3950.0, 11800.0, 12550.0, 12650.0, 0.36, 0.90))
-    print(f"Built PU 2 (23_HONDA_RB21_F25): int=({len(rb_int_on)}/{len(rb_int_off)}) up={len(rb_gear_up)} thuds={len(rb_ug_thuds)} pops={len(rb_pops)}")
-
-    # ── PU 3: 2023 McLaren PU (MCL39 clean buses ffdc64c3/7ce2fb69, skipping screech/1s sub#40/#28/#65/#149/#197) ──
-    mc_skip = (40, 28, 65, 149, 197)
-    mc_off_raw = extract_f125_coherent_layer(mcl39_cen, False, preferred_buses=("886d2fe6",), companion_buses=("bbef0ab9",), skip_sub_ids=mc_skip)
-    mc_on_bridged = bridge_missing_rungs(
-        extract_f125_coherent_layer(mcl39_cen, True, preferred_buses=("ffdc64c3", "7ce2fb69"), companion_buses=("94ad7521", "ba9fdbb2", "5e2592c6"), skip_sub_ids=mc_skip),
-        mc_off_raw,
-        max_fill_rpm=6300.0,
-    )
-    mc_off_raw = curate_smooth_anchors(mc_off_raw, target_anchors=8)
-    mc_on_raw  = curate_smooth_anchors(mc_on_bridged, target_anchors=8)
-    mc_int_on, mc_int_off = normalize_layer_pair(mc_on_raw, mc_off_raw)
-    mc_gear_up = extract_oneshots(mcl39_cen, ("turbo",), max_count=4, target_rms=0.048, max_s=0.08, hp_hz=45.0, max_peak=0.38, max_boost=3.2, param_names=("gear",))
-    mc_gear_dn = extract_oneshots(mcl39_cen, ("gear_int",), max_count=3, target_rms=0.062, max_s=0.36, hp_hz=38.0, max_peak=0.44, max_boost=3.8)
-    add_layer(3, VIEW_INT, ROLE_ENGINE_ON, mc_int_on)
-    add_layer(3, VIEW_INT, ROLE_ENGINE_OFF, mc_int_off)
-    add_aux(3, None, mc_gear_up, mc_gear_dn, merc_pops, False, add_turbo=False, add_mguk=False)
-    pu_metas.append((3950.0, 11800.0, 12550.0, 12650.0, 0.36, 0.90))
-    print(f"Built PU 3 (23_MCLAREN_MCL39_F25): int=({len(mc_int_on)}/{len(mc_int_off)}) up={len(mc_gear_up)} dn={len(mc_gear_dn)} pops={len(merc_pops)}")
-
-    # ── PU 4: 2023 Renault PU (Alpine A525 F1 25 coherent Gear3 bus -> curated 8-anchor + dgh/gear_int) ──
-    al_off_raw = curate_smooth_anchors(extract_f125_coherent_layer(a525_cen, False, preferred_buses=("1786ec8e",), companion_buses=("857fc445",)), target_anchors=8)
-    al_on_raw  = curate_smooth_anchors(extract_f125_coherent_layer(a525_cen, True,  preferred_buses=("19bc4008",), companion_buses=("b60a617c",)), target_anchors=8)
-    al_int_on, al_int_off = normalize_layer_pair(al_on_raw, al_off_raw)
-    al_dgh     = extract_oneshots(a525_cen, ("turbo",), max_count=4, target_rms=0.052, max_s=0.16, hp_hz=45.0, max_peak=0.40, max_boost=3.4, param_names=("dgh",))
-    al_gear_dn = extract_oneshots(a525_cen, ("gear_int",), max_count=1, target_rms=0.064, max_s=0.32, hp_hz=38.0, max_peak=0.44, max_boost=3.8) + al_dgh[:2]
-    add_layer(4, VIEW_INT, ROLE_ENGINE_ON, al_int_on)
-    add_layer(4, VIEW_INT, ROLE_ENGINE_OFF, al_int_off)
-    add_aux(4, None, al_dgh, al_gear_dn, aud_pops, False, add_turbo=False, add_mguk=False)
-    pu_metas.append((3950.0, 11800.0, 12550.0, 12650.0, 0.36, 0.90))
-    print(f"Built PU 4 (23_RENAULT_A525_F25): int=({len(al_int_on)}/{len(al_int_off)}) up={len(al_dgh)} dn={len(al_gear_dn)} pops={len(aud_pops)}")
-
-    # ── PU 5..9: 2026 Active Aero (VRC FA26 — FMOD-faithful wider windows, shared phase-locked idle, INT + shared) ──
-    fa26_specs = [
-        (5, "26_MERCEDES_W17", fa26_merc, 0.058, fw_gear_dn),
-        (6, "26_FERRARI_SF26", fa26_ferr, 0.060, sf_gear_dn[:2]),
-        (7, "26_REDBULL_RB22", fa26_rbr,  0.066, rb_ug_thuds[:3]),
-        (8, "26_HONDA_AMR26",  fa26_hon,  0.064, rb_ug_thuds[:3]),
-        (9, "26_AUDI_R26",     fa26_aud,  0.058, al_gear_dn[:2]),
+    dl = args.downloads_dir
+    f125_specs = [
+        (
+            0, "23_MERCEDES_FW47",
+            dl / "Williams_FW47_F1_25_Sound_v1.0.zip", "williams_fw47.bank", True,
+            {"turbo": (1.0, MIX_CENTERED_LR), "gear_int": (0.90, MIX_STEREO)},
+            2.15,
+        ),
+        (
+            1, "23_FERRARI_SF25",
+            dl / "Ferrari_SF25_F1_25_Sound_v1.0.zip", "ferrari_sf25.bank", False,
+            {"turbo": (0.70, MIX_STEREO), "wind": (0.70, MIX_STEREO), "gear_int": (0.90, MIX_STEREO)},
+            2.10,
+        ),
+        (
+            2, "23_HONDA_RB21",
+            dl / "RB21_Honda_F1_25_Sound_v1.0.zip", "redbull_rb21.bank", False,
+            {"turbo": (0.70, MIX_STEREO), "transmission": (0.35, MIX_STEREO)},
+            2.08,
+        ),
+        (
+            3, "23_MCLAREN_MCL39",
+            dl / "McLaren_MCL39_F1_25_Sound_v1.0.zip", "mclaren_mcl39.bank", True,
+            {"turbo": (1.0, MIX_CENTERED_LR), "gear_int": (0.80, MIX_STEREO)},
+            2.30,
+        ),
+        (
+            4, "23_RENAULT_A525",
+            dl / "Alpine_A525_F1_25_Sound_v1.0.zip", "alpine_a525.bank", True,
+            {"turbo": (1.0, MIX_CENTERED_LR), "gear_int": (0.90, MIX_STEREO)},
+            2.05,
+        ),
     ]
-    for pu_id, label, bank_obj, pop_rms, fa_dn in fa26_specs:
-        on_raw  = extract_vrc_style_layer(bank_obj, "engine_int", True)
-        off_raw = extract_vrc_style_layer(bank_obj, "engine_int", False)
-        for arr in (on_raw, off_raw):
-            for b in arr:
-                if b["root"] <= 4300.0:
-                    b["flags"] |= FLAG_SHARED_ON_OFF
-            assign_vrc_fmod_windows(arr)
-        int_on, int_off = normalize_layer_pair(on_raw, off_raw)
-        lim = extract_vrc_limiter(bank_obj, "engine_int")
-        fa_pops = extract_vrc_backfires(bank_obj, max_count=4, target_rms=pop_rms, max_s=0.19, max_peak=0.44)
-        add_layer(pu_id, VIEW_INT, ROLE_ENGINE_ON, int_on)
-        add_layer(pu_id, VIEW_INT, ROLE_ENGINE_OFF, int_off)
-        add_aux(pu_id, rb21_trans, [], fa_dn, fa_pops, True, limiter=lim, add_turbo=True, add_mguk=True)
-        pu_metas.append((4000.0, 11800.0, 12600.0, 12750.0, 0.36, 0.90))
-        print(f"Built PU {pu_id} ({label}): int=({len(int_on)}/{len(int_off)}) dn={len(fa_dn)} pops={len(fa_pops)} lim={lim is not None}")
 
-    if args.codec == "pcm16":
-        print(f"\nPacking {len(raw_stems)} mono/stereo stems -> lossless PCM16 (48 kHz) ...")
-        payloads = [encode_pcm16_bytes(s[10]) for s in raw_stems]
-    else:
-        print(f"\nEncoding {len(raw_stems)} mono/stereo stems -> Ogg Vorbis (q={args.quality}) ...")
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            payloads = list(pool.map(lambda s: encode_vorbis_bytes("ffmpeg", s[10], SAMPLE_RATE, args.quality), raw_stems))
-
-    # Write AENG v3
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    header_size = 24
-    meta_bytes = bytearray()
-    for m in pu_metas:
-        meta_bytes.extend(struct.pack("<6f", *m))
-    tbl_bytes = bytearray()
-    payload_off = header_size + len(meta_bytes) + len(raw_stems) * 40
-    cur_off = payload_off
-
-    for stem, payload_b in zip(raw_stems, payloads):
-        pu_id, view, role, flags, root_val, gain_scale, rmin, rfin, rfout, rmax, pcm = stem
-        tbl_bytes.extend(
-            struct.pack(
-                "<BBBBffIIIffff",
-                pu_id, view, role, flags, root_val, gain_scale,
-                cur_off, len(payload_b), pcm.shape[0],
-                rmin, rfin, rfout, rmax,
-            )
+    builders: list[Fgr4Builder] = []
+    for pu_id, label, zpath, suffix, cfolder, ev_mix, mgain in f125_specs:
+        b = compile_f125_pu(pu_id, label, zpath, suffix, cfolder, ev_mix, mgain, known_crcs)
+        builders.append(b)
+        preload_n = sum(1 for s in b.subsongs if s[3] & SUB_FLAG_PRELOAD)
+        print(
+            f"PU {pu_id} ({label:18s}): params={len(b.params):2d} buses={len(b.buses):3d} "
+            f"cmds={len(b.cmds):3d} waits={len(b.waits):3d} muits={len(b.muits):3d} "
+            f"subs={len(b.subsongs):3d} (preload={preload_n:2d})"
         )
-        cur_off += len(payload_b)
 
-    file_hdr = struct.pack("<4sIIIII", AENG_MAGIC, AENG_VERSION, SAMPLE_RATE, len(pu_metas), len(raw_stems), len(pu_metas))
-    args.out.write_bytes(file_hdr + bytes(meta_bytes) + bytes(tbl_bytes) + b"".join(payloads))
+    fa26_zip = dl / "VRC_FA26_F1_2026_Team_Audio_Mod_Patcher.zip"
+    fa26_prefix = "payload/content/cars/vrc_formula_alpha_2026_csp/extension/data_override/audio/teams/"
+    fa26_specs = [
+        (5, "26_MERCEDES_W17", "mercedes/mercedes_w17_f125.bank", "mercedes/GUIDs.txt", 0.42),
+        (6, "26_FERRARI_SF26", "ferrari/ferrari_sf26_f125.bank", "ferrari/GUIDs.txt", 0.52),
+        (7, "26_REDBULL_RB22", "red_bull/redbull_rb22_f125.bank", "red_bull/GUIDs.txt", 0.53),
+        (8, "26_HONDA_AMR26", "aston_martin/aston_martin_amr26_f125.bank", "aston_martin/GUIDs.txt", 0.79),
+        (9, "26_AUDI_R26", "audi/audi_r26_f125.bank", "audi/GUIDs.txt", 0.58),
+    ]
+
+    with zipfile.ZipFile(fa26_zip) as zf, ThreadPoolExecutor(max_workers=8) as pool:
+        for pu_id, label, brel, grel, headroom in fa26_specs:
+            b = compile_fa26_pu(pu_id, label, zf, fa26_prefix + brel, fa26_prefix + grel, headroom, pool)
+            builders.append(b)
+            print(
+                f"PU {pu_id} ({label:18s}): params={len(b.params):2d} buses={len(b.buses):2d} "
+                f"waits={len(b.waits):2d} muits={len(b.muits):2d} subs={len(b.subsongs):2d} (Vorbis -q8)"
+            )
+
+    # Pack AENG v4 container with 16-byte aligned FGR4 PU blobs
+    blobs = [b.pack_blob() for b in builders]
+    toc_start = 24
+    toc_size = len(builders) * 64
+    cur_off = (toc_start + toc_size + 15) & ~15
+
+    out_chunks = [
+        struct.pack("<4sIIIII", AENG_MAGIC, AENG_VERSION, SAMPLE_RATE, len(builders), 0, 0),
+    ]
+    toc_bytes = bytearray()
+    blob_parts = [b"\x00" * (cur_off - (toc_start + toc_size))]
+    for b, blob in zip(builders, blobs):
+        lbl_bytes = b.label.encode("ascii", "ignore")[:31]
+        lbl_padded = lbl_bytes + b"\x00" * (32 - len(lbl_bytes))
+        toc_bytes.extend(struct.pack(
+            "<QIIffff32s",
+            cur_off, len(blob), b.pu_flags,
+            b.master_gain, b.rpm_smooth_tau_s, b.idle_rpm, b.limit_rpm, lbl_padded,
+        ))
+        pad = (-len(blob)) & 15
+        blob_parts.append(blob + (b"\x00" * pad))
+        cur_off += len(blob) + pad
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(b"".join(out_chunks) + bytes(toc_bytes) + b"".join(blob_parts))
     mb = args.out.stat().st_size / 1048576.0
-    print(f"Wrote AENG v{AENG_VERSION} -> {args.out}: {mb:.2f} MiB, {len(raw_stems)} stems across {len(pu_metas)} PUs.")
+    print(f"\nWrote AENG v{AENG_VERSION} (FGR4) -> {args.out}: {mb:.2f} MiB across {len(builders)} PUs.")
     if mb >= 195.0:
-        raise RuntimeError(f"AENG size {mb:.2f} MiB exceeds 200 MB limit!")
+        raise RuntimeError(f"AENG size {mb:.2f} MiB exceeds 195 MiB safety ceiling!")
 
 
 if __name__ == "__main__":

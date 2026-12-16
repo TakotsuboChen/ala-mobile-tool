@@ -2,6 +2,7 @@
 // Build on host only with -DFMOD_HOST_TEST (NOT part of Android CMakeLists.txt).
 #include "engine_sound_hook.h"
 #include "fmod_bank_loader.h"
+#include "fmod_graph_engine.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -303,14 +304,38 @@ static int run_synthetic_regression(void) {
     return 0;
 }
 
+static bool load_vorbis_setups_default(void) {
+    const char *cands[] = {
+        "app/src/main/assets/fsb5_vorbis_setups.zbin",
+        "../app/src/main/assets/fsb5_vorbis_setups.zbin",
+        "../../app/src/main/assets/fsb5_vorbis_setups.zbin",
+    };
+    for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        FILE *f = fopen(cands[i], "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz > 12) {
+            uint8_t *buf = (uint8_t *) malloc((size_t) sz);
+            if (buf && fread(buf, 1, (size_t) sz, f) == (size_t) sz) {
+                bool ok = fmod_bank_init_vorbis_setups(buf, (size_t) sz);
+                free(buf);
+                fclose(f);
+                if (ok) return true;
+                continue;
+            }
+            free(buf);
+        }
+        fclose(f);
+    }
+    return false;
+}
+
 static int run_real_pu3_regression(const char *aeng_path) {
+    (void) load_vorbis_setups_default();
     if (!fmod_bank_register_aeng_mmap(aeng_path, 0u, 0u)) {
         fprintf(stderr, "[FAIL] unable to mmap %s\n", aeng_path);
-        return 1;
-    }
-    f1_voice_bank_t *bank = fmod_bank_decode_aeng_pu(3);
-    if (!bank) {
-        fprintf(stderr, "[FAIL] unable to decode PU 3\n");
         return 1;
     }
 
@@ -327,7 +352,90 @@ static int run_real_pu3_regression(const char *aeng_path) {
         free(mono);
         free(fft_re);
         free(fft_im);
-        fmod_bank_free(bank);
+        return 1;
+    }
+
+    if (fmod_bank_get_aeng_version() == AENG_V4_VERSION) {
+        size_t aeng_sz = 0;
+        const uint8_t *blob = fmod_bank_get_aeng_blob(&aeng_sz);
+        fgr4_engine_t *eng = fgr4_engine_create(blob, aeng_sz, 3, (float) sr);
+        if (!eng) {
+            fprintf(stderr, "[FAIL] unable to create FGR4 PU 3 engine\n");
+            free(mono); free(fft_re); free(fft_im);
+            return 1;
+        }
+        fgr4_engine_set_sync_decode(eng, true);
+
+        fgr4_telem_t ft = {
+            .alive = true,
+            .gear_raw = 9,
+            .speed_mps = 83.2f,
+            .raw_rpm = 12300.0f,
+            .throttle = 1.0f,
+            .throttle_input = 1.0f,
+            .rev_limiter_rpm = 15000.0f,
+            .user_vol = 1.0f,
+            .is_shifting = false,
+            .centered_mix = false,
+        };
+        float stereo_buf[480 * 2];
+        int nan_count = 0;
+        int clip_count = 0;
+        double sum_sq = 0.0;
+
+        for (int k = 0; k < warmup_blks; k++) {
+            fgr4_engine_process(eng, stereo_buf, blk_frames, 2, (float) sr, &ft);
+            for (int i = 0; i < blk_frames * 2; i++) {
+                if (!isfinite(stereo_buf[i])) nan_count++;
+                if (fabsf(stereo_buf[i]) >= 0.9995f) clip_count++;
+            }
+        }
+        for (int k = 0; k < sweep_blks; k++) {
+            float u = (float) k / (float) (sweep_blks - 1);
+            ft.raw_rpm = 12300.0f + u * (13760.0f - 12300.0f);
+            ft.speed_mps = 83.2f + u * (93.1f - 83.2f);
+            fgr4_engine_process(eng, stereo_buf, blk_frames, 2, (float) sr, &ft);
+            for (int i = 0; i < blk_frames; i++) {
+                float l = stereo_buf[2 * i];
+                float r = stereo_buf[2 * i + 1];
+                if (!isfinite(l) || !isfinite(r)) nan_count++;
+                if (fabsf(l) >= 0.9995f || fabsf(r) >= 0.9995f) clip_count++;
+                mono[k * blk_frames + i] = 0.5f * (l + r);
+                sum_sq += 0.5 * ((double) l * l + (double) r * r);
+            }
+        }
+
+        const int win = 8192;
+        const int hop = 4800;
+        const int n_steps = (total_samples - win) / hop + 1;
+        double max_diff = 0.0;
+        for (int i = 1; i < total_samples; i++) {
+            double d = fabs((double) mono[i] - (double) mono[i - 1]);
+            if (d > max_diff) max_diff = d;
+        }
+        double rms = sqrt(sum_sq / (double) total_samples);
+        fgr4_diag_t diag;
+        fgr4_engine_get_diag(eng, &diag);
+
+        printf("[REAL FGR4 PU3 g=8] steps=%d nan=%d clips=%d rms=%.4f max_ds=%.4f pk=%.4f voices=%d\n",
+               n_steps, nan_count, clip_count, rms, max_diff, diag.last_peak, diag.active_voices);
+
+        fgr4_engine_free(eng);
+        free(mono);
+        free(fft_re);
+        free(fft_im);
+        if (nan_count != 0 || clip_count != 0 || rms < 0.03 || max_diff > 0.65) {
+            fprintf(stderr, "[FAIL] real FGR4 PU3 continuity regression failed\n");
+            return 1;
+        }
+        printf("[PASS] real FGR4 PU3 mid-loop slow sweep\n");
+        return 0;
+    }
+
+    f1_voice_bank_t *bank = fmod_bank_decode_aeng_pu(3);
+    if (!bank) {
+        fprintf(stderr, "[FAIL] unable to decode PU 3\n");
+        free(mono); free(fft_re); free(fft_im);
         return 1;
     }
 

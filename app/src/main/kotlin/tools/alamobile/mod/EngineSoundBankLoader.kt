@@ -200,6 +200,21 @@ object EngineSoundBankLoader {
     }
 
     private fun loadBuiltinAengBank(context: Context?): Boolean {
+        val overrideFiles = buildList {
+            if (context != null) {
+                runCatching { File(Logger.gameMediaDir(context), "engine_sounds/$GAME_ASSET_BANK_NAME") }
+                    .getOrNull()?.let(::add)
+            }
+            add(File("/sdcard/Android/media/com.Takotsubo.AlamobileFormula/engine_sounds/$GAME_ASSET_BANK_NAME"))
+        }
+        for (file in overrideFiles) {
+            if (file.isFile && file.length() in 64L..MAX_BUILTIN_BANK_BYTES) {
+                val ok = NativeBridge.loadEngineSoundBankFile(file.absolutePath, 0L, file.length())
+                Logger.i(TAG, "EngineSoundBankLoader: mmapped media $GAME_ASSET_BANK_NAME (${file.length()} B) ok=$ok")
+                if (ok) return true
+            }
+        }
+
         val sourceApk = context?.applicationInfo?.sourceDir
         if (context != null && !sourceApk.isNullOrEmpty()) {
             try {
@@ -216,21 +231,6 @@ object EngineSoundBankLoader {
                 }
             } catch (e: Throwable) {
                 Logger.w(TAG, "EngineSoundBankLoader: openFd($GAME_ASSET_BANK_NAME) skipped: ${e.message}")
-            }
-        }
-
-        val overrideFiles = buildList {
-            if (context != null) {
-                runCatching { File(Logger.gameMediaDir(context), "engine_sounds/$GAME_ASSET_BANK_NAME") }
-                    .getOrNull()?.let(::add)
-            }
-            add(File("/sdcard/Android/media/com.Takotsubo.AlamobileFormula/engine_sounds/$GAME_ASSET_BANK_NAME"))
-        }
-        for (file in overrideFiles) {
-            if (file.isFile && file.length() in 64L..MAX_BUILTIN_BANK_BYTES) {
-                val ok = NativeBridge.loadEngineSoundBankFile(file.absolutePath, 0L, file.length())
-                Logger.i(TAG, "EngineSoundBankLoader: mmapped media $GAME_ASSET_BANK_NAME (${file.length()} B) ok=$ok")
-                if (ok) return true
             }
         }
 

@@ -8,14 +8,14 @@ import org.junit.Test
 import tools.alamobile.mod.config.ModConfig
 import tools.alamobile.mod.util.CarCatalog
 import java.io.File
-import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class EngineSoundAssetAndConfigTest {
 
     @Test
-    fun `soundbank v3 is decoupled from module assets and vorbis table matches native loader contract`() {
+    fun `soundbank v4 is decoupled from module assets and vorbis table matches native loader contract`() {
         // Soundbank payload belongs in Ala Mobile Pro 8.1.0 Fix 2 APK, never in the Xposed module APK.
         val moduleAengCandidates = listOf(
             File("src/main/assets/f1_pu_banks.aeng"),
@@ -26,33 +26,44 @@ class EngineSoundAssetAndConfigTest {
             moduleAengCandidates.any { it.exists() },
         )
 
-        // When Fix 2 staging tree exists locally, validate the AENG v3 header contract & <200 MB ceiling.
+        // When Fix 2 staging tree exists locally, validate the AENG v4 (FGR4) header + 10 PU TOCs & <200 MB ceiling.
         val fix2AengCandidates = listOf(
             File("../build/v8.1.0-official/v8.1.0-fix2-dec/assets/f1_pu_banks.aeng"),
             File("build/v8.1.0-official/v8.1.0-fix2-dec/assets/f1_pu_banks.aeng"),
         )
         fix2AengCandidates.firstOrNull { it.exists() }?.let { aengFile ->
-            assertTrue("expected AENG <= 200 MB, got ${aengFile.length()}", aengFile.length() <= 200L * 1024L * 1024L)
-            val hdr = ByteArray(24)
-            FileInputStream(aengFile).use { fis ->
-                var off = 0
-                while (off < hdr.size) {
-                    val n = fis.read(hdr, off, hdr.size - off)
-                    assertTrue("short AENG header read at $off", n > 0)
-                    off += n
+            val fileLen = aengFile.length()
+            assertTrue("expected AENG <= 200 MB, got $fileLen", fileLen <= 200L * 1024L * 1024L)
+            RandomAccessFile(aengFile, "r").use { raf ->
+                val hdr = ByteArray(24)
+                raf.readFully(hdr)
+                val buf = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+                val magic = ByteArray(4).also { buf.get(it) }
+                assertEquals("AENG", String(magic, Charsets.US_ASCII))
+                assertEquals(4, buf.int) // version 4 (FGR4 compiled FMOD Studio graphs)
+                assertEquals(48000, buf.int)
+                val numPu = buf.int
+                buf.int // reserved0
+                buf.int // reserved1
+                assertEquals(10, numPu)
+
+                val tocBytes = ByteArray(numPu * 64)
+                raf.readFully(tocBytes)
+                val tBuf = ByteBuffer.wrap(tocBytes).order(ByteOrder.LITTLE_ENDIAN)
+                val tocEnd = 24L + numPu * 64L
+                val blobMagic = ByteArray(4)
+                for (pu in 0 until numPu) {
+                    val blobOff = tBuf.long
+                    val blobSz = tBuf.int.toLong() and 0xFFFF_FFFFL
+                    tBuf.position(tBuf.position() + 52) // skip flags(4) + 4 floats(16) + label(32)
+                    assertTrue("PU $pu blobOff=$blobOff < tocEnd=$tocEnd", blobOff >= tocEnd)
+                    assertTrue("PU $pu blobSz=$blobSz too small", blobSz >= 96L)
+                    assertTrue("PU $pu out of bounds ($blobOff + $blobSz > $fileLen)", blobOff + blobSz <= fileLen)
+                    raf.seek(blobOff)
+                    raf.readFully(blobMagic)
+                    assertEquals("FGR4", String(blobMagic, Charsets.US_ASCII))
                 }
             }
-            val buf = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
-            val magic = ByteArray(4).also { buf.get(it) }
-            assertEquals("AENG", String(magic, Charsets.US_ASCII))
-            assertEquals(3, buf.int) // version 3 (lossless PCM1/PCM2 & Vorbis stems + PU calibration)
-            assertEquals(48000, buf.int)
-            val numPu = buf.int
-            val numEntries = buf.int
-            val numMeta = buf.int
-            assertEquals(10, numPu)
-            assertEquals(10, numMeta)
-            assertTrue("expected >= 180 stems across 10 PUs, got $numEntries", numEntries >= 180)
         }
 
         // Check FSB5 Vorbis setup lookup asset too (stays in module APK for external .bank decoding)

@@ -16,6 +16,7 @@ extern "C" {
 #define AENG_MAGIC_3 'G'
 #define AENG_V2_VERSION 2u
 #define AENG_V3_VERSION 3u
+#define AENG_V4_VERSION 4u
 
 #define AENG_PU_COUNT 10
 #define BANK_SAMPLE_RATE 48000.0f
@@ -124,9 +125,28 @@ bool fmod_bank_init_vorbis_setups(const uint8_t *zbin_data, size_t zbin_size);
 // Registers the built-in AENG v2/v3 blob in immutable heap memory (lazy per-PU decode).
 bool fmod_bank_register_aeng(const uint8_t *aeng_data, size_t aeng_size);
 
-// Maps a Stored (uncompressed) built-in AENG v2/v3 file or APK asset slice via read-only mmap
+// Maps a Stored (uncompressed) built-in AENG v2/v3/v4 file or APK asset slice via read-only mmap
 // so lazy per-PU decoding incurs near-zero anonymous RAM overhead.
 bool fmod_bank_register_aeng_mmap(const char *path, size_t offset, size_t length);
+
+// Returns active registered AENG container version (0 if none loaded).
+uint32_t fmod_bank_get_aeng_version(void);
+
+// Returns immutable backing pointer and byte length of registered AENG container.
+const uint8_t *fmod_bank_get_aeng_blob(size_t *out_size);
+
+// Decodes an FSB5 Vorbis subsong or raw Ogg Vorbis stream into a wrap-padded 48 kHz interleaved
+// int16_t buffer preserving native mono/stereo channels (or pre-downmixing to mono when
+// downmix_mono=true via l*mix_l + r*mix_r). Valid frames start at ptr + (*out_channels),
+// with [-1] and [frames .. frames+2] wrap-padded for Catmull-Rom cubic interpolation; free() when done.
+int16_t *fmod_decode_fsb5_vorbis_i16_48k(const uint8_t *stream_data, size_t stream_len,
+                                         int channels, int rate, uint32_t total_samples,
+                                         uint32_t setup_crc32, bool is_loop,
+                                         bool downmix_mono, float mix_l, float mix_r,
+                                         int *out_frames, int *out_channels);
+int16_t *fmod_decode_ogg_vorbis_i16_48k(const uint8_t *ogg_bytes, size_t ogg_len, bool is_loop,
+                                        bool downmix_mono, float mix_l, float mix_r,
+                                        int *out_frames, int *out_channels);
 
 // Decodes a single built-in PU (0..9) from registered AENG blob into a new voice bank.
 f1_voice_bank_t *fmod_bank_decode_aeng_pu(int pu_id);

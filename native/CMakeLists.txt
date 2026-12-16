@@ -39,6 +39,7 @@ add_library(
     src/aliv_crypto.c
     src/livery_hook.c
     src/fmod_bank_loader.c
+    src/fmod_graph_engine.c
     src/aaudio_output.c
     src/engine_sound_hook.c
     third_party/stb_vorbis.c
@@ -46,6 +47,7 @@ add_library(
 
 set_source_files_properties(
     src/fmod_bank_loader.c
+    src/fmod_graph_engine.c
     src/aaudio_output.c
     src/engine_sound_hook.c
     third_party/stb_vorbis.c

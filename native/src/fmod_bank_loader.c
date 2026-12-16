@@ -444,6 +444,80 @@ static bool decode_ogg_vorbis_48k(const uint8_t *ogg_bytes, size_t ogg_len,
     return true;
 }
 
+static inline int16_t float_to_i16_clamped(float v) {
+    if (v > 1.0f) v = 1.0f;
+    else if (v < -1.0f) v = -1.0f;
+    long iv = lrintf(v * 32767.0f);
+    if (iv > 32767L) iv = 32767L;
+    else if (iv < -32767L) iv = -32767L;
+    return (int16_t) iv;
+}
+
+static int16_t *pack_wrap_padded_i16(const float *l, const float *r, int frames, bool is_loop,
+                                     bool downmix_mono, float mix_l, float mix_r,
+                                     int *out_frames, int *out_channels) {
+    if (!l || frames < 16) return NULL;
+    const bool flatten_mono = downmix_mono || (r == NULL);
+    const int ch = flatten_mono ? 1 : 2;
+    int16_t *buf = (int16_t *) calloc((size_t) (frames + 4) * (size_t) ch, sizeof(int16_t));
+    if (!buf) return NULL;
+    int16_t *s = buf + ch;
+    if (ch == 1) {
+        if (downmix_mono && r != NULL) {
+            for (int i = 0; i < frames; i++) {
+                s[i] = float_to_i16_clamped(l[i] * mix_l + r[i] * mix_r);
+            }
+        } else if (downmix_mono) {
+            const float gain = mix_l + mix_r;
+            for (int i = 0; i < frames; i++) {
+                s[i] = float_to_i16_clamped(l[i] * gain);
+            }
+        } else {
+            for (int i = 0; i < frames; i++) {
+                s[i] = float_to_i16_clamped(l[i]);
+            }
+        }
+        s[-1] = is_loop ? s[frames - 1] : 0;
+        s[frames + 0] = is_loop ? s[0] : 0;
+        s[frames + 1] = is_loop ? s[1 % frames] : 0;
+        s[frames + 2] = is_loop ? s[2 % frames] : 0;
+    } else {
+        for (int i = 0; i < frames; i++) {
+            s[(size_t) i * 2u + 0u] = float_to_i16_clamped(l[i]);
+            s[(size_t) i * 2u + 1u] = float_to_i16_clamped(r[i]);
+        }
+        int p1 = 1 % frames;
+        int p2 = 2 % frames;
+        s[-2] = is_loop ? s[(size_t) (frames - 1) * 2u + 0u] : 0;
+        s[-1] = is_loop ? s[(size_t) (frames - 1) * 2u + 1u] : 0;
+        s[(size_t) frames * 2u + 0u] = is_loop ? s[0] : 0;
+        s[(size_t) frames * 2u + 1u] = is_loop ? s[1] : 0;
+        s[(size_t) (frames + 1) * 2u + 0u] = is_loop ? s[(size_t) p1 * 2u + 0u] : 0;
+        s[(size_t) (frames + 1) * 2u + 1u] = is_loop ? s[(size_t) p1 * 2u + 1u] : 0;
+        s[(size_t) (frames + 2) * 2u + 0u] = is_loop ? s[(size_t) p2 * 2u + 0u] : 0;
+        s[(size_t) (frames + 2) * 2u + 1u] = is_loop ? s[(size_t) p2 * 2u + 1u] : 0;
+    }
+    *out_frames = frames;
+    *out_channels = ch;
+    return buf;
+}
+
+int16_t *fmod_decode_ogg_vorbis_i16_48k(const uint8_t *ogg_bytes, size_t ogg_len, bool is_loop,
+                                        bool downmix_mono, float mix_l, float mix_r,
+                                        int *out_frames, int *out_channels) {
+    if (out_frames) *out_frames = 0;
+    if (out_channels) *out_channels = 0;
+    float *l = NULL;
+    float *r = NULL;
+    int n = 0;
+    if (!decode_ogg_vorbis_48k(ogg_bytes, ogg_len, &l, &r, &n)) return NULL;
+    int16_t *packed = pack_wrap_padded_i16(l, r, n, is_loop, downmix_mono, mix_l, mix_r,
+                                           out_frames, out_channels);
+    free(l);
+    free(r);
+    return packed;
+}
+
 static float *decode_ogg_vorbis_mono_48k(const uint8_t *ogg_bytes, size_t ogg_len, int *out_frames) {
     float *l = NULL;
     float *r = NULL;
@@ -492,6 +566,37 @@ static bool parse_aeng_table(const uint8_t *blob, size_t aeng_size,
     uint32_t num_pu = rd_u32(blob + 12);
     uint32_t num_entries = rd_u32(blob + 16);
     uint32_t pu_meta_count = rd_u32(blob + 20);
+    if (version == AENG_V4_VERSION) {
+        if (sr != (uint32_t) BANK_SAMPLE_RATE || num_pu == 0 || num_pu > 32) {
+            BL_LOGE("fmod_bank_register_aeng: bad v4 header sr=%u pu=%u", sr, num_pu);
+            return false;
+        }
+        size_t toc_end = 24u + (size_t) num_pu * 64u;
+        if (toc_end > aeng_size) {
+            BL_LOGE("fmod_bank_register_aeng: truncated v4 TOC");
+            return false;
+        }
+        for (uint32_t p = 0; p < num_pu; p++) {
+            const uint8_t *tp = blob + 24u + (size_t) p * 64u;
+            uint64_t boff = rd_u64(tp + 0);
+            uint32_t bsz = rd_u32(tp + 8);
+            if (boff < toc_end || bsz < 96u || boff > aeng_size || (uint64_t) bsz > aeng_size - boff) {
+                BL_LOGE("fmod_bank_register_aeng: v4 PU %u out of range", p);
+                return false;
+            }
+            if (memcmp(blob + boff, "FGR4", 4) != 0) {
+                BL_LOGE("fmod_bank_register_aeng: v4 PU %u missing FGR4 magic", p);
+                return false;
+            }
+        }
+        for (uint32_t k = 0; k < 32; k++) init_default_pu_meta(&local_meta[k]);
+        out_hdr->version = version;
+        out_hdr->num_pu = num_pu;
+        out_hdr->num_entries = 0u;
+        out_hdr->pu_meta_count = 0u;
+        *out_entries = NULL;
+        return true;
+    }
     if ((version != AENG_V2_VERSION && version != AENG_V3_VERSION) ||
         sr != (uint32_t) BANK_SAMPLE_RATE ||
         num_pu == 0 || num_pu > 32 || num_entries == 0 || num_entries > 4096 ||
@@ -578,6 +683,21 @@ static void commit_aeng_backing(uint8_t *blob, size_t aeng_size, void *mmap_base
     g_aeng_pu_meta_count = (hdr->version == AENG_V3_VERSION) ? hdr->pu_meta_count : 0u;
     memcpy(g_aeng_pu_meta, local_meta, sizeof(aeng_pu_meta_t) * 32u);
     pthread_mutex_unlock(&g_loader_lock);
+}
+
+uint32_t fmod_bank_get_aeng_version(void) {
+    pthread_mutex_lock(&g_loader_lock);
+    uint32_t v = g_aeng_version;
+    pthread_mutex_unlock(&g_loader_lock);
+    return v;
+}
+
+const uint8_t *fmod_bank_get_aeng_blob(size_t *out_size) {
+    pthread_mutex_lock(&g_loader_lock);
+    const uint8_t *p = g_aeng_blob;
+    if (out_size) *out_size = g_aeng_size;
+    pthread_mutex_unlock(&g_loader_lock);
+    return p;
 }
 
 bool fmod_bank_register_aeng(const uint8_t *aeng_data, size_t aeng_size) {
@@ -907,12 +1027,14 @@ static int vorbis_parse_modes(const uint8_t *setup, size_t setup_len, int channe
         if (bits_read(&b, 1)) {
             bits_read(&b, 5);
             uint32_t done = 0;
-            while (done < entries && bits_ok(&b)) {
+            int guard = 0;
+            while (done < entries && guard < 64 && bits_ok(&b)) {
                 int bl = ilog_u32(entries - done);
                 uint32_t run = bits_read(&b, bl);
-                if (run == 0) return -1;
                 done += run;
+                guard++;
             }
+            if (done != entries) return -1;
         } else {
             uint32_t sparse = bits_read(&b, 1);
             for (uint32_t e = 0; e < entries; e++) {
@@ -1080,17 +1202,20 @@ static bool emit_ogg_page(mem_vec_t *out, const uint8_t *lacing, uint8_t nseg,
     return true;
 }
 
-static float *decode_fsb5_vorbis_mono_48k(const uint8_t *stream_data, size_t stream_len,
-                                          int channels, int rate, uint32_t total_samples,
-                                          uint32_t setup_crc32, int *out_frames) {
+static bool reconstruct_fsb5_ogg(const uint8_t *stream_data, size_t stream_len,
+                                 int channels, int rate, uint32_t total_samples,
+                                 uint32_t setup_crc32, mem_vec_t *out_ogg) {
+    out_ogg->buf = NULL;
+    out_ogg->len = 0;
+    out_ogg->cap = 0;
     const vorbis_setup_entry_t *setup = find_vorbis_setup(setup_crc32);
     if (!setup) {
         BL_LOGW("FSB5 Vorbis setup missing for CRC32=0x%08X", setup_crc32);
-        return NULL;
+        return false;
     }
     uint8_t modes[64] = {0};
     int mode_count = vorbis_parse_modes(setup->setup, setup->setup_len, channels, modes, 64);
-    if (mode_count <= 0) return NULL;
+    if (mode_count <= 0) return false;
     int mode_bits = ilog_u32((uint32_t) (mode_count - 1));
     int mode_mask = (1 << mode_bits) - 1;
     const int bs_short = 256;
@@ -1120,7 +1245,7 @@ static float *decode_fsb5_vorbis_mono_48k(const uint8_t *stream_data, size_t str
     uint32_t seq = 0;
 
     uint8_t lac0 = 30;
-    if (!emit_ogg_page(&ogg, &lac0, 1, ident, 30, 0, seq++, 0x02)) { free(ogg.buf); return NULL; }
+    if (!emit_ogg_page(&ogg, &lac0, 1, ident, 30, 0, seq++, 0x02)) { free(ogg.buf); return false; }
 
     // Page 1: comment + setup
     mem_vec_t body1 = {0};
@@ -1142,7 +1267,7 @@ static float *decode_fsb5_vorbis_mono_48k(const uint8_t *stream_data, size_t str
     typedef struct { uint32_t off; uint16_t sz; int64_t gran; } pkt_ref_t;
     size_t max_pkts = stream_len / 4u + 8u;
     pkt_ref_t *pkts = (pkt_ref_t *) malloc(max_pkts * sizeof(pkt_ref_t));
-    if (!pkts) { free(ogg.buf); return NULL; }
+    if (!pkts) { free(ogg.buf); return false; }
 
     size_t pos = 0, np = 0;
     int64_t granule = 0;
@@ -1166,7 +1291,7 @@ static float *decode_fsb5_vorbis_mono_48k(const uint8_t *stream_data, size_t str
     if (np == 0) {
         free(pkts);
         free(ogg.buf);
-        return NULL;
+        return false;
     }
     if (total_samples > 0 && (int64_t) total_samples < pkts[np - 1].gran) {
         pkts[np - 1].gran = (int64_t) total_samples;
@@ -1208,7 +1333,35 @@ static float *decode_fsb5_vorbis_mono_48k(const uint8_t *stream_data, size_t str
     emit_ogg_page(&ogg, lac, nseg, pbody.buf, pbody.len, last_gran, seq++, cont | 0x04);
     free(pbody.buf);
     free(pkts);
+    *out_ogg = ogg;
+    return true;
+}
 
+int16_t *fmod_decode_fsb5_vorbis_i16_48k(const uint8_t *stream_data, size_t stream_len,
+                                         int channels, int rate, uint32_t total_samples,
+                                         uint32_t setup_crc32, bool is_loop,
+                                         bool downmix_mono, float mix_l, float mix_r,
+                                         int *out_frames, int *out_channels) {
+    if (out_frames) *out_frames = 0;
+    if (out_channels) *out_channels = 0;
+    mem_vec_t ogg = {0};
+    if (!reconstruct_fsb5_ogg(stream_data, stream_len, channels, rate, total_samples, setup_crc32, &ogg)) {
+        return NULL;
+    }
+    int16_t *res = fmod_decode_ogg_vorbis_i16_48k(ogg.buf, ogg.len, is_loop,
+                                                   downmix_mono, mix_l, mix_r,
+                                                   out_frames, out_channels);
+    free(ogg.buf);
+    return res;
+}
+
+static float *decode_fsb5_vorbis_mono_48k(const uint8_t *stream_data, size_t stream_len,
+                                          int channels, int rate, uint32_t total_samples,
+                                          uint32_t setup_crc32, int *out_frames) {
+    mem_vec_t ogg = {0};
+    if (!reconstruct_fsb5_ogg(stream_data, stream_len, channels, rate, total_samples, setup_crc32, &ogg)) {
+        return NULL;
+    }
     float *res = decode_ogg_vorbis_mono_48k(ogg.buf, ogg.len, out_frames);
     free(ogg.buf);
     return res;

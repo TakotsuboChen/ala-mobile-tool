@@ -8,6 +8,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 #include "engine_sound_hook.h"
 #include "fmod_bank_loader.h"
+#include "fmod_graph_engine.h"
 #ifndef FMOD_HOST_TEST
 #include "aaudio_output.h"
 #endif
@@ -368,6 +369,9 @@ static f1_voice_bank_t *g_era26_ac_slot = NULL;
 static f1_voice_bank_t *g_default_ac_slot = NULL;
 
 static _Atomic(f1_voice_bank_t *) g_active_bank = NULL;
+static _Atomic(fgr4_engine_t *) g_active_fgr4 = NULL;
+static int g_active_fgr4_pu = -1;
+static _Atomic(int) g_fgr4_dsp_in_flight = 0;
 static atomic_int g_engine_sound_active __attribute__((unused)) = 0; // Single source of truth!
 static atomic_int g_bank_ready = 0;
 
@@ -505,7 +509,27 @@ static void read_telemetry_audio(sound_telem_t *out) {
 }
 
 // ── Background Bank Decoder Worker ──
-static f1_voice_bank_t *resolve_or_decode_bank_locked(int team_idx) {
+static void retire_fgr4_engine(fgr4_engine_t *old_eng) {
+    if (!old_eng) return;
+    for (int i = 0; i < 400; i++) {
+        if (atomic_load_explicit(&g_fgr4_dsp_in_flight, memory_order_acquire) == 0) break;
+        struct timespec ts = { 0, 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    fgr4_engine_free(old_eng);
+}
+
+#ifndef FMOD_HOST_TEST
+static void clear_active_fgr4_for_reload(void) {
+    pthread_mutex_lock(&g_bank_sys_lock);
+    fgr4_engine_t *old_eng = atomic_exchange_explicit(&g_active_fgr4, NULL, memory_order_acq_rel);
+    g_active_fgr4_pu = -1;
+    pthread_mutex_unlock(&g_bank_sys_lock);
+    retire_fgr4_engine(old_eng);
+}
+#endif
+
+static f1_voice_bank_t *resolve_ac_override_locked(int team_idx) {
     if (team_idx < 0 || team_idx >= TEAM_COUNT) team_idx = 0;
     const team_profile_t *tp = &g_team_profiles[team_idx];
 
@@ -553,20 +577,92 @@ static f1_voice_bank_t *resolve_or_decode_bank_locked(int team_idx) {
         free(g_ac_default_raw.guids_txt);
         memset(&g_ac_default_raw, 0, sizeof(g_ac_default_raw));
     }
-
-    // 4. Built-in real-sampled AENG v2 Power Unit bank (0..8)
-    int pu = (tp->pu_id < AENG_PU_COUNT) ? tp->pu_id : 0;
-    if (g_pu_slots[pu] && g_pu_slots[pu]->valid) return g_pu_slots[pu];
-
-    pthread_mutex_unlock(&g_bank_sys_lock);
-    f1_voice_bank_t *decoded = fmod_bank_decode_aeng_pu(pu);
-    pthread_mutex_lock(&g_bank_sys_lock);
-    if (decoded) {
-        if (!g_pu_slots[pu]) g_pu_slots[pu] = decoded;
-        else fmod_bank_free(decoded);
-        return g_pu_slots[pu];
-    }
     return NULL;
+}
+
+static bool activate_team_audio_locked(int target, bool force_reload) {
+    if (target < 0 || target >= TEAM_COUNT) target = 0;
+    const team_profile_t *tp = &g_team_profiles[target];
+
+    f1_voice_bank_t *ac_bank = resolve_ac_override_locked(target);
+    if (ac_bank && ac_bank->valid) {
+        fgr4_engine_t *old_eng = atomic_exchange_explicit(&g_active_fgr4, NULL, memory_order_acq_rel);
+        g_active_fgr4_pu = -1;
+        atomic_store_explicit(&g_active_bank, ac_bank, memory_order_release);
+        atomic_store_explicit(&g_bank_ready, 1, memory_order_release);
+        g_applied_team_idx = target;
+        if (old_eng) {
+            pthread_mutex_unlock(&g_bank_sys_lock);
+            retire_fgr4_engine(old_eng);
+            pthread_mutex_lock(&g_bank_sys_lock);
+        }
+        LOGI("EngineSound: activated AC voice bank [%s] for teamIdx=%d", ac_bank->label, target);
+        return true;
+    }
+
+    int pu = (tp->pu_id < AENG_PU_COUNT) ? tp->pu_id : 0;
+    if (fmod_bank_get_aeng_version() == AENG_V4_VERSION) {
+        fgr4_engine_t *cur_eng = atomic_load_explicit(&g_active_fgr4, memory_order_acquire);
+        if (cur_eng && g_active_fgr4_pu == pu && !force_reload) {
+            atomic_store_explicit(&g_active_bank, NULL, memory_order_release);
+            atomic_store_explicit(&g_bank_ready, 1, memory_order_release);
+            g_applied_team_idx = target;
+            return true;
+        }
+        size_t aeng_sz = 0;
+        const uint8_t *aeng_blob = fmod_bank_get_aeng_blob(&aeng_sz);
+        if (!aeng_blob || aeng_sz < sizeof(fgr4_aeng_hdr_t)) return false;
+        pthread_mutex_unlock(&g_bank_sys_lock);
+        fgr4_engine_t *next_eng = fgr4_engine_create(aeng_blob, aeng_sz, pu, BANK_SAMPLE_RATE);
+        pthread_mutex_lock(&g_bank_sys_lock);
+        if (!next_eng) return false;
+        if (fmod_bank_get_aeng_blob(NULL) != aeng_blob || fmod_bank_get_aeng_version() != AENG_V4_VERSION) {
+            pthread_mutex_unlock(&g_bank_sys_lock);
+            fgr4_engine_free(next_eng);
+            pthread_mutex_lock(&g_bank_sys_lock);
+            return false;
+        }
+        fgr4_engine_t *old_eng = atomic_exchange_explicit(&g_active_fgr4, next_eng, memory_order_acq_rel);
+        g_active_fgr4_pu = pu;
+        atomic_store_explicit(&g_active_bank, NULL, memory_order_release);
+        atomic_store_explicit(&g_bank_ready, 1, memory_order_release);
+        g_applied_team_idx = target;
+        if (old_eng) {
+            pthread_mutex_unlock(&g_bank_sys_lock);
+            retire_fgr4_engine(old_eng);
+            pthread_mutex_lock(&g_bank_sys_lock);
+        }
+        LOGI("EngineSound: activated AENG v4 FGR4 PU=%d for teamIdx=%d", pu, target);
+        return true;
+    }
+
+    // Built-in legacy AENG v2/v3 fallback
+    f1_voice_bank_t *bank = g_pu_slots[pu];
+    if (!bank || !bank->valid) {
+        pthread_mutex_unlock(&g_bank_sys_lock);
+        f1_voice_bank_t *decoded = fmod_bank_decode_aeng_pu(pu);
+        pthread_mutex_lock(&g_bank_sys_lock);
+        if (decoded) {
+            if (!g_pu_slots[pu]) g_pu_slots[pu] = decoded;
+            else fmod_bank_free(decoded);
+            bank = g_pu_slots[pu];
+        }
+    }
+    if (bank && bank->valid) {
+        fgr4_engine_t *old_eng = atomic_exchange_explicit(&g_active_fgr4, NULL, memory_order_acq_rel);
+        g_active_fgr4_pu = -1;
+        atomic_store_explicit(&g_active_bank, bank, memory_order_release);
+        atomic_store_explicit(&g_bank_ready, 1, memory_order_release);
+        g_applied_team_idx = target;
+        if (old_eng) {
+            pthread_mutex_unlock(&g_bank_sys_lock);
+            retire_fgr4_engine(old_eng);
+            pthread_mutex_lock(&g_bank_sys_lock);
+        }
+        LOGI("EngineSound: activated legacy voice bank [%s] for teamIdx=%d", bank->label, target);
+        return true;
+    }
+    return false;
 }
 
 static void *bank_decoder_worker(void *arg) {
@@ -581,14 +677,9 @@ static void *bank_decoder_worker(void *arg) {
             break;
         }
         int target = g_wanted_team_idx;
+        bool force = g_reload_needed;
         g_reload_needed = false;
-        f1_voice_bank_t *bank = resolve_or_decode_bank_locked(target);
-        if (bank && bank->valid) {
-            atomic_store_explicit(&g_active_bank, bank, memory_order_release);
-            atomic_store_explicit(&g_bank_ready, 1, memory_order_release);
-            g_applied_team_idx = target;
-            LOGI("EngineSound: activated voice bank [%s] for teamIdx=%d", bank->label, target);
-        }
+        activate_team_audio_locked(target, force);
         pthread_mutex_unlock(&g_bank_sys_lock);
     }
     return NULL;
@@ -939,6 +1030,48 @@ void engine_sound_dsp_process(float *out_buf, int frames, int channels, float sa
         biquad_reset(&d->bq_eq1_l);  biquad_reset(&d->bq_eq1_r);
         biquad_reset(&d->bq_eq2_l);  biquad_reset(&d->bq_eq2_r);
         biquad_reset(&d->bq_lpf_l);  biquad_reset(&d->bq_lpf_r);
+    }
+
+    if (!telem_override_ptr && atomic_load_explicit(&g_engine_sound_active, memory_order_acquire) == 0) {
+        memset(out_buf, 0, (size_t) frames * (size_t) channels * sizeof(float));
+        return;
+    }
+
+    if (!override_bank) {
+        atomic_fetch_add_explicit(&g_fgr4_dsp_in_flight, 1, memory_order_acq_rel);
+        fgr4_engine_t *fg = atomic_load_explicit(&g_active_fgr4, memory_order_acquire);
+        if (fg) {
+            if (telem_override_ptr) {
+                d->cached_telem = *(const sound_telem_t *) telem_override_ptr;
+            } else {
+                read_telemetry_audio(&d->cached_telem);
+            }
+            const sound_telem_t *t = &d->cached_telem;
+            int64_t now_ns = monotonic_ns();
+            bool alive = (t->active != 0) && (t->paused == 0) &&
+                         (telem_override_ptr != NULL || (t->last_update_ns > 0 && (now_ns - t->last_update_ns) < 350000000LL));
+            float sr_use = (sample_rate >= 8000.0f && sample_rate <= 192000.0f) ? sample_rate : BANK_SAMPLE_RATE;
+            fgr4_telem_t ft = {
+                .alive = alive,
+                .gear_raw = t->gear,
+                .speed_mps = t->speed_mps,
+                .raw_rpm = t->rpm,
+                .throttle = t->throttle,
+                .throttle_input = t->throttle_input,
+                .rev_limiter_rpm = t->rev_limiter_rpm,
+                .user_vol = clampf_fast(t->user_vol, 0.0f, 1.5f),
+                .is_shifting = (t->is_shifting != 0),
+                .centered_mix = false,
+            };
+            fgr4_engine_process(fg, out_buf, frames, channels, sr_use, &ft);
+            fgr4_diag_t fd;
+            fgr4_engine_get_diag(fg, &fd);
+            atomic_store_explicit(&g_diag_mod_rpm, fd.f1_rpm, memory_order_relaxed);
+            atomic_store_explicit(&g_diag_brk_blend, fd.f1_throttle, memory_order_relaxed);
+            atomic_fetch_sub_explicit(&g_fgr4_dsp_in_flight, 1, memory_order_acq_rel);
+            return;
+        }
+        atomic_fetch_sub_explicit(&g_fgr4_dsp_in_flight, 1, memory_order_acq_rel);
     }
 
     const f1_voice_bank_t *bank = override_bank ? override_bank
@@ -1888,10 +2021,24 @@ static void hook_ea_update(void *this_ea, void *method_info) {
                           : (g_player_ec ? (int) *(const float *) ((const uint8_t *) g_player_ec + OFF_EC_SAMPLE_RATE) : 0);
         int32_t aa_xrun = aa_on ? aaudio_output_get_xrun_count() : 0;
         const char *out_mode = aa_on ? "aaudio" : (use_aaudio ? "aaudio_init" : "unity");
-        LOGI("EngineSoundDiag: pu=%u cam=%d g=%d raw=%.0f mod=%.0f cscd=%.2f brk=%.2f thr=%.2f load=%.2f spd=%.1f out=%s sr=%d xrun=%d",
-             (unsigned) g_team_profiles[tidx].pu_id, telem.cam_mode, gear, rpm,
-             diag_mod, diag_cscd, brake, real_ped, real_load, speed_mps,
-             out_mode, aa_sr, (int) aa_xrun);
+        atomic_fetch_add_explicit(&g_fgr4_dsp_in_flight, 1, memory_order_acq_rel);
+        fgr4_engine_t *fg_diag = atomic_load_explicit(&g_active_fgr4, memory_order_acquire);
+        if (fg_diag) {
+            fgr4_diag_t fd;
+            fgr4_engine_get_diag(fg_diag, &fd);
+            LOGI("EngineSoundDiag: pu=%u(fgr4:%s) cam=%d g=%d raw=%.0f f1rpm=%.0f f1g=%d thr=%.2f spd=%.1f v=%d sub=%d/%d cache=%.1fMB rms=%.3f pk=%.3f out=%s sr=%d xrun=%d",
+                 (unsigned) g_team_profiles[tidx].pu_id, fd.label, telem.cam_mode, gear, rpm,
+                 fd.f1_rpm, fd.f1_gear, fd.f1_throttle, speed_mps,
+                 fd.active_voices, fd.cached_subsongs, fd.total_subsongs,
+                 (float) fd.cache_bytes / (1024.0f * 1024.0f),
+                 fd.last_rms, fd.last_peak, out_mode, aa_sr, (int) aa_xrun);
+        } else {
+            LOGI("EngineSoundDiag: pu=%u cam=%d g=%d raw=%.0f mod=%.0f cscd=%.2f brk=%.2f thr=%.2f load=%.2f spd=%.1f out=%s sr=%d xrun=%d",
+                 (unsigned) g_team_profiles[tidx].pu_id, telem.cam_mode, gear, rpm,
+                 diag_mod, diag_cscd, brake, real_ped, real_load, speed_mps,
+                 out_mode, aa_sr, (int) aa_xrun);
+        }
+        atomic_fetch_sub_explicit(&g_fgr4_dsp_in_flight, 1, memory_order_acq_rel);
     }
 }
 
@@ -1967,27 +2114,23 @@ bool engine_sound_load_vorbis_setups(const uint8_t *zbin_data, size_t size) {
 }
 
 static bool finish_load_aeng_bank(void) {
-    // Pre-decode current target (default PU0 or current car's PU) right on loader thread
     pthread_mutex_lock(&g_bank_sys_lock);
-    ensure_worker_started();
-    g_reload_needed = true;
+    g_reload_needed = false;
     int target = g_wanted_team_idx;
-    f1_voice_bank_t *bank = resolve_or_decode_bank_locked(target);
-    if (bank && bank->valid) {
-        atomic_store_explicit(&g_active_bank, bank, memory_order_release);
-        atomic_store_explicit(&g_bank_ready, 1, memory_order_release);
-        g_applied_team_idx = target;
-    }
+    bool ok = activate_team_audio_locked(target, true);
+    ensure_worker_started();
     pthread_mutex_unlock(&g_bank_sys_lock);
-    return bank != NULL && bank->valid;
+    return ok;
 }
 
 bool engine_sound_load_bank(const uint8_t *data, size_t size) {
+    clear_active_fgr4_for_reload();
     if (!fmod_bank_register_aeng(data, size)) return false;
     return finish_load_aeng_bank();
 }
 
 bool engine_sound_load_bank_file(const char *path, size_t offset, size_t length) {
+    clear_active_fgr4_for_reload();
     if (!fmod_bank_register_aeng_mmap(path, offset, length)) return false;
     return finish_load_aeng_bank();
 }
@@ -2152,6 +2295,7 @@ bool engine_sound_install_hooks(const engine_sound_hook_config_t *config) {
 
 void engine_sound_uninstall_hooks(void) {
     aaudio_output_shutdown();
+    clear_active_fgr4_for_reload();
     if (g_stub_ec_filter) { shadowhook_unhook(g_stub_ec_filter); g_stub_ec_filter = NULL; }
     if (g_stub_ec_update) { shadowhook_unhook(g_stub_ec_update); g_stub_ec_update = NULL; }
     if (g_stub_ea_update) { shadowhook_unhook(g_stub_ea_update); g_stub_ea_update = NULL; }
