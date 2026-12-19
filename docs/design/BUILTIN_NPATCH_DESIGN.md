@@ -1,7 +1,7 @@
 # 内置免管理器 NPatch 框架设计方案（游戏内置定制 Loader + 独立模块 App）
 
-> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 2` + `1.0.6 Beta 2 (106220)`） · 最后编纂：2026-12-20
-> 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 1`（内置免管理器 `NPatch 875` 定制 Loader + `Takotsubo.jks` 原签名覆盖升级）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`），彻底淘汰外置管理器、作用域弹窗、NPatch 胶囊及 Root LSPosed 适配，保留 12 MB 模块独立更新能力。
+> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 3` + `1.0.6 Beta 2 (106220)`） · 最后编纂：2026-12-20
+> 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 3`（内置免管理器 `NPatch 875` 零清单直载 + `Takotsubo.jks` 原签名覆盖升级 + 暂移 `f1_pu_banks.aeng` 瘦身）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`，已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器完全不可见）。
 > **相关文档**：[`docs/notes/NPATCH_CACHE_CRASH_NOTES.md`](../notes/NPATCH_CACHE_CRASH_NOTES.md)、[`docs/notes/CROSS_PROCESS_CHANNELS.md`](../notes/CROSS_PROCESS_CHANNELS.md)、[`.claude/skills/coex-apk-builder/SKILL.md`](../../.claude/skills/coex-apk-builder/SKILL.md)
 > **证据图例**：`[V]` 源码 / 命令实证 · `[?]` 待实测验证 · `[X]` 已证伪 / 已否决方案
 
@@ -75,6 +75,7 @@
 - **[X] 纯单包全集成**：Unity 与 Compose/Miuix 资源合并脆弱且每次 UI 改动需重下 ~686 MB。不要再试。
 - **[X] 将 `NPatch:patch` 静态集成进 `ala-mobile-tool`**：缺乏 split 合并与 `doNotCompress`/Play Protect 处理能力，且有 GPL-3.0 传染风险。不要再试。
 - **[X] 在内置 Loader 中同时 `--embed` 基线模块或保留双胶囊/LSPosed/外置 NPatch 适配**：均已按用户裁决明确否决/单轨剔除。不要再试。
+- **[X] 保留 `META-INF/xposed/*` 或仅靠 `context.packageName` 拦截外部框架**：2026-12-20 用户 logs 实证外置框架（如 LSPosed/Vector `7954`）仍会在管理器里发现模块并注入 `:npatch_splash` 空壳子进程与主进程（引发 2.5s 死循环误报 Toast 与双份 `ShadowHook errno=2`）。已彻底删除 `META-INF/xposed/*`、`xposed*` manifest 与 `arrays.xml`，切为零清单直载 + 实例级 `InstanceMode` 隔离。不要再试。
 
 ---
 
@@ -94,3 +95,9 @@
 5. **`8.1.0 Fix 2` 增量更新（2026-12-20）** `[V]`：
    - 将开屏背景音 `f1_music.mp3` 与 `f1_v10_sound.mp3` 从模块 APK 移入游戏包 `assets/`（`Stored 0%`），减小模块体积；
    - 新增独立进程 `:npatch_splash` 的 `NPatchSplashActivity` 重建进度条，修复 `SPLASH_PROCESS` `instantiateApplication` 闪退及 `.npatch_patch_stamp` 缺失导致的 14–15s 二次解压黑屏（详情见 [`NPATCH_CACHE_CRASH_NOTES.md` §16](../notes/NPATCH_CACHE_CRASH_NOTES.md)）。
+6. **`8.1.0 Fix 3` 零清单直载与瘦身（2026-12-20）** `[V]`：
+   - **彻底脱离标准 Xposed/LSPosed 协议**：删除模块 `app/src/main/resources/META-INF/xposed/*`、`AndroidManifest.xml` 中 `xposedmodule`/`xposedminversion`/`xposedscope`、`res/values/arrays.xml` 及 `app/build.gradle.kts` `merges += "META-INF/xposed/*"`；`app/proguard-rules.pro` 改直接 `-keep public class tools.alamobile.mod.AlaMobileModule { public <init>(); }`。实证 `app-release.apk`（`4,804,418 B`）内含 `xposed`/`npatch` 字样的 zip 条目数为 `0`，外部 LSPosed/Vector/NPatch 管理器完全不可见。
+   - **定制 Loader 零清单直载**：`ModuleLoader.loadPinnedModernModule()` + `FixedExternalModuleService` 校验签名 SHA-256（`e0bc20a5...e574`）后直载 `tools.alamobile.mod.AlaMobileModule`（API `102`），并保留 `InstanceMode` 实例隔离（非主进程与非内置框架 100% 静默零副作用，不污染进程级 `System.setProperty`）。
+   - **`:npatch_splash` 自退出与瘦身**：`NPatchSplashActivity.launchGameAndFinish()` 交接 `UnityPlayerActivity` `1s` 后 `Process.killProcess(Process.myPid())`；从 `build/v8.1.0-beta2-coex-dec/` 移除 `assets/f1_pu_banks.aeng`（`159M`，备份仍在 `build/v8.1.0-official/v8.1.0-fix2-dec/`），成品 `667M`（`versionName="8.1.0 Fix 3"`、`versionCode="200153"`、`SUPPORTED_COEX_FIX = 3`，签名 `b3720382...3a57`）。
+   - **`MEIZU_20` 端到端实机验证**：热启与全清缓存（含 `.npatch_patch_stamp`）实测均通过（详见 [`NPATCH_CACHE_CRASH_NOTES.md` §16.5 / §17](../notes/NPATCH_CACHE_CRASH_NOTES.md)）。
+   - **待测边界 `[?]`**：未在真实外置 LSPosed `7954` 共存设备（如反馈用户 Xiaomi `M2105K81AC` / Android 17）上实机复核管理器列表消失效果（依赖新包分发后用户反馈）。

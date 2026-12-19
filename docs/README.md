@@ -176,7 +176,7 @@
 | [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别 |
 | [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 活跃 | **DLC 护栏机制**：① 启动卡加载防护（8.1.0 子协程 + `m_CatalogRequestsTimeout=0`、`WebRequestQueue` 元数据 10s 兜底，Beta 2 续留）；② 8.1.0 DLC 赛道暂停重开闪退修复已随 Beta 2 (`200153`) 官方 `loaderHandler.IsBuiltInScene` 修复而退役移除双 hook（原方案归档留存） |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
-| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch 五个症状各异的启动/导出问题（Bug A/B/C/D/E）判定与处置，外加 §16 `8.1.0 Fix 2` `:npatch_splash` 子进程闪退与 `.npatch_patch_stamp` 双倍解压黑屏修复；**Bug E = 作用域未勾选，一份导出日志即可定案** |
+| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、`8.1.0 Fix 2/3` §16 `:npatch_splash` 双解压修复（已实机闭合 `[V]`）与 §17 Bug F（外置框架注入 `:npatch_splash` 死循环 Toast → 零清单直载 + `InstanceMode` + 自退出） |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
 | [`notes/CAR_IDENTIFICATION.md`](notes/CAR_IDENTIFICATION.md) | 活跃 | **玩家车身份识别**：carId 运行时读取路径、42 台车映射表、真实型号名不存在的证据 |
 | [`notes/CAR_SETUP.md`](notes/CAR_SETUP.md) | 活跃 | **车辆调教读取**：`GlobalVariables.currentCarSetup` 静态字段路径、14 字段偏移与量纲、刹车平衡单字段语义 |
@@ -193,7 +193,7 @@
 | [`design/ABS_LEVEL_DESIGN.md`](design/ABS_LEVEL_DESIGN.md) | 活跃 | ABS 档位调节设计（v2） |
 | [`design/TC_LEVEL_DESIGN.md`](design/TC_LEVEL_DESIGN.md) | 活跃 | TC 档位调节设计 |
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
-| [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨已实测上线）：`8.1.0 Fix 1` 内置定制 Loader（`NPatch 875`）+ `Takotsubo.jks` 原签名覆盖、删 NPatch 胶囊与 LSPosed 适配、强验 `CN=AlaMobileTool` 外部模块（含 `.dev`）+ `<queries>` 直通 `ConfigProvider` |
+| [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨 `8.1.0 Fix 3`）：零清单直载 `AlaMobileModule`（已清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器不可见）、`InstanceMode` 实例隔离、`:npatch_splash` 1s 自退出、`Takotsubo.jks` 原签名覆盖及暂移 `f1_pu_banks.aeng` 瘦身 |
 | [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 本地直读编辑 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 原创撤回与裁决 / `.aliv` 内存解密 + C `liblivery-png.so`）：40/44 槽位、1950–2026 赛历、PG `0018`–`0026`、`256×256` 预览 |
 | [`design/LIVERY_CDN_RESEARCH.md`](design/LIVERY_CDN_RESEARCH.md) | 活跃 | **涂装市场低成本存储与 CDN 分发研究**（Cloudflare R2 + EdgeOne 上线 `publishing` ~23–25 VIP 预热与熔断 + 平时 `6` 个三网跨大区核心 L2 锚点纯完整 `GET` 双轨保活 + `3 GiB` 有界 `?proxy=1` 热备、`liveries19` & `liveries29` 实测） |
 

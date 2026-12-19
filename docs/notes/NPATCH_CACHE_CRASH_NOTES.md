@@ -823,6 +823,44 @@ NPatch 850（`NPatchVersionGate.kt:62`）。版本维度全部满足 ⇒ 不是�
 - **[X] 仅靠 `NPatchSplashActivity` 提前写 `origin.apk` + `.verified` 而不管 `.npatch_patch_stamp`**：会被主进程 `CacheCleaner.handlePatchUpgrade()` 无条件 `wipeAll()` 抹掉重来，导致进度条结束后出现 14–15s 黑屏。不要再试。
 - **[X] 在 `NPatchSplashActivity` 中用 `FLAG_ACTIVITY_CLEAR_TOP`**：已替换为 `FLAG_ACTIVITY_SINGLE_TOP`，避免清栈影响目标 Activity 拉起。
 
-### 16.5 待验证 [?]
+### 16.5 待验证 [?] → 已于 `8.1.0 Fix 3` 实机闭合 `[V]`
 
-- **[?] `8.1.0 Fix 2` 重建修复后的 `MEIZU_20` 实机计时复核**：新版 APK 已装至 `MEIZU_20`（`01:00:59 Success`），用户尚未回报清除缓存后的新启动耗时对比（以及 `NPatch-StampSync` 分支在覆盖升级同 CRC 场景下的实机日志）。
+- **[V] `8.1.0 Fix 3` 全清缓存重建 `MEIZU_20` 实机计时复核（2026-12-20）**：
+  - 模拟系统设置「清除缓存」（连同隐藏文件 `.npatch_patch_stamp` 一起清空，不碰存档数据）：
+    - `START NPatchSplashActivity` `02:55:25.944` → `START UnityPlayerActivity` `02:55:31.266`（**`5.32s`**，解压 `697,426,638 B` `origin.apk` 并写 `.npatch_patch_stamp = 1797706164172-698789580`）；
+    - `START UnityPlayerActivity` `02:55:31.266` → `START GrantPermissionsActivity` `02:55:32.795`（**`1.53s`**，彻底消除旧版 `15.48s` 二次解压黑屏，总计 **`6.85s`**）；
+    - 重建产物 `1332483447.apk` 与 `libnpatch-5faee2b317ff5.so` 均为 `-r--------`（`400` 只读）；`ps -A` 仅剩主进程与模块进程（`:npatch_splash` 已自退出）；`logcat -b crash` 为空。
+  - 只清 `code_cache`（保留 `.npatch_patch_stamp`）实测同为 `6.23s + 1.60s = 7.83s`，无双解压。
+- **[?]** `NPatch-StampSync` 分支在覆盖升级同 CRC 场景下的实机日志仍待后续升级时顺带确认。
+
+---
+
+## 17. Bug F：外置 LSPosed/Vector 注入 `:npatch_splash` 死循环 Toast（2026-12-20）
+
+### 17.1 结论（发现）
+
+- 在装有外置系统级 Xposed 框架（用户日志实证 `OTHER 框架=7954 (builtin=false)`）的设备上，若模块保留标准 `META-INF/xposed/*` / `xposed*` manifest 且只按 `context.packageName` 过滤，外置框架会注入 `:npatch_splash` 空壳子进程（`LSPAppComponentFactoryStub` 故意跳过内置 NPatch 875 bootstrap 并返回裸 `new Application()`）。该空壳子进程误判框架不匹配后常驻后台，以 `2.5s` 周期死循环弹「共存版安装包框架不匹配，功能失效」Toast，同时主进程正常通过 `NPATCH 875` 运行并伴随双 ClassLoader / `ShadowHook errno=2` 干扰 `[V]`。
+
+### 17.2 依据（研究与实测证据）
+
+- 反馈日志 `ala_tool_log_20261220_021021.txt`（Xiaomi `M2105K81AC` / `elish` / Android 17 / HyperOS OS4.0，`1.0.6 Beta 2` + `8.1.0 Fix 2`）`[V]`：
+  - `8` 个报错进程（`pid=11561/12490/17106/22815/24485/27212/30533/380`）成对出现：`框架: OTHER 框架=7954 (builtin=false)`、`Deferred context: android.app.Application@...`（裸 `Application`）、`Builtin NPatch framework MISMATCH → toast loop started`；
+  - 对应 `6` 个主进程（`11539/12481/17098/24469/27189/335`）：`框架: NPATCH 框架=875 (builtin=true)`、`Deferred context: com.pairip.application.Application@b7db5dd`（真实游戏 `Application`），功能正常但双 `tid` 触发第 2 份 `libala-core.so` 报 `errno=2 (Not initialized)`。
+- 实机复核（`MEIZU_20`，`1.0.6 Beta 2` + `8.1.0 Fix 3`）`[V]`：
+  - 零清单直载成功（`EnvInfo` 打印 `进程名: com.Takotsubo.AlamobileFormula`、`npatch gate pass: NPATCH 框架=875 (builtin=true)`）；`BillingManager.Awake()` 命中解锁、`Overlay`/`MusicPlayer`/`livery`/`PaddockUploader` 均正常、单 `tid=6818` 零双注入；`:npatch_splash` 在交接 `1s` 后退出无进程残留；`logcat -b crash` 为空。
+
+### 17.3 实现（固化）
+
+- **彻底移除标准 Xposed/LSPosed 清单**：删除 `app/src/main/resources/META-INF/xposed/*`、`AndroidManifest.xml` 的 `xposedmodule`/`xposedminversion`/`xposedscope`、`res/values/arrays.xml` 及 `app/build.gradle.kts` `merges += "META-INF/xposed/*"`；`app/proguard-rules.pro` 改直接 `-keep public class tools.alamobile.mod.AlaMobileModule { public <init>(); }`。
+- **内置 NPatch 零清单直载**：`references/NPatch/share/.../ModuleLoader.java` 新增 `loadPinnedModernModule()`，`FixedExternalModuleService.java` 校验签名 SHA-256（`e0bc20a5...e574`）后直载 `tools.alamobile.mod.AlaMobileModule`（API `102`）。
+- **`:npatch_splash` 自退出**：`NPatchSplashActivity.java` 在 `launchGameAndFinish()` 交接 `UnityPlayerActivity` 后延迟 `1000ms` 调用 `Process.killProcess(Process.myPid())`。
+- **模块纵深防御**：`AlaMobileModule.kt` 新增实例级 `InstanceMode`（按实例持有 `fwName/Code/Props`，禁止共享 `System.setProperty` 串扰）；`NPatchVersionGate.kt` 新增 `currentProcessName()` / `isGameMainProcess()` / `isBuiltinNPatchFramework()` / `evaluateNPatchVerdict()` / `formatFrameworkSummary()`；`ForceUpdateGate.kt` 顶部加主进程双保险；`EnvInfo.kt` 新增 `进程名:`；单测 `NPatchVersionGateTest` `4/4` 通过。
+
+### 17.4 已否决的方案 [X]
+
+- **[X] 保留 `META-INF/xposed/*` 仅靠运行时屏蔽弹窗**：外部 LSPosed/NPatch 管理器列表仍会发现并允许用户误勾模块，违背「彻底不是标准 LSPosed 模块、所有外部管理器不可见」要求。不要再试。
+- **[X] 仅在 `ForceUpdateGate` 判断 `context.packageName != GAME_PKG_COEX`**：`:npatch_splash` 等子进程 `packageName` 同样等于游戏包名，挡不住空壳子进程起 Toast 循环。必须校验完整 `processName == COEXISTENCE_PKG`。
+
+### 17.5 待验证 [?]
+
+- **[?]** 外置 LSPosed `7954` 共存设备（如反馈用户 Xiaomi `M2105K81AC` / Android 17）安装 `1.0.6 Beta 2` + `8.1.0 Fix 3` 后确认管理器列表已消失、无误弹窗及无双注入（依赖用户反馈）。

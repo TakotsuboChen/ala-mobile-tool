@@ -280,18 +280,28 @@ apksigner verify --print-certs coex-8.0.X-signed.apk
 2. **注入并直签**（使用 `.tools/mt2-keys/Takotsubo.jks`，`alias=takotsubo`，口令向用户当轮确认，**严禁落盘进任何仓库文件**）：
 
 ```bash
+# 注意：某些版本 NPatch CLI 的 -o 会被当成目录创建，统一传临时输出目录再 mv
+mkdir -p build/npatch-out
 java -jar references/NPatch/out/release/jar-v1.1.0-875-release.jar \
-  build/v8.1.0-official/coex-8.1.0-fix1-signed.apk \
-  --builtin-external -l 3 \
+  build/coex-8.1.0-fix3-signed.apk \
+  --builtin-external -l 3 -f \
   -k .tools/mt2-keys/Takotsubo.jks <storepass> takotsubo <keypass> \
-  -o "安装包/Ala Mobile Pro 8.1.0 Fix 1.apk"
+  -o build/npatch-out
+mv -f build/npatch-out/*.apk "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 3.apk"
+rm -rf build/npatch-out
+# 自动同步最新一对到 安装包/ 顶层拿取区（删掉顶层旧版本名）
+cp -f "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 3.apk" "安装包/Ala Mobile Pro 8.1.0 Fix 3.apk"
+cp -f "app/build/outputs/apk/release/app-release.apk" "安装包/Ala Mobile Tool <versionName>.apk"
 ```
+
+> **2026-12-20 演进**：模块已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest（外部管理器不可见）；定制 Loader 改由 `ModuleLoader.loadPinnedModernModule` + `FixedExternalModuleService` 零清单直载 `tools.alamobile.mod.AlaMobileModule`（API `102`），且 `NPatchSplashActivity` 交接游戏 `1s` 后自退出进程；`SUPPORTED_COEX_FIX = 3`（暂移 `assets/f1_pu_banks.aeng` 瘦身至 `667M`）。
 
 3. **成品验证清单**（不碰设备即可完成）：
    - `apksigner verify --print-certs` → SHA-256 `b37203824e58bfeb33b62cb92d8a3c744fb011b1562923e0fa4e09f63e583a57`（兼容老版本覆盖装机保留存档）
-   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 1.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=3`
+   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 3.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=3`
    - `unzip -lv ... | grep Defl | grep assets/` → 仅 `*.dat`、`config.json`、`loader.bin` 为 Deflate，所有 `.bundle`/音视频维持 `Stored`
-   - `aapt2 dump badging` → `versionName='8.1.0 Fix 1'`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
+   - `aapt2 dump badging` → `versionName='8.1.0 Fix 3'`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
+   - `loader.bin` 含 `tools.alamobile.mod.AlaMobileModule`；`classes.dex` 含 `NPatchSplashActivity`、`.npatch_patch_stamp`、`instantiateApplication`、`killProcess`
 
 ### 阶段 9：安装与验证
 
