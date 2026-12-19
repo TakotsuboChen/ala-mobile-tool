@@ -1,6 +1,6 @@
 # 内置免管理器 NPatch 框架设计方案（游戏内置定制 Loader + 独立模块 App）
 
-> 状态：**活跃**（已上线实测通过：`Ala Mobile Pro 8.1.0 Fix 1` + `1.0.6 Alpha 1 (106110)`） · 最后编纂：2026-12-02
+> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 2` + `1.0.6 Beta 2 (106220)`） · 最后编纂：2026-12-20
 > 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 1`（内置免管理器 `NPatch 875` 定制 Loader + `Takotsubo.jks` 原签名覆盖升级）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`），彻底淘汰外置管理器、作用域弹窗、NPatch 胶囊及 Root LSPosed 适配，保留 12 MB 模块独立更新能力。
 > **相关文档**：[`docs/notes/NPATCH_CACHE_CRASH_NOTES.md`](../notes/NPATCH_CACHE_CRASH_NOTES.md)、[`docs/notes/CROSS_PROCESS_CHANNELS.md`](../notes/CROSS_PROCESS_CHANNELS.md)、[`.claude/skills/coex-apk-builder/SKILL.md`](../../.claude/skills/coex-apk-builder/SKILL.md)
 > **证据图例**：`[V]` 源码 / 命令实证 · `[?]` 待实测验证 · `[X]` 已证伪 / 已否决方案
@@ -91,3 +91,6 @@
    - 模块日志实证 `框架: 内置免配置框架 (NPatch 875)` 与 `LsposedStatus.evaluate: builtinNPatchReady=true`。
 4. **以下分支边界场景暂未单独实测 `[?]`**（仅源码走查）：
    - 未装模块时 `2500ms` 延迟引导 Toast 触发表现、重签假包指纹拒绝拦截、仅安装 `.dev` 变体时的包名兜底切换。
+5. **`8.1.0 Fix 2` 增量更新（2026-12-20）** `[V]`：
+   - 将开屏背景音 `f1_music.mp3` 与 `f1_v10_sound.mp3` 从模块 APK 移入游戏包 `assets/`（`Stored 0%`），减小模块体积；
+   - 新增独立进程 `:npatch_splash` 的 `NPatchSplashActivity` 重建进度条，修复 `SPLASH_PROCESS` `instantiateApplication` 闪退及 `.npatch_patch_stamp` 缺失导致的 14–15s 二次解压黑屏（详情见 [`NPATCH_CACHE_CRASH_NOTES.md` §16](../notes/NPATCH_CACHE_CRASH_NOTES.md)）。

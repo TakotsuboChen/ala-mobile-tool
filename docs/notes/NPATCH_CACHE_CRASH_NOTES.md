@@ -1,7 +1,7 @@
 # NPatch 缓存问题导致的启动闪退 — 调查记录
 
-> 状态：**活跃** · 最后编纂：2026-12-02
-> 一句话结论：NPatch 五个症状各异、根因不同的启动问题（Bug A 缓存损坏 / B 缓存可写 / C 服务未就绪 / D R8 折叠 / **E 作用域未勾选**），排查前先对号入座——A/B 崩溃都在模块加载之前，与模块本身无关。
+> 状态：**活跃** · 最后编纂：2026-12-20
+> 一句话结论：NPatch 五个症状各异、根因不同的启动问题（Bug A 缓存损坏 / B 缓存可写 / C 服务未就绪 / D R8 折叠 / **E 作用域未勾选**），外加 **§16 内置开屏 `:npatch_splash` 子进程两处踩坑**（`SPLASH_PROCESS` 崩溃与 `.npatch_patch_stamp` 缺失致双倍解压黑屏）。
 > ⚠️ **架构变更注记（2026-12-02，`1.0.6 Alpha 1` / `8.1.0 Fix 1` 起）**：自全面单轨化切换到游戏内置免管理器 `NPatch 875`（`useManager=false, builtinExternalModule=true`）后，**Bug C（外置管理器未保活）与 Bug E（作用域未勾选）已从结构上淘汰**（见 [`BUILTIN_NPATCH_DESIGN.md`](../design/BUILTIN_NPATCH_DESIGN.md)）；但 `code_cache/<hash>.apk` 解包路径仍存在，Bug A/B 的诊断指纹作为长期资产保留。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
@@ -789,3 +789,40 @@ NPatch 850（`NPatchVersionGate.kt:62`）。版本维度全部满足 ⇒ 不是�
 
 **导出日志只有「模块进程日志」一段、没有任何游戏进程段 ⇒ NPatch 没给本模块勾作用域，
 模块从未被注入。让用户到 NPatch 管理器勾上 `com.Takotsubo.AlamobileFormula` 并重启游戏即可。**
+
+---
+
+## 16. 内置开屏 `:npatch_splash` 踩坑记录（2026-12-19/20，`8.1.0 Fix 2`）
+
+> 适用范围：定制免管理器 `NPatch 875`（`references/NPatch` `builtin-alamobile` 分支）新增 `NPatchSplashActivity`（独立 `:npatch_splash` 进程，在 `origin.apk` 重建期间展示转圈与水平进度条）。
+
+### 16.1 结论（发现）
+
+1. **`SPLASH_PROCESS` 必须覆写 `instantiateApplication()` 返回 `new Application()`** `[V]`：entry-hook 模式下 `LSPAppComponentFactoryStub` 跳过 `:npatch_splash` 的 native bootstrap，若不覆写该方法，系统会尝试按原 manifest 实例化 `com.pairip.application.Application` 并抛出 `ClassNotFoundException` 直接闪退。
+2. **`NPatchSplashActivity` 必须同步维护 `cache/.npatch_patch_stamp`** `[V]`：清缓存或覆盖升级会清空/失效该文件；若开屏进程只解压 `origin.apk` 和写 `.verified` 而不写 `.npatch_patch_stamp`，主进程 `LSPApplication.createLoadedApkWithContext()` 调用 `CacheCleaner.handlePatchUpgrade()` 时会误判为缓存过期并触发 `wipeAll()`，当场删掉刚解压好的 824 MiB `origin.apk`，迫使 `OriginApkHelper.prepareOriginApk()` 在黑屏下用 16KB buffer **再解压一遍**。
+
+### 16.2 依据（研究与实测证据）
+
+- **闪退原因** `[V]`：`:npatch_splash` 进程未加载 `origin.apk`，找不到原包声明的 `com.pairip.application.Application`（`logcat` 实证 `ClassNotFoundException`）；补丁后 `metaloader.bin` 含 `instantiateApplication`，`MEIZU_20` 启动不再闪退（`logcat -b crash` 为空）。
+- **双倍解压时间戳对照（`MEIZU_20`）** `[V]`：
+  - 正常热启动：`START NPatchSplashActivity` `00:52:04.152` → `START UnityPlayerActivity` `00:52:04.322`（`0.17s`）→ `GrantPermissionsActivity` `00:52:06.701`（`2.38s`）；
+  - 清缓存重建（修复前）：`START NPatchSplashActivity` `00:52:16.662` → `START UnityPlayerActivity` `00:52:30.569`（`13.91s`）→ `GrantPermissionsActivity` `00:52:46.044`（`15.48s`）；
+  - 差值 `15.48s - 2.38s = 13.10s`，与 `:npatch_splash` 首轮解压 `864,015,123` 字节 `origin.apk` 的 `13.91s` 精确吻合。
+- **源码实证** `[V]`：`LSPApplication.java:481` 无条件调用 `CacheCleaner.handlePatchUpgrade()`；`CacheCleaner.java:22-46` 读不到 `.npatch_patch_stamp` 即执行 `wipeAll(cacheRoot)` 删除 `cache/code_cache/*.apk` 与 `.apk.verified`。
+
+### 16.3 实现（固化）
+
+- `references/NPatch/meta-loader/src/main/java/top/nkbe/npatch/metaloader/LSPAppComponentFactoryStub.java`：新增 `SPLASH_PROCESS` 静态标记与 `instantiateApplication` 覆写（返回 `new Application()`）。
+- `references/NPatch/meta-loader/src/main/java/top/nkbe/npatch/metaloader/NPatchSplashActivity.java`：
+  - `FLAG_ACTIVITY_CLEAR_TOP` 改为 `FLAG_ACTIVITY_SINGLE_TOP`；
+  - 对齐 `CacheCleaner` 协议（`cache/.npatch_patch_stamp` 内容 = `lastModified + "-" + length`）：热启同时校验 stamp 与 `origin.apk`；`!stampCurrent && cacheValid` 时走 `NPatch-StampSync` 清理过期 `native`/`mods`/`npatch`/旧 `.apk`（保留 `libnpatch-*.so` 与同 CRC 有效 `origin.apk`）并写新 stamp；清缓存重建则在加锁解压 + `setReadOnly()` + `isApkValid()` 通过后写入 `.npatch_patch_stamp`。
+- 产物：`安装包/Ala Mobile Pro 8.1.0 Fix 2.apk`（`826M`，`Takotsubo.jks` 签名 `b3720382...3a57`，已装至 `MEIZU_20`；离线验证 `classes.dex` 含 `.npatch_patch_stamp` / `NPatch-StampSync` / `NPatchSplashActivity` / `instantiateApplication`）。
+
+### 16.4 已否决的方案 [X]
+
+- **[X] 仅靠 `NPatchSplashActivity` 提前写 `origin.apk` + `.verified` 而不管 `.npatch_patch_stamp`**：会被主进程 `CacheCleaner.handlePatchUpgrade()` 无条件 `wipeAll()` 抹掉重来，导致进度条结束后出现 14–15s 黑屏。不要再试。
+- **[X] 在 `NPatchSplashActivity` 中用 `FLAG_ACTIVITY_CLEAR_TOP`**：已替换为 `FLAG_ACTIVITY_SINGLE_TOP`，避免清栈影响目标 Activity 拉起。
+
+### 16.5 待验证 [?]
+
+- **[?] `8.1.0 Fix 2` 重建修复后的 `MEIZU_20` 实机计时复核**：新版 APK 已装至 `MEIZU_20`（`01:00:59 Success`），用户尚未回报清除缓存后的新启动耗时对比（以及 `NPatch-StampSync` 分支在覆盖升级同 CRC 场景下的实机日志）。

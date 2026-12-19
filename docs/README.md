@@ -176,7 +176,7 @@
 | [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别 |
 | [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 活跃 | **DLC 护栏机制**：① 启动卡加载防护（8.1.0 子协程 + `m_CatalogRequestsTimeout=0`、`WebRequestQueue` 元数据 10s 兜底，Beta 2 续留）；② 8.1.0 DLC 赛道暂停重开闪退修复已随 Beta 2 (`200153`) 官方 `loaderHandler.IsBuiltInScene` 修复而退役移除双 hook（原方案归档留存） |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
-| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch 五个症状各异的启动/导出问题（Bug A/B/C/D/E）判定与处置；**Bug E = 作用域未勾选，一份导出日志即可定案** |
+| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch 五个症状各异的启动/导出问题（Bug A/B/C/D/E）判定与处置，外加 §16 `8.1.0 Fix 2` `:npatch_splash` 子进程闪退与 `.npatch_patch_stamp` 双倍解压黑屏修复；**Bug E = 作用域未勾选，一份导出日志即可定案** |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
 | [`notes/CAR_IDENTIFICATION.md`](notes/CAR_IDENTIFICATION.md) | 活跃 | **玩家车身份识别**：carId 运行时读取路径、42 台车映射表、真实型号名不存在的证据 |
 | [`notes/CAR_SETUP.md`](notes/CAR_SETUP.md) | 活跃 | **车辆调教读取**：`GlobalVariables.currentCarSetup` 静态字段路径、14 字段偏移与量纲、刹车平衡单字段语义 |
