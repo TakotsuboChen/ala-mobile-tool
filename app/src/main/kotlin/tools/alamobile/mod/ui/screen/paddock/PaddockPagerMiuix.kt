@@ -71,9 +71,6 @@ import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import tools.alamobile.mod.ui.viewmodel.PaddockViewModel
-import tools.alamobile.mod.util.MODULE_QQ_GROUP_CODE
-import tools.alamobile.mod.util.MODULE_QQ_GROUP_FALLBACK_URL
-import tools.alamobile.mod.util.openQqGroup
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
@@ -664,8 +661,8 @@ private fun ResetPasswordDialog(
 }
 
 /**
- * 注册申请弹窗：居中标题"申请围场通行证"，左对齐正文（含加群提醒），
- * 唯一蓝色按钮"复制申请指令并跳转QQ群"（复制后跳群、关弹窗）。
+ * 注册申请弹窗：居中标题"申请围场通行证"，左对齐正文（多群说明，不跳群），
+ * 唯一蓝色按钮"复制申请指令"（复制后关弹窗）。
  */
 @Composable
 private fun RegisterDialog(
@@ -673,7 +670,6 @@ private fun RegisterDialog(
     onCopy: (String) -> Unit,
     onDismissFinished: () -> Unit,
 ) {
-    val context = LocalContext.current
     var show by remember { mutableStateOf(true) }
     OverlayDialog(
         show = show,
@@ -692,21 +688,17 @@ private fun RegisterDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "请点击按钮复制申请指令，直接粘贴发送到官方 QQ 交流群内，不要更改任何文字，" +
-                        "也无需 @ 机器人。若您还未加入 QQ 群，务必申请加入并认真回答入群问题，" +
+                    text = "请点击按钮复制申请指令，直接粘贴发送到任一官方 QQ 交流群内" +
+                        "（无需更改任何文字，也无需 @ 机器人，各分群均可识别）。" +
+                        "若您还未加入 QQ 群，请前往概览页加入交流群并认真回答入群问题，" +
                         "切记不要把申请指令当成入群答案！",
                     fontSize = 14.sp,
                 )
                 TextButton(
-                    text = "复制申请指令并跳转QQ群",
+                    text = "复制申请指令",
                     onClick = {
                         onCopy(command)
                         show = false
-                        openQqGroup(
-                            context = context,
-                            groupCode = MODULE_QQ_GROUP_CODE,
-                            fallbackUrl = MODULE_QQ_GROUP_FALLBACK_URL,
-                        )
                     },
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     modifier = Modifier.fillMaxWidth(),

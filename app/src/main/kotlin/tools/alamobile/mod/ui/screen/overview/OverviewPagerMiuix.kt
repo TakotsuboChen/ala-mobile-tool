@@ -81,7 +81,6 @@ import tools.alamobile.mod.util.SUPPORTED_VERSION_NAME
 import tools.alamobile.mod.util.checkGameVersion
 import tools.alamobile.mod.util.openExternalUrl
 import tools.alamobile.mod.util.MODULE_QQ_GROUP_CODE
-import tools.alamobile.mod.util.MODULE_QQ_GROUP_FALLBACK_URL
 import tools.alamobile.mod.util.openQqGroup
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -586,7 +585,6 @@ private fun LinksCard(
                     openQqGroup(
                         context = context,
                         groupCode = MODULE_QQ_GROUP_CODE,
-                        fallbackUrl = MODULE_QQ_GROUP_FALLBACK_URL,
                     )
                 }
             )
