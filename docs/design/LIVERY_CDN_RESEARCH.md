@@ -1,7 +1,7 @@
 # 涂装市场低成本存储与 CDN 分发架构研究（Cloudflare R2 + EdgeOne / ESA / 商业 CDN）
 
-> 状态：**活跃（已上线并通过 `liveries19` 线上全网 25-VIP 高并发实测）** · 最后编纂：2026-12-06
-> 一句话结论：采用 **Cloudflare R2（私有桶，APAC）作零出站费源站 + 腾讯云 EdgeOne 免费版（CNAME + S3 私有回源）作中国大陆主力分发 + 本地 Garage 仅承接草稿暂存与 `3 GiB` 有界应急热备 + 审批异步态 `publishing` 驱动 `NationwidePublishWarmSession` 扫完全国主要单播 VIP 后再上架**；线上实测 4 作者 12 槽高并发提交过审后，`20` 个国内单播 VIP `t=0s` 达 `240/240` 预览 `100% HIT` 与 `125/126` `.aliv HIT`，彻底消除边缘冷 `MISS` 与 VPS 回源带宽占用。
+> 状态：**活跃（已上线并通过 `liveries19` 25-VIP 预热与 `liveries29` 核心 L2 锚点纯完整 `GET` 双轨保活实测）** · 最后编纂：2026-12-20
+> 一句话结论：采用 **Cloudflare R2（私有桶，APAC）作零出站费源站 + 腾讯云 EdgeOne 免费版作中国大陆主力分发 + 本地 Garage 仅承接草稿暂存与 `3 GiB` 有界应急热备 + 上线 `publishing` 驱动 `NationwidePublishWarmSession` 扫完全网 ~23–24 VIP + 平时以 `6` 个三网正交 × 跨大区核心 L2 锚点纯完整 `GET` 双轨保活（`15m` 金丝雀抢救 + `6h` 慢扫兜底）**；`liveries29` 首轮线上完成 `3576/3576`（`failed=0`），一次性救回 `787` 个已冷掉副本并将冷包拉回 `5.6–9.8 MB/s`。
 > **相关文档**：[`LIVERY_DESIGN.md`](LIVERY_DESIGN.md)、[`AVATAR_OSS.md`](AVATAR_OSS.md)、[`PADDOCK_PLAN.md`](PADDOCK_PLAN.md)
 > **证据图例**：`[V]` 官方一手文档 / 源码实证 · `[?]` 需实测观测项 · `[X]` 已证伪或被否决方案
 
@@ -158,7 +158,11 @@ flowchart LR
      - **Stage 1 健康种子预热 + 故障转移**（`bootstrapMu` + `preferredSeedOrder`）：先选 1 个健康 VIP 点亮 EdgeOne 共享上层 L2 护盾，若首 VIP 失败自动切至下一健康 VIP，杜绝多地域并发冷回源惊群；
      - **Stage 2 封面/预览优先队列全网扫温**：封面与 `256×256` 预览入 `fanoutHigh`、`.aliv` 入 `fanoutLow`，以全局节流 `warmupPacingInterval = 80ms`（约 `12.5 req/s` < EdgeOne `150 req/10s`）与 `warmupPublishWorkers = 10` 推完全部 ~`24–25` 个国内单播三网 VIP；
      - **死节点会话级 3 次熔断**：遇到持续不可达/握手超时的 EdgeOne 异常 VIP（`deadVIPStrikeThreshold = 3`，明确排除 `429` 限流），当场熔断跳过剩余对象与重试轮次，避免 20+ 对象拖死总闸；
-     - 全部完成后 `CloseAndWait()` 落 `'approved'` 对外上架；个别残留失败 VIP 再经 `EnqueueLiveryPublishWarmupTargets` 异步补温，配合 `StartLiveryPreviewKeepWarmLoop` 定期保活。
+     - 全部完成后 `CloseAndWait()` 落 `'approved'` 对外上架；个别残留失败 VIP 再经 `EnqueueLiveryPublishWarmupTargets` 异步补温。
+   - **平时常态保活双轨引擎（`2026-12-20` `liveries29` 定案，`service/cdn_warmup.go`）**：
+     - **`SelectCoreL2Anchors` 三网 × 跨大区正交精选**：排除 `43.174.*` 海外/公共 Anycast 节点，按 `CT` / `CU` / `CM` 各自覆盖不同大区（`NORTH` / `EAST` / `SOUTH` / `WEST`）选出 `6` 个主力 L2 锚点（裁掉原 `2h` 非核心 VIP `HEAD` 扫盘）。
+     - **严禁 `HEAD` / `Range: bytes=0-0`，全程纯完整 `GET` 读至 EOF 并校验 `ContentLength`**：① **启动首轮 + 每 `6h`** `core-full-get` 全量慢扫（取消 `warmupBlobKeepWarmMax=240` 硬上限，全库 `× 6 > 2 GiB` 时自动 `blobCursor` 游标分片轮转）；② **每 `15m`** `core-canary-get` 对每锚点抽检 `8` 条代表对象（`2` 冷预览 + `2` 冷 `.aliv` + `2` 热/新 `.aliv` + `2` 游标轮转 `.aliv`），任意 `MISS` 或 `ttfb >= 600ms` 立即**仅对该锚点**触发全量抢救扫盘（`30m` 冷却防风暴）。
+     - **可观测与避让**：`httptrace` 测服务器 TTFB 并拆分 `fast_miss (<450ms)`（国内 L2 接住）与 `slow_miss (>=450ms)`（疑似穿透跨洋回 R2）+ `avg_ttfb`；`ctx.Err()` 或 `done < total` 显式标 `truncated=true` 并报错；遇 `IsPublishWarmupActive()` 或手动预热主动暂停让路。
    - **连接池防自死锁修复（`MobileLiveryPackDownload`）**：`model/db.go` `pgxpool` 上限 `MaxConns = 12`；下载等事务接口严禁在持有 `tx` 未提交期间再调入参为 `*pgxpool.Pool` 的辅助函数（如 `ResolveLiveryURLResolver`），所有 Pool 级读/删统一推迟到 `tx.Commit()` 之后。
    - **`r2` 模式永不将主流量导回 VPS + `3 GiB` 有界应急热备**：已上架对象始终返回 CDN `cdn_url` / 预览直链，本地 Garage 仅保留受 `PruneGarageHotMirrorIfNeeded`（`DefaultMaxHotGarageMirrorBytes = 3 GiB`）自动淘汰约束的热备副本用于客户端 `?proxy=1` 紧急逃生；
    - **配置解耦、分域热切与 Type-A 鉴权（`service/cdn_auth.go`）**：独立 `livery_*` 配置（留空不泄漏 `.r2.cloudflarestorage.com` 私域），支持 `none` / `tencent_type_a` / `aliyun_type_a` / `doge_type_a` 仅签发于 `.aliv` 下载 `302` 与 `cdn_url` 目标。
@@ -191,6 +195,9 @@ flowchart LR
 - `[X]` **头像与涂装继续绑定共用 `oss_public_base`**：无法单独对涂装执行 CDN 热切，且会把免费版 CDN 的风控与 SLA 风险传导给全站头像加载。不要再试。
 - `[X]` **给 `256×256` 预览图 URL 加上短时有效签名参数**：`LiveryClient.kt:L255` 以 `sha256String(rawUrl)` 作为磁盘缓存文件 key，签名参数变化会导致客户端每 10 分钟 100% 缓存失效重下；短时 URL 鉴权仅适用于 `.aliv` 下载 `302` 目标。不要再试。
 - `[X]` **用七牛云 / 又拍云联盟承接数百 GB HTTPS 分发**：七牛免费额度不含 HTTPS 且 1 TB 资源包近 ¥200，又拍云联盟代金券杯水车薪，性价比全面落后 R2 + 阿里/腾讯/多吉云。不要再试。
+- `[X]` **用 `HEAD` 或 `Range: bytes=0-0` 刷 L2 或跳过 `HIT` 保活**（2026-12-20 实测证伪）：EdgeOne 官方文档确认存在冷热 LRU 淘汰；实测 `01a24f31-d7ee...aliv` 在 `36.249.95.107` 只发 `HEAD` 后，后续 `GET` 虽报 `EO-Cache-Status: HIT`（`age:59, ttfb=94ms`）却仍以 `513 KB/s` 慢拉 `3.69s`（疑似只缓存头部/首片）。完整对象保活必须发完整 `GET` 读至 EOF。不要再试。
+- `[X]` **每 `4h` 暴力全量扫 `23` 个 EdgeOne VIP 保活 `.aliv`**（2026-12-20 核算证伪）：当前 `289.8 MiB × 23 ≈ 6.5 GiB/轮`（`~39 GiB/天 ≈ 1.2 TiB/月`），库扩到 10 GB 即达 `41 TB/月`，极易引爆 EdgeOne 免费版高比例图片风控；改用上线全网预热 + 平时 `6` 个三网跨大区核心锚点双轨保活（流量降 ~74%）。不要再试。
+- `[X]` **保活任务写死 `4m/8m` 超时、`warmupBlobKeepWarmMax=240` 硬上限及 `ctx.Err()` 静默返回 `err=nil`**（2026-12-20 线上日志实证）：`8m / 80ms ≈ 6000` 请求，在 `538×23=12374` 队列下 `boot` 被腰斩于 `hit=5926 failed=1` 却假报 `done`（排第 `270/271` 位的预览图与全部 `.aliv` 实际保活率为 `0%`）；已改为动态超时 + 游标分片 + 显式 `truncated=true` 报错。不要再试。
 
 ---
 
@@ -203,6 +210,13 @@ flowchart LR
 - `[V]` **早期 `liveries16` 基准参考**：`16` 并发 R2 PUT `28.0 MiB` `3.401s`（`8.23 MiB/s`）；6 并发下载 8 `.aliv`（`10.40 MiB`）`1.134s`（`9.17 MiB/s`）；显式 `?proxy=1` 从 Garage 读 `1.30 MiB` `0.267s`（服务端 `14.13ms`）。
 - `[?]` **EdgeOne 免费版长期运行下 `500 GB+` / 纯图片 `.aliv` 负载风控阈值及 `43.174.*` Anycast 路由稳定性**：依赖线上试跑期间观测 EdgeOne 指标日志与限流情况，若出现限速或封停即刻切至备用域名。
 - `[?]` **若冷备选用阿里云 CDN / 多吉云回源 R2 Custom Domain 时的 WAF 兼容性**：依赖接入备域名时在 Cloudflare WAF 配置自定义回源 Secret Header 放行规则并做 `curl` 实测，确认无误拦 403。
+- `[V]` **`paddock-api:2.0.0-liveries29` 线上排查与首轮双轨保活实测（2026-12-20）**：
+  - 排查取证：全库 `35` 套 / `298` 项（去重 `596` 键，`289.8 MiB`）；最热封面 `age=1150459s`（13.3 天）仍 `HIT`（`69ms`），证实 `max-age=31536000` 生效，失效系 EdgeOne LRU 提前淘汰（`111.51.158.55` `age=372532s`、`36.249.95.107` `age=264535s`）+ 旧保活 `8m` 腰斩（`00:52:25` 日志 `hit=5926/12374`）叠加；`43.174.246/247.116` 即便 `HIT` TTFB 仍 `0.83–1.26s`。
+  - 首轮 `boot-core-full-get` 实证（`02:21:26`）：`anchors=6(112.28.174.246,113.240.66.67,123.125.246.68,123.6.40.77,211.136.106.223,211.97.84.91) keys=596 done=3576/3576 hit=2789 miss=787(fast=114,slow=673,avg_ttfb=605ms) warmed=787 failed=0 bytes=1771.9MiB elapsed=6m22s`。
+  - 问题对象 6/6 锚点复测：冷预览 `01a24b4c-7278...jpg`（`MISS 1.38–1.52s` → `HIT 66–139ms`，**10–20×**）；冷 `.aliv` `01a24be3-86e4...aliv`（`1.74 MB`，`MISS 3.77–6.83s / 255–462 KB/s` → `HIT 0.178–0.312s / 5.6–9.8 MB/s`，**22–38×**）。
+  - 单元与竞态验证：`go vet ./...`、`go test -race -run TestCDNWarmup_CoreL2Anchors ./service/...`（`1.063s`）及全仓 `go test -count=1 ./...` 全绿。
+- `[?]` **L2 父池精确去重与华东锚点补充**：`liveries29` 自动选出的 6 锚点中 `123.6.40.77` 与 `123.125.246.68` 偏华北/山东，华东电信主力 `61.170.82.52` 未入前 6；后续依赖 Cloudflare R2 控制台 `GetObject` 计数实测聚类，并持续观察 `core-canary-get` 的 `slow_miss` 与 `rescued=` 指标决定是否微调。
+- `[?]` **多吉云国内源站 + 融合 CDN 长期演进对比**：截至 `2026-12-20` 核对 [多吉云价格页](https://www.dogecloud.com/price)，中国境内 12 个月包 `200 GB = ¥21`、`1 TB = ¥105`、HTTPS 1000 万次包 `¥34` 且云存储回源免费；若库容扩到数 GB 或触发免费版风控再切主存储。
 
 ---
 
