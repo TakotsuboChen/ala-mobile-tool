@@ -166,7 +166,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质及运行期重载机制、§7 8.1.0 引擎、变速箱、混动与原厂声浪系统 |
+| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质及运行期重载机制 |
 | [`TRACK_IDENTIFICATION.md`](TRACK_IDENTIFICATION.md) | 活跃 | **20 条**官方赛道权威表（8.1.0：Built-in 0–15 + Addressables DLC 16–19），`TECHNICAL_ANALYSIS` §4 的数据源 |
 
 ### 工程笔记（`notes/`）
@@ -185,7 +185,6 @@
 | [`notes/PADDOCK_UI_NOTES.md`](notes/PADDOCK_UI_NOTES.md) | 活跃 | **围场 UI 实现笔记**：导航栈重复 push 致 `pop()` 失效、`optString` 把 JSON null 变 `"null"` 的假网络错误、头像页成功即退出 |
 | [`notes/BUILD_PERFORMANCE.md`](notes/BUILD_PERFORMANCE.md) | 活跃 | **构建性能优化**：`buildConfigField` 时间戳摧毁增量链（52s→1s）、R8 的 50~73s 是单线程全程序分析物理下限、dev/staging 变体分层、`build/` 误删 31GB 的风险与修复 |
 | [`notes/HUD_HIDE_NOTES.md`](notes/HUD_HIDE_NOTES.md) | 活跃 | **隐藏 HUD 与隐藏态 6 自由度相机调校**：8.1.0 `MobileControlManager` 与动态近车箭头（`+0x3C8`/`CarSync`）隐藏、`CanvasGroup` 隐身原语、`SafePanel/Image` 小地图父框、`GetComponent(Type)` 重载陷阱、主相机 Logic Scope（`localPosition`/`localRotation` 免疫父移）及空白 3/5 击消歧与离屏 `POINTER_UP` 护踏板 |
-| [`notes/ENGINE_SOUND_NOTES.md`](notes/ENGINE_SOUND_NOTES.md) | 活跃 | **真实 F1 引擎声浪系统**：`AENG v4 / FGR4` 编译 FMOD Studio 运行时图（`10` 套 `2023 F1 25 FMT 0x92` 零转码 `FSB5 Vorbis` + `2026 VRC FA26 FMT 0x50 Vorbis -q8`，`158.87 MiB / 1,544 subsongs`，`Stored 0%` 于 `8.1.0 Fix 2` 共存包，经 `media` 覆盖/`openFd+mmap` 零拷贝映射）+ 模块 `174,566 B` Vorbis `F5VT` 词典、独立 `AAudio` 48 kHz 立体声直出（4 次失败回落 Unity 2D）、`9` 点 `ShadowHook`（含 `WindSoundUpdate` 风噪静音）、`160 MiB` 异步 `int16` 解码缓存（`2` 个 `fgr4-dec` 线程）、`64-bit double` 相位、`FMT 0x92` 量程 seek / `0x5220` 半开 / `8.5e-3` 门限与 `FMT 0x50 curveShape` 修复、`test_fmod_graph_render.c` + `test_engine_sound_phase.c` 回归（`PU 3 MCL39` 实驾确认）及 `17` 项已否决方案 |
 
 ### 设计契约（`design/`）
 

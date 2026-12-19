@@ -268,17 +268,6 @@ class ConfigReceiver : BroadcastReceiver() {
             tools.alamobile.mod.IntroSoundPlayer.setEnabled(enableV10Sound)
             Logger.i(TAG, "ConfigReceiver: IntroSoundPlayer.setEnabled=$enableV10Sound")
 
-            // 实时同步「真实 F1 引擎声浪」开关——赛中切屏修改即时生效（无需重启）。
-            // 缺键时回落默认 true，防止旧版广播覆盖关闭。
-            val enableRealEngineSound = incoming.optBoolean(
-                ModConfig.KEY_ENABLE_REAL_ENGINE_SOUND,
-                ModConfig.DEFAULT_ENABLE_REAL_ENGINE_SOUND
-            )
-            if (tools.alamobile.mod.NativeBridge.isAvailable) {
-                tools.alamobile.mod.NativeBridge.setEngineSoundEnabledSafe(enableRealEngineSound)
-                Logger.i(TAG, "ConfigReceiver: setEngineSoundEnabled=$enableRealEngineSound")
-            }
-
             // 实时同步"隐藏游戏原生油门/刹车按钮"开关——
             // native 层 hide_pedals_tick 据此启停查找 + SetActive（全在 Unity 脚本线程）。
             val hideGamePedals = incoming.optBoolean("hide_game_pedals", false)
