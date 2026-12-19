@@ -137,25 +137,6 @@ object OffsetTable {
     // UnityEngine.Application::set_targetFrameRate(int) — ICall thunk (尾部 br x1)
     const val APPLICATION_SET_TARGET_FRAME_RATE: Long = 0x3318370L
 
-    // ── 隐藏/显示游戏内 UI 与 HUD & 隐藏态双指变焦（hud_hide_hook）────────────
-    // odometerHandler 生命周期 + SafePanel/cameraMain/arrowsParent 字段，以及 GameObject Get/AddComponent(Type)。
-    // 每次切换仅在三连击后下一帧 Update 执行，通过 CanvasGroup 实现零轮询隐藏与触摸穿透；
-    // 隐藏态双指变焦采用 Logic Scope 包裹主相机 FOV 更新函数，保持原生 3D 渲染精度。
-    const val ODOMETER_HANDLER_AWAKE: Long = 0x1A7282CL
-    const val ODOMETER_HANDLER_UPDATE: Long = 0x1A7B36CL
-    const val ODOMETER_HANDLER_ON_DESTROY: Long = 0x1A793F4L
-    const val ODOMETER_HANDLER_SAFE_PANEL_RACE_FIELD: Long = 0x168L
-    const val ODOMETER_HANDLER_CAMERA_MAIN_FIELD: Long = 0x280L
-    const val ODOMETER_HANDLER_ARROWS_PARENT_FIELD: Long = 0x3C8L
-    const val UNITY_GAME_OBJECT_GET_COMPONENT_TYPE: Long = 0x3361AE8L
-    const val UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE: Long = 0x3364B60L
-    const val IRDS_CAR_CAMERA_LATE_UPDATE_CALL: Long = 0x1A60900L
-    const val IRDS_CAR_CAMERA_SET_BOX_CAM: Long = 0x1A5DE60L
-    const val IRDS_CAR_CAMERA_CHANGE_VIEW: Long = 0x1A62260L
-    const val IRDS_CAR_CAMERA_MY_CAMERA_FIELD: Long = 0x1B0L
-    const val IRDS_REPLAY_SYSTEM_TV_SYSTEM_HANDLING: Long = 0x1A11DE0L
-    const val CINEMACHINE_BRAIN_PUSH_STATE: Long = 0x1B22474L
-
     // ── 涂装系统注入与导出防护（livery_hook）────────────────────────────────
     // 覆盖车身涂装（GetLivery + loadSetLivery）、车手头盔/赛车服（loadCustomHelmet/Suit + PlayerPrefs），
     // 以及自定义/试用涂装活跃时拦截 importExportCustomLiveries.ExportLivery 防止原图导出。

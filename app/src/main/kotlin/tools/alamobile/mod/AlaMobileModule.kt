@@ -934,14 +934,6 @@ class AlaMobileModule : XposedModule() {
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "initHidePedals failed: ${e.message}")
                     }
-                    // 快速三击工具图标隐藏/显示游戏内自带 UI 与 HUD：hook odometerHandler
-                    // Awake/Update/OnDestroy，仅在当前赛道场景生效，CanvasGroup 零轮询隐藏。
-                    try {
-                        val hudReady = NativeBridge.initHudHideSafe()
-                        logX(Log.INFO, TAG, "initHudHide ready=$hudReady")
-                    } catch (e: Throwable) {
-                        logX(Log.ERROR, TAG, "initHudHide failed: ${e.message}")
-                    }
                     // 涂装路径兜底刷新：确保 Context 就绪后同步真实 external media 目录，并覆盖早期未装配成功的窗口。
                     if (ctx != null) {
                         try {
