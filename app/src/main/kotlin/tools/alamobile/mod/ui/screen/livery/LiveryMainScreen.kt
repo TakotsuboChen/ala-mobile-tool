@@ -1,6 +1,11 @@
 package tools.alamobile.mod.ui.screen.livery
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -134,13 +139,19 @@ private enum class LiveryBottomTab(val label: String, val icon: ImageVector) {
     MINE("我的", Icons.Rounded.Person),
 }
 
-private val SORT_LABELS = listOf("相关性", "更新时间", "下载量")
-private val SORT_VALUES = listOf("relevance", "updated", "downloads")
+private val SORT_LABELS_BROWSE = listOf("推荐", "下载量", "更新时间")
+private val SORT_VALUES_BROWSE = listOf("recommended", "downloads", "updated")
 
-private val TYPE_LABELS = listOf("全部", "套装", "车贴", "头盔", "赛车服")
-private val TYPE_VALUES = listOf("all", "pack", "livery", "helmet", "suit")
+private val SORT_LABELS_SEARCH = listOf("相关性", "下载量", "更新时间")
+private val SORT_VALUES_SEARCH = listOf("relevance", "downloads", "updated")
 
-private val ERA_LABELS = listOf("全部", "主动空力车型", "地面效应车型")
+private val TYPE_LABELS = listOf("全部", "现实涂装", "虚构涂装")
+private val TYPE_VALUES = listOf("all", "real", "fictional")
+
+private val YEAR_VALUES = listOf("all") + (2026 downTo 1950).map { it.toString() }
+private val YEAR_LABELS = listOf("全部") + (2026 downTo 1950).map { it.toString() }
+
+private val ERA_LABELS = listOf("全部", "主动空力", "地面效应")
 private val ERA_VALUES = listOf("all", "1", "0")
 
 private val REAL_PILL_COLOR = Color(0xFF1E88E5).copy(alpha = 0.92f)
@@ -165,11 +176,11 @@ internal class LiveryMainViewModel : ViewModel() {
     private val initialWarm = LiveryClient.peekInMemoryHomeMarket()
     var searchInput by mutableStateOf("")
     var committedQuery by mutableStateOf("")
-    // sortIdx: 0=相关性(搜索默认), 1=更新时间, 2=下载量(市场默认)
-    var sortIdx by mutableIntStateOf(2)
+    // sortIdx: 无搜索=0推荐/1下载量/2更新时间；有搜索=0相关性/1下载量/2更新时间
+    var sortIdx by mutableIntStateOf(0)
     var typeIdx by mutableIntStateOf(0)
+    var yearIdx by mutableIntStateOf(0)
     var eraIdx by mutableIntStateOf(0)
-    var userPinnedSort by mutableStateOf(false)
 
     var items by mutableStateOf(initialWarm?.items ?: emptyList())
     var total by mutableIntStateOf(initialWarm?.total ?: 0)
@@ -288,9 +299,10 @@ internal class LiveryMainViewModel : ViewModel() {
         errorMsg = null
 
         val querySnap = committedQuery
-        val sortSnap = SORT_VALUES[sortIdx]
-        val typeSnap = TYPE_VALUES[typeIdx]
-        val eraSnap = ERA_VALUES[eraIdx]
+        val sortSnap = (if (querySnap.isNotBlank()) SORT_VALUES_SEARCH else SORT_VALUES_BROWSE)[sortIdx.coerceIn(0, 2)]
+        val typeSnap = TYPE_VALUES[typeIdx.coerceIn(0, TYPE_VALUES.lastIndex)]
+        val yearSnap = if (typeSnap != "fictional") YEAR_VALUES[yearIdx.coerceIn(0, YEAR_VALUES.lastIndex)] else "all"
+        val eraSnap = ERA_VALUES[eraIdx.coerceIn(0, ERA_VALUES.lastIndex)]
 
         firstPageJob = viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
@@ -299,6 +311,7 @@ internal class LiveryMainViewModel : ViewModel() {
                     sort = sortSnap,
                     type = typeSnap,
                     era = eraSnap,
+                    year = yearSnap,
                     offset = 0,
                     limit = 20,
                     forceRefresh = forceRefresh,
@@ -416,9 +429,10 @@ internal class LiveryMainViewModel : ViewModel() {
         val epoch = marketEpoch
         val offset = items.size
         val querySnap = committedQuery
-        val sortSnap = SORT_VALUES[sortIdx]
-        val typeSnap = TYPE_VALUES[typeIdx]
-        val eraSnap = ERA_VALUES[eraIdx]
+        val sortSnap = (if (querySnap.isNotBlank()) SORT_VALUES_SEARCH else SORT_VALUES_BROWSE)[sortIdx.coerceIn(0, 2)]
+        val typeSnap = TYPE_VALUES[typeIdx.coerceIn(0, TYPE_VALUES.lastIndex)]
+        val yearSnap = if (typeSnap != "fictional") YEAR_VALUES[yearIdx.coerceIn(0, YEAR_VALUES.lastIndex)] else "all"
+        val eraSnap = ERA_VALUES[eraIdx.coerceIn(0, ERA_VALUES.lastIndex)]
 
         loadingMore = true
         loadMoreJob = viewModelScope.launch {
@@ -429,6 +443,7 @@ internal class LiveryMainViewModel : ViewModel() {
                         sort = sortSnap,
                         type = typeSnap,
                         era = eraSnap,
+                        year = yearSnap,
                         offset = offset,
                         limit = 20,
                         context = appContext,
@@ -607,6 +622,7 @@ private fun LiveryMarketTab(
     var filterShow by remember { mutableStateOf(false) }
     var draftSort by remember { mutableIntStateOf(vm.sortIdx) }
     var draftType by remember { mutableIntStateOf(vm.typeIdx) }
+    var draftYear by remember { mutableIntStateOf(vm.yearIdx) }
     var draftEra by remember { mutableIntStateOf(vm.eraIdx) }
 
     val context = LocalContext.current
@@ -628,20 +644,23 @@ private fun LiveryMarketTab(
         gridState.requestScrollToItem(0)
     }
 
-    // Debounce search text cleanly and auto-switch sort between 相关性 (query) and 下载量 (browse).
+    // Debounce search text; switching between empty <-> non-empty resets sortIdx to 0 (推荐 / 相关性).
     LaunchedEffect(vm.searchInput) {
         if (vm.searchInput.trim() == vm.committedQuery) return@LaunchedEffect
         delay(320)
         val trimmed = vm.searchInput.trim()
         if (trimmed != vm.committedQuery) {
+            val wasSearching = vm.committedQuery.isNotBlank()
+            val nowSearching = trimmed.isNotBlank()
             vm.committedQuery = trimmed
-            if (!vm.userPinnedSort) {
-                vm.sortIdx = if (trimmed.isNotEmpty()) 0 else 2
+            if (wasSearching != nowSearching) {
+                vm.sortIdx = 0
             }
         }
     }
 
-    val filterSig = "${vm.committedQuery}|${vm.sortIdx}|${vm.typeIdx}|${vm.eraIdx}"
+    val effectiveYearIdx = if (vm.typeIdx != 2) vm.yearIdx else 0
+    val filterSig = "${vm.committedQuery}|${vm.sortIdx}|${vm.typeIdx}|$effectiveYearIdx|${vm.eraIdx}"
     LaunchedEffect(filterSig) {
         val curRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
         val alreadyLoadedSameFilter = vm.everLoaded && vm.loadedFilterSig == filterSig
@@ -656,7 +675,7 @@ private fun LiveryMarketTab(
         if (isFilterChangeAfterInit) {
             vm.scrollResetSeq++
         }
-        if (vm.items.isEmpty() && vm.committedQuery.isBlank() && vm.sortIdx == 2 && vm.typeIdx == 0 && vm.eraIdx == 0) {
+        if (vm.items.isEmpty() && vm.committedQuery.isBlank() && vm.sortIdx == 0 && vm.typeIdx == 0 && effectiveYearIdx == 0 && vm.eraIdx == 0) {
             val cached = withContext(Dispatchers.IO) {
                 LiveryClient.peekPersistentHomeMarket(context)?.also { page ->
                     if (page.items.isNotEmpty()) {
@@ -723,9 +742,11 @@ private fun LiveryMarketTab(
                     onSearch = {
                         val trimmed = vm.searchInput.trim()
                         if (trimmed != vm.committedQuery) {
+                            val wasSearching = vm.committedQuery.isNotBlank()
+                            val nowSearching = trimmed.isNotBlank()
                             vm.committedQuery = trimmed
-                            if (!vm.userPinnedSort) {
-                                vm.sortIdx = if (trimmed.isNotEmpty()) 0 else 2
+                            if (wasSearching != nowSearching) {
+                                vm.sortIdx = 0
                             }
                         }
                     },
@@ -735,6 +756,7 @@ private fun LiveryMarketTab(
                 onClick = {
                     draftSort = vm.sortIdx
                     draftType = vm.typeIdx
+                    draftYear = vm.yearIdx
                     draftEra = vm.eraIdx
                     filterMounted = true
                     filterShow = true
@@ -856,9 +878,10 @@ private fun LiveryMarketTab(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         val ddMaxHeight = liveryDropdownMaxHeight()
+                        val sortLabels = if (vm.committedQuery.isNotBlank()) SORT_LABELS_SEARCH else SORT_LABELS_BROWSE
                         OverlaySpinnerPreference(
-                            items = remember { SORT_LABELS.map { DropdownItem(text = it) } },
-                            selectedIndex = draftSort,
+                            items = remember(sortLabels) { sortLabels.map { DropdownItem(text = it) } },
+                            selectedIndex = draftSort.coerceIn(0, sortLabels.lastIndex),
                             title = "排序方式",
                             maxHeight = ddMaxHeight,
                             onSelectedIndexChange = { draftSort = it },
@@ -869,9 +892,26 @@ private fun LiveryMarketTab(
                             selectedIndex = draftType,
                             title = "涂装类型",
                             maxHeight = ddMaxHeight,
-                            onSelectedIndexChange = { draftType = it },
+                            onSelectedIndexChange = {
+                                draftType = it
+                                if (it == 2) draftYear = 0
+                            },
                             renderInRootScaffold = false,
                         )
+                        AnimatedVisibility(
+                            visible = draftType != 2,
+                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                        ) {
+                            OverlaySpinnerPreference(
+                                items = remember { YEAR_LABELS.map { DropdownItem(text = it) } },
+                                selectedIndex = draftYear.coerceIn(0, YEAR_LABELS.lastIndex),
+                                title = "赛季年份",
+                                maxHeight = ddMaxHeight,
+                                onSelectedIndexChange = { draftYear = it },
+                                renderInRootScaffold = false,
+                            )
+                        }
                         OverlaySpinnerPreference(
                             items = remember { ERA_LABELS.map { DropdownItem(text = it) } },
                             selectedIndex = draftEra,
@@ -896,13 +936,9 @@ private fun LiveryMarketTab(
                         TextButton(
                             text = "确认",
                             onClick = {
-                                if (draftSort != vm.sortIdx) {
-                                    val isResetToAuto = (vm.committedQuery.isBlank() && draftSort == 2) ||
-                                        (vm.committedQuery.isNotBlank() && draftSort == 0)
-                                    vm.userPinnedSort = !isResetToAuto
-                                }
                                 vm.sortIdx = draftSort
                                 vm.typeIdx = draftType
+                                vm.yearIdx = if (draftType != 2) draftYear else 0
                                 vm.eraIdx = draftEra
                                 filterShow = false
                             },
@@ -1054,6 +1090,7 @@ private fun LiveryMineTab(
         modifier = Modifier.fillMaxSize(),
         isRefreshing = mineRefreshing,
         onRefresh = onRefreshMine,
+        contentPadding = innerPadding,
         refreshTexts = LIVERY_REFRESH_TEXTS,
         topAppBarScrollBehavior = scrollBehavior,
     ) {

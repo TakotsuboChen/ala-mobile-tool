@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.PaddockClient
+import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryStore
 
 /**
@@ -86,6 +87,7 @@ class PaddockViewModel(application: android.app.Application) : AndroidViewModel(
                     } else {
                         LiveryStore.clearModeratorBadges()
                     }
+                    refreshLiveryBadgesAsync()
                     _uiState.update {
                         it.copy(
                             username = me.username,
@@ -108,6 +110,33 @@ class PaddockViewModel(application: android.app.Application) : AndroidViewModel(
                 PaddockClient.drainPendingQueueOnEntry()
             } finally {
                 onDone?.invoke()
+            }
+        }
+    }
+
+    private fun refreshLiveryBadgesAsync() {
+        val appCtx = getApplication<android.app.Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                LiveryStore.refreshDownloadBadgeFromLocal(appCtx)
+                LiveryClient.checkDownloadedUpdates(appCtx)
+                LiveryStore.refreshDownloadBadgeFromLocal(appCtx)
+            }
+            launch {
+                runCatching {
+                    val subRes = LiveryClient.fetchMySubmissions()
+                    if (subRes is LiveryClient.Result.Ok) {
+                        LiveryStore.updateUploadBadge(appCtx, submissions = subRes.data)
+                    }
+                }
+            }
+            launch {
+                runCatching {
+                    val fbRes = LiveryClient.fetchMyFeedbacks()
+                    if (fbRes is LiveryClient.Result.Ok) {
+                        LiveryStore.updateFeedbackBadge(appCtx, fbRes.data.sentItems, fbRes.data.receivedItems)
+                    }
+                }
             }
         }
     }

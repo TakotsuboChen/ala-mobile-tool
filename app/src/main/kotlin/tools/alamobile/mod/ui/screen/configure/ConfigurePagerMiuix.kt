@@ -201,7 +201,7 @@ fun ConfigurePagerMiuix(
                         ConfigureHubCard(
                             icon = Icons.Rounded.Palette,
                             title = "涂装",
-                            badgeCount = liveryBadges.modPending,
+                            badgeCount = liveryBadges.totalMine,
                             onClick = { navigator.push(Route.Livery) },
                         )
                         ConfigureHubCard(

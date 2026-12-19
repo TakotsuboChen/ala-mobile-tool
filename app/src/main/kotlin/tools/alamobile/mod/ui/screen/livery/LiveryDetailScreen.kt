@@ -67,6 +67,7 @@ import kotlinx.coroutines.withContext
 import tools.alamobile.mod.livery.DownloadedPackRecord
 import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
+import tools.alamobile.mod.livery.LiveryHistoryCatalog
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.PackDetailResponse
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
@@ -238,8 +239,23 @@ fun LiveryDetailScreen(packId: String) {
                 val itemByKey = remember(d.items) {
                     d.items.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
                 }
-                val (isCrossEra, previewTeams) = remember(d.items, d.packKind, d.era, vm.onlyShowIncluded) {
-                    if (vm.onlyShowIncluded) {
+                val presentEras = remember(d.items, d.era) {
+                    d.items.map { it.era }.filter { it == 0 || it == 1 }.toSet().ifEmpty { setOfNotNull(d.era) }
+                }
+                val isSingleSlotPack = d.packKind == "single" || d.items.size <= 1
+                val isAllSlotsFull = remember(itemByKey, presentEras) {
+                    presentEras.isNotEmpty() && presentEras.all { eraVal ->
+                        LiveryConstants.teamsForEra(eraVal).all { team ->
+                            LIVERY_SLOT_ORDER.all { slotType ->
+                                itemByKey.containsKey(LiveryConstants.slotKey(eraVal, team.teamId, slotType))
+                            }
+                        }
+                    }
+                }
+                val hideOnlyIncludedToggle = isSingleSlotPack || isAllSlotsFull
+                val effectiveOnlyShowIncluded = if (hideOnlyIncludedToggle) true else vm.onlyShowIncluded
+                val (isCrossEra, previewTeams) = remember(d.items, d.packKind, d.era, effectiveOnlyShowIncluded) {
+                    if (effectiveOnlyShowIncluded) {
                         resolvePopulatedPreviewTeams(
                             d.items.map { it.era to it.teamId }.toSet(),
                         )
@@ -462,26 +478,36 @@ fun LiveryDetailScreen(packId: String) {
                         Spacer(Modifier.height(12.dp))
                     }
 
-                    item(key = "only_show_included_toggle") {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            SwitchPreference(
-                                title = "仅显示包含的涂装",
-                                summary = if (vm.onlyShowIncluded) "仅展示当前涂装实际包含的车队与槽位" else "展示全部车队与槽位以便对照",
-                                checked = vm.onlyShowIncluded,
-                                onCheckedChange = { vm.onlyShowIncluded = it },
-                            )
+                    if (!hideOnlyIncludedToggle) {
+                        item(key = "only_show_included_toggle") {
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                SwitchPreference(
+                                    title = "仅显示包含的涂装",
+                                    summary = if (vm.onlyShowIncluded) "仅展示当前涂装实际包含的车队与槽位" else "展示全部车队与槽位以便对照",
+                                    checked = vm.onlyShowIncluded,
+                                    onCheckedChange = { vm.onlyShowIncluded = it },
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
                         }
-                        Spacer(Modifier.height(12.dp))
                     }
 
                     items(previewTeams, key = { "${it.era}_${it.teamId}" }) { team ->
-                        val headerTitle = if (isCrossEra) {
-                            "${team.teamName} · ${LiveryConstants.eraShortName(team.era)}"
-                        } else {
-                            team.teamName
+                        val teamDisplayName = remember(d.items, team) {
+                            LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
+                                itemByKey[LiveryConstants.slotKey(team.era, team.teamId, st)]?.displayTeamName?.takeIf { it.isNotBlank() }
+                            }.orEmpty()
                         }
-                        val teamSlotTypes = remember(d.items, team, vm.onlyShowIncluded) {
-                            if (vm.onlyShowIncluded) {
+                        val formattedTeamName = remember(teamDisplayName, team.teamName) {
+                            LiveryHistoryCatalog.formatTeamPreviewHeader(teamDisplayName, team.teamName)
+                        }
+                        val headerTitle = if (isCrossEra) {
+                            "$formattedTeamName · ${LiveryConstants.eraShortName(team.era)}"
+                        } else {
+                            formattedTeamName
+                        }
+                        val teamSlotTypes = remember(d.items, team, effectiveOnlyShowIncluded) {
+                            if (effectiveOnlyShowIncluded) {
                                 LIVERY_SLOT_ORDER.filter {
                                     itemByKey.containsKey(LiveryConstants.slotKey(team.era, team.teamId, it))
                                 }
@@ -502,6 +528,7 @@ fun LiveryDetailScreen(packId: String) {
                                 requiresAuth = false,
                                 paintMetallic = item?.paintMetallic ?: 0,
                                 finishMatte = item?.finishMatte ?: 0,
+                                driverName = item?.driverName.orEmpty(),
                             )
                         }
                         Spacer(Modifier.height(12.dp))

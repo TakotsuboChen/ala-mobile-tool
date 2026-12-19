@@ -305,8 +305,8 @@ fun MainScreen(
                                     icon = destination.icon,
                                     label = destination.label,
                                     selected = mainPagerState.selectedPage == index,
-                                    badge = if (destination == BottomBarDestination.Configure && liveryBadges.modPending > 0) {
-                                        { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.modPending) }
+                                    badge = if (destination == BottomBarDestination.Configure && liveryBadges.totalMine > 0) {
+                                        { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.totalMine) }
                                     } else {
                                         null
                                     },
@@ -365,8 +365,8 @@ private fun SideRail() {
                 },
                 icon = destination.icon,
                 label = destination.label,
-                badge = if (destination == BottomBarDestination.Configure && liveryBadges.modPending > 0) {
-                    { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.modPending) }
+                badge = if (destination == BottomBarDestination.Configure && liveryBadges.totalMine > 0) {
+                    { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.totalMine) }
                 } else {
                     null
                 },

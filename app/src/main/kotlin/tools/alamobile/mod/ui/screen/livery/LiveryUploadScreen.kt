@@ -97,6 +97,7 @@ import java.util.concurrent.atomic.AtomicLong
 import tools.alamobile.mod.livery.CatalogSeason
 import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
+import tools.alamobile.mod.livery.LiveryHistoryCatalog
 import tools.alamobile.mod.livery.LiveryItemDetail
 import tools.alamobile.mod.livery.LiveryPermissions
 import tools.alamobile.mod.livery.LiveryPngProcessor
@@ -150,6 +151,8 @@ internal data class LocalPickedSlotFile(
     val previewBitmap: Bitmap? = null,
     val isCompressing: Boolean = false,
     val pickSeq: Long = 0L,
+    val displayTeamId: String = "",
+    val driverId: String = "",
 )
 
 internal data class LocalPickedProofFile(
@@ -192,6 +195,7 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
     val inheritedFlagOverrides = mutableStateMapOf<String, SlotFlagOverridePayload>()
     val remoteStagedSlots = mutableStateMapOf<String, SubmissionSlotPreview>()
     val localPickedFiles = mutableStateMapOf<String, LocalPickedSlotFile>()
+    val teamDisplayPairings = mutableStateMapOf<Int, String>() // modelTeamId -> displayConstructorId
     val localProofFiles = mutableStateListOf<LocalPickedProofFile>()
     val remoteProofFiles = mutableStateListOf<SubmissionProofImage>()
     val deletedRemoteProofIds = mutableStateListOf<String>()
@@ -337,8 +341,12 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
         syncSeasonIndices(seasonList, detail.seasonYear, detail.gpId)
 
         inheritedSlots.clear()
+        teamDisplayPairings.clear()
         detail.items.forEach { item ->
             inheritedSlots[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)] = item
+            if (item.displayTeamId.isNotBlank()) {
+                teamDisplayPairings[item.teamId] = item.displayTeamId
+            }
         }
 
         if (!preserveUserEdits) {
@@ -1823,6 +1831,7 @@ fun LiveryUploadComposerScreen(
                                                 if (vm.yearIdx != it) {
                                                     vm.yearIdx = it
                                                     vm.gpIdx = -1
+                                                    vm.teamDisplayPairings.clear()
                                                 }
                                             },
                                         )
@@ -2109,8 +2118,10 @@ fun LiveryUploadComposerScreen(
                                         )
                                     }
                                     val resolvedEraForCount = activeEditEra ?: LiveryConstants.ERA_ACTIVE_AERO
+                                    val selectedYearVal = curSeason?.year
+                                    val needsTeamSplit = LiveryHistoryCatalog.needsDisplayTeamSplit(cat, selectedYearVal)
                                     LiveryWideValueDropdownRow(
-                                        title = "车队",
+                                        title = if (needsTeamSplit) "模型车队" else "车队",
                                         items = teams.map { t ->
                                             val teamCount = listOf(
                                                 LiveryConstants.SLOT_LIVERY,
@@ -2125,6 +2136,87 @@ fun LiveryUploadComposerScreen(
                                         enabled = teams.isNotEmpty() && !blockedByExistingPack,
                                         onSelectedIndexChange = { vm.selectedTeamIdx = it },
                                     )
+                                    if (needsTeamSplit && curTeam != null && selectedYearVal != null) {
+                                        val allYearCtors = remember(selectedYearVal) {
+                                            LiveryHistoryCatalog.constructorsForYear(context, selectedYearVal)
+                                        }
+                                        // Hide display teams already paired with OTHER model teams that have >=1 image slot.
+                                        val usedByOtherTeams = remember(
+                                            allKeys.toSet(),
+                                            vm.teamDisplayPairings.toMap(),
+                                            curTeam.teamId,
+                                            resolvedEraForCount,
+                                        ) {
+                                            val taken = mutableSetOf<String>()
+                                            vm.teamDisplayPairings.forEach { (otherTid, cid) ->
+                                                if (otherTid != curTeam.teamId && cid.isNotBlank()) {
+                                                    val hasAny = LIVERY_SLOT_ORDER.any { st ->
+                                                        LiveryConstants.slotKey(resolvedEraForCount, otherTid, st) in allKeys
+                                                    }
+                                                    if (hasAny) taken.add(cid)
+                                                }
+                                            }
+                                            taken
+                                        }
+                                        val availCtors = remember(allYearCtors, usedByOtherTeams) {
+                                            allYearCtors.filter { it.id !in usedByOtherTeams }
+                                        }
+                                        val currentDispId = vm.teamDisplayPairings[curTeam.teamId]
+                                            ?: LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
+                                                val sk = LiveryConstants.slotKey(resolvedEraForCount, curTeam.teamId, st)
+                                                vm.localPickedFiles[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                                    ?: vm.remoteStagedSlots[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                                    ?: vm.inheritedFlagOverrides[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                                    ?: vm.inheritedSlots[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                            }.orEmpty()
+                                        val dispIdx = availCtors.indexOfFirst { it.id == currentDispId }
+                                        LiveryWideValueDropdownRow(
+                                            title = "涂装车队",
+                                            items = availCtors.map { it.name },
+                                            selectedIndex = dispIdx,
+                                            placeholder = "待选择",
+                                            enabled = availCtors.isNotEmpty() && !blockedByExistingPack,
+                                            onSelectedIndexChange = { nextIdx ->
+                                                val chosen = availCtors.getOrNull(nextIdx) ?: return@LiveryWideValueDropdownRow
+                                                if (chosen.id == currentDispId) return@LiveryWideValueDropdownRow
+                                                vm.teamDisplayPairings[curTeam.teamId] = chosen.id
+                                                LIVERY_SLOT_ORDER.forEach { st ->
+                                                    val sk = LiveryConstants.slotKey(resolvedEraForCount, curTeam.teamId, st)
+                                                    vm.localPickedFiles[sk]?.let { lp ->
+                                                        vm.localPickedFiles[sk] = lp.copy(displayTeamId = chosen.id, driverId = "")
+                                                    }
+                                                    vm.remoteStagedSlots[sk]?.let { rs ->
+                                                        vm.remoteStagedSlots[sk] = rs.copy(
+                                                            displayTeamId = chosen.id,
+                                                            displayTeamName = chosen.name,
+                                                            driverId = "",
+                                                            driverName = "",
+                                                        )
+                                                        triggerImmediateDraftSync { sid ->
+                                                            withContext(Dispatchers.IO) {
+                                                                LiveryClient.updateDraftSlotFlags(sid, sk, displayTeamId = chosen.id, driverId = "")
+                                                            }
+                                                        }
+                                                    }
+                                                    if (sk !in vm.deletedInheritedKeys) {
+                                                        vm.inheritedSlots[sk]?.let { inh ->
+                                                            val prevOv = vm.inheritedFlagOverrides[sk]
+                                                            vm.inheritedFlagOverrides[sk] = SlotFlagOverridePayload(
+                                                                slotKey = sk,
+                                                                paintMetallic = prevOv?.paintMetallic ?: inh.paintMetallic,
+                                                                finishMatte = prevOv?.finishMatte ?: inh.finishMatte,
+                                                                displayTeamId = chosen.id,
+                                                                displayTeamName = chosen.name,
+                                                                driverId = "",
+                                                                driverName = "",
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                triggerImmediateDraftSync()
+                                            },
+                                        )
+                                    }
                                 }
                             }
                             if (blockedByExistingPack) {
@@ -2142,18 +2234,111 @@ fun LiveryUploadComposerScreen(
                     }
 
                     if (curTeam != null && activeEditEra != null) {
+                        val isRealForHelmet = cat == "real_regular" || cat == "real_special"
+                        val yearForHelmet = curSeason?.year
+                        val needsSplitHelmet = if (yearForHelmet != null) LiveryHistoryCatalog.needsDisplayTeamSplit(cat, yearForHelmet) else false
+                        val effectiveCtorId = if (isRealForHelmet && yearForHelmet != null) {
+                            if (needsSplitHelmet) {
+                                vm.teamDisplayPairings[curTeam.teamId]
+                                    ?: LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
+                                        val sk = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, st)
+                                        vm.localPickedFiles[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                            ?: vm.remoteStagedSlots[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                            ?: vm.inheritedFlagOverrides[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                            ?: vm.inheritedSlots[sk]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                    }.orEmpty()
+                            } else {
+                                LiveryHistoryCatalog.modelTeamConstructorId(curTeam.teamId).orEmpty()
+                            }
+                        } else {
+                            ""
+                        }
                         item(key = "team_slots_${activeEditEra}_${curTeam.teamId}") {
+                            val driverOpts = remember(yearForHelmet, effectiveCtorId) {
+                                if (yearForHelmet != null && effectiveCtorId.isNotBlank()) {
+                                    LiveryHistoryCatalog.driversForYearAndConstructor(context, yearForHelmet, effectiveCtorId)
+                                } else {
+                                    emptyList()
+                                }
+                            }
                             LiveryDynamicSlotGridCard(slotTypes = LIVERY_SLOT_ORDER) { slotType, cellModifier ->
                                 val sKey = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, slotType)
                                 val picked = vm.localPickedFiles[sKey]
                                 val staged = vm.remoteStagedSlots[sKey]
                                 val inherited = if (sKey !in vm.deletedInheritedKeys) vm.inheritedSlots[sKey] else null
+                                val hasSlotImage = picked != null || staged != null || inherited != null
+                                val isHelmetSlot = slotType == LiveryConstants.SLOT_HELMET_1 || slotType == LiveryConstants.SLOT_HELMET_2
+                                val showDriverDropdown = isHelmetSlot && isRealForHelmet && yearForHelmet != null &&
+                                    hasSlotImage && effectiveCtorId.isNotBlank() && driverOpts.isNotEmpty()
+                                val driverFooter: (@Composable () -> Unit)? = if (showDriverDropdown) {
+                                    {
+                                        val hOv = vm.inheritedFlagOverrides[sKey]
+                                        val curDriverId = picked?.driverId?.takeIf { it.isNotBlank() }
+                                            ?: staged?.driverId?.takeIf { it.isNotBlank() }
+                                            ?: hOv?.driverId?.takeIf { it.isNotBlank() }
+                                            ?: inherited?.driverId.orEmpty()
+                                        val selIdx = driverOpts.indexOfFirst { it.id == curDriverId }
+                                        LiveryCompactSlotDropdown(
+                                            items = driverOpts.map { it.name },
+                                            selectedIndex = selIdx,
+                                            placeholder = "选择车手",
+                                            enabled = !blockedByExistingPack,
+                                            onSelectedIndexChange = { nextIdx ->
+                                                val drv = driverOpts.getOrNull(nextIdx) ?: return@LiveryCompactSlotDropdown
+                                                if (drv.id == curDriverId) return@LiveryCompactSlotDropdown
+                                                val dispCtorName = if (needsSplitHelmet && effectiveCtorId.isNotBlank()) {
+                                                    LiveryHistoryCatalog.constructorName(context, effectiveCtorId)
+                                                } else {
+                                                    ""
+                                                }
+                                                if (picked != null) {
+                                                    vm.localPickedFiles[sKey] = picked.copy(
+                                                        displayTeamId = if (needsSplitHelmet) effectiveCtorId else "",
+                                                        driverId = drv.id,
+                                                    )
+                                                    triggerImmediateDraftSync()
+                                                } else if (staged != null) {
+                                                    vm.remoteStagedSlots[sKey] = staged.copy(
+                                                        displayTeamId = if (needsSplitHelmet) effectiveCtorId else "",
+                                                        displayTeamName = dispCtorName,
+                                                        driverId = drv.id,
+                                                        driverName = drv.name,
+                                                    )
+                                                    triggerImmediateDraftSync { sid ->
+                                                        withContext(Dispatchers.IO) {
+                                                            LiveryClient.updateDraftSlotFlags(
+                                                                sid,
+                                                                sKey,
+                                                                displayTeamId = if (needsSplitHelmet) effectiveCtorId else null,
+                                                                driverId = drv.id,
+                                                            )
+                                                        }
+                                                    }
+                                                } else if (inherited != null) {
+                                                    vm.inheritedFlagOverrides[sKey] = SlotFlagOverridePayload(
+                                                        slotKey = sKey,
+                                                        paintMetallic = hOv?.paintMetallic ?: inherited.paintMetallic,
+                                                        finishMatte = hOv?.finishMatte ?: inherited.finishMatte,
+                                                        displayTeamId = if (needsSplitHelmet) effectiveCtorId else hOv?.displayTeamId.orEmpty(),
+                                                        displayTeamName = if (needsSplitHelmet) dispCtorName else hOv?.displayTeamName.orEmpty(),
+                                                        driverId = drv.id,
+                                                        driverName = drv.name,
+                                                    )
+                                                    triggerImmediateDraftSync()
+                                                }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
                                 LiveryUploadSlotGridCell(
                                     modifier = cellModifier,
                                     slotType = slotType,
                                     picked = picked,
                                     staged = staged,
                                     inherited = inherited,
+                                    footerContent = driverFooter,
                                     onPick = {
                                         if (blockedByExistingPack) {
                                             openExistingPackDialog()
@@ -2255,13 +2440,19 @@ fun LiveryUploadComposerScreen(
                                                     }
                                                 }
                                             } else if (liveryInherited != null) {
-                                                if (metallicVal == liveryInherited.paintMetallic && nv == liveryInherited.finishMatte) {
+                                                val prevOv = vm.inheritedFlagOverrides[liveryKey]
+                                                val hasMetaOv = !prevOv?.displayTeamId.isNullOrBlank() || !prevOv?.driverId.isNullOrBlank()
+                                                if (!hasMetaOv && metallicVal == liveryInherited.paintMetallic && nv == liveryInherited.finishMatte) {
                                                     vm.inheritedFlagOverrides.remove(liveryKey)
                                                 } else {
                                                     vm.inheritedFlagOverrides[liveryKey] = SlotFlagOverridePayload(
                                                         slotKey = liveryKey,
                                                         paintMetallic = metallicVal,
                                                         finishMatte = nv,
+                                                        displayTeamId = prevOv?.displayTeamId.orEmpty(),
+                                                        displayTeamName = prevOv?.displayTeamName.orEmpty(),
+                                                        driverId = prevOv?.driverId.orEmpty(),
+                                                        driverName = prevOv?.driverName.orEmpty(),
                                                     )
                                                 }
                                                 triggerImmediateDraftSync()
@@ -2346,6 +2537,59 @@ fun LiveryUploadComposerScreen(
                                             return@TextButton
                                         }
 
+                                        // Validate display team pairing and helmet driver selections for newly uploaded/modified real-livery slots.
+                                        val isRealSubmit = cat == "real_regular" || cat == "real_special"
+                                        val submitYear = curSeason?.year
+                                        if (isRealSubmit && submitYear != null) {
+                                            val needsSplit = LiveryHistoryCatalog.needsDisplayTeamSplit(cat, submitYear)
+                                            val newOrModKeys = (vm.localPickedFiles.keys + vm.remoteStagedSlots.keys).toSet()
+                                            if (needsSplit) {
+                                                val m2d = mutableMapOf<Int, String>()
+                                                val d2m = mutableMapOf<String, Int>()
+                                                for (k in allKeys) {
+                                                    val lp = vm.localPickedFiles[k]
+                                                    val rs = vm.remoteStagedSlots[k]
+                                                    val inh = vm.inheritedSlots[k]
+                                                    val tid = lp?.teamId ?: rs?.teamId ?: inh?.teamId ?: continue
+                                                    val dispId = lp?.displayTeamId?.takeIf { it.isNotBlank() }
+                                                        ?: rs?.displayTeamId?.takeIf { it.isNotBlank() }
+                                                        ?: vm.teamDisplayPairings[tid]?.takeIf { it.isNotBlank() }
+                                                        ?: vm.inheritedFlagOverrides[k]?.displayTeamId?.takeIf { it.isNotBlank() }
+                                                        ?: inh?.displayTeamId.orEmpty()
+                                                    if (k in newOrModKeys && dispId.isBlank()) {
+                                                        val mName = LiveryConstants.findTeam(tid)?.teamName ?: "车队#$tid"
+                                                        Toast.makeText(context, "请为「$mName」选择对应的涂装车队", Toast.LENGTH_LONG).show()
+                                                        return@TextButton
+                                                    }
+                                                    if (dispId.isNotBlank()) {
+                                                        if (m2d[tid] != null && m2d[tid] != dispId) {
+                                                            Toast.makeText(context, "同一模型车队的槽位必须对应同一涂装车队", Toast.LENGTH_LONG).show()
+                                                            return@TextButton
+                                                        }
+                                                        if (d2m[dispId] != null && d2m[dispId] != tid) {
+                                                            Toast.makeText(context, "同一涂装包内不同模型车队不能配对同一涂装车队", Toast.LENGTH_LONG).show()
+                                                            return@TextButton
+                                                        }
+                                                        m2d[tid] = dispId
+                                                        d2m[dispId] = tid
+                                                    }
+                                                }
+                                            }
+                                            for (k in newOrModKeys) {
+                                                val lp = vm.localPickedFiles[k]
+                                                val rs = vm.remoteStagedSlots[k]
+                                                val sType = lp?.slotType ?: rs?.slotType ?: continue
+                                                if (sType == LiveryConstants.SLOT_HELMET_1 || sType == LiveryConstants.SLOT_HELMET_2) {
+                                                    val drvId = lp?.driverId?.takeIf { it.isNotBlank() }
+                                                        ?: rs?.driverId.orEmpty()
+                                                    if (drvId.isBlank()) {
+                                                        Toast.makeText(context, "请为${LiveryConstants.slotLabel(sType)}选择对应的车手", Toast.LENGTH_LONG).show()
+                                                        return@TextButton
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         val activeInheritedSnapshot = vm.inheritedSlots.filterKeys {
                                             it !in vm.deletedInheritedKeys &&
                                                 it !in vm.localPickedFiles &&
@@ -2424,7 +2668,14 @@ fun LiveryUploadComposerScreen(
                                             inheritedSnapshot = activeInheritedSnapshot.mapValues { (k, item) ->
                                                 val ov = vm.inheritedFlagOverrides[k]
                                                 if (ov != null) {
-                                                    item.copy(paintMetallic = ov.paintMetallic, finishMatte = ov.finishMatte)
+                                                    item.copy(
+                                                        paintMetallic = ov.paintMetallic,
+                                                        finishMatte = ov.finishMatte,
+                                                        displayTeamId = ov.displayTeamId.ifBlank { item.displayTeamId },
+                                                        displayTeamName = ov.displayTeamName.ifBlank { item.displayTeamName },
+                                                        driverId = ov.driverId.ifBlank { item.driverId },
+                                                        driverName = ov.driverName.ifBlank { item.driverName },
+                                                    )
                                                 } else {
                                                     item
                                                 }
@@ -2690,6 +2941,9 @@ fun LiveryUploadComposerScreen(
                     }
                     val currentPicked = vm.localPickedFiles[key]
                     if (currentPicked == null || currentPicked.pickSeq != seq) return@launch
+                    val effDispTeamId = currentPicked.displayTeamId.ifBlank {
+                        vm.teamDisplayPairings[currentPicked.teamId].orEmpty()
+                    }
                     val upRes = withContext(Dispatchers.IO) {
                         LiveryClient.uploadDraftSlotPng(
                             submissionId = sid,
@@ -2699,6 +2953,8 @@ fun LiveryUploadComposerScreen(
                             paintMetallic = currentPicked.paintMetallic,
                             finishMatte = currentPicked.finishMatte,
                             pngBytes = readyObj.pngBytes,
+                            displayTeamId = effDispTeamId,
+                            driverId = currentPicked.driverId,
                         )
                     }
                     if (upRes is LiveryClient.Result.Ok) {
@@ -2708,18 +2964,27 @@ fun LiveryUploadComposerScreen(
                             if (upRes.data.isNotBlank() && bmp != null) {
                                 withContext(Dispatchers.IO) { LiveryClient.seedPreviewCache(context, upRes.data, bmp) }
                             }
+                            val resolvedDispId = latestAfterUp.displayTeamId.ifBlank {
+                                vm.teamDisplayPairings[latestAfterUp.teamId].orEmpty()
+                            }
+                            val resolvedDispName = LiveryHistoryCatalog.constructorName(context, resolvedDispId)
+                            val resolvedDrvName = LiveryHistoryCatalog.driverName(context, latestAfterUp.driverId)
                             vm.remoteStagedSlots[key] = SubmissionSlotPreview(
                                 slotKey = key,
                                 era = latestAfterUp.era,
                                 teamId = latestAfterUp.teamId,
                                 teamName = LiveryConstants.teamsForEra(latestAfterUp.era).firstOrNull { it.teamId == latestAfterUp.teamId }?.teamName.orEmpty(),
                                 slotType = latestAfterUp.slotType,
-                                slotLabel = LiveryConstants.slotLabel(latestAfterUp.slotType),
+                                slotLabel = LiveryConstants.slotDisplayLabel(latestAfterUp.slotType, resolvedDrvName),
                                 paintMetallic = latestAfterUp.paintMetallic,
                                 finishMatte = latestAfterUp.finishMatte,
                                 width = latestAfterUp.width,
                                 height = latestAfterUp.height,
                                 previewUrl = upRes.data,
+                                displayTeamId = resolvedDispId,
+                                displayTeamName = resolvedDispName,
+                                driverId = latestAfterUp.driverId,
+                                driverName = resolvedDrvName,
                             )
                             vm.localPickedFiles.remove(key)
                         }
@@ -2988,6 +3253,10 @@ fun LiveryUploadPreviewScreen() {
                                                                     paintMetallic = itemFile.paintMetallic,
                                                                     finishMatte = itemFile.finishMatte,
                                                                     pngBytes = itemFile.pngBytes,
+                                                                    displayTeamId = itemFile.displayTeamId.ifBlank {
+                                                                        payload.vm.teamDisplayPairings[itemFile.teamId].orEmpty()
+                                                                    },
+                                                                    driverId = itemFile.driverId,
                                                                 )
                                                                 if (res is LiveryClient.Result.Ok) {
                                                                     val d = doneCnt.incrementAndGet()
@@ -3226,10 +3495,22 @@ fun LiveryUploadPreviewScreen() {
                 }
 
                 items(displayedTeams, key = { "${it.era}_${it.teamId}" }) { team ->
+                    val teamDispName = remember(payload, team) {
+                        LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
+                            val k = LiveryConstants.slotKey(team.era, team.teamId, st)
+                            payload.localPickedSnapshot[k]?.displayTeamId?.takeIf { it.isNotBlank() }?.let { LiveryHistoryCatalog.constructorName(context, it) }
+                                ?: payload.remoteStagedSnapshot[k]?.displayTeamName?.takeIf { it.isNotBlank() }
+                                ?: payload.inheritedSnapshot[k]?.displayTeamName?.takeIf { it.isNotBlank() }
+                                ?: payload.vm.teamDisplayPairings[team.teamId]?.takeIf { it.isNotBlank() }?.let { LiveryHistoryCatalog.constructorName(context, it) }
+                        }.orEmpty()
+                    }
+                    val formattedTeamName = remember(teamDispName, team.teamName) {
+                        LiveryHistoryCatalog.formatTeamPreviewHeader(teamDispName, team.teamName)
+                    }
                     val headerTitle = if (payload.isCrossEra) {
-                        "${team.teamName} · ${LiveryConstants.eraShortName(team.era)}"
+                        "$formattedTeamName · ${LiveryConstants.eraShortName(team.era)}"
                     } else {
-                        team.teamName
+                        formattedTeamName
                     }
                     val teamSlotTypes = remember(payload, team, onlyShowIncluded) {
                         if (onlyShowIncluded) {
@@ -3251,6 +3532,12 @@ fun LiveryUploadPreviewScreen() {
                             else -> null
                         }
                         val reqAuth = picked == null && staged != null
+                        val slotDriverName = when {
+                            picked != null -> LiveryHistoryCatalog.driverName(context, picked.driverId)
+                            staged != null -> staged.driverName
+                            inherited != null -> inherited.driverName
+                            else -> ""
+                        }
                         LiveryPreviewSlotGridCell(
                             modifier = cellModifier,
                             slotType = slotType,
@@ -3260,6 +3547,7 @@ fun LiveryUploadPreviewScreen() {
                             requiresAuth = reqAuth,
                             paintMetallic = picked?.paintMetallic ?: staged?.paintMetallic ?: inherited?.paintMetallic ?: 0,
                             finishMatte = picked?.finishMatte ?: staged?.finishMatte ?: inherited?.finishMatte ?: 0,
+                            driverName = slotDriverName,
                         )
                     }
                     Spacer(Modifier.height(12.dp))
@@ -3278,6 +3566,7 @@ private fun LiveryUploadSlotGridCell(
     onPick: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    footerContent: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = modifier,
@@ -3378,6 +3667,9 @@ private fun LiveryUploadSlotGridCell(
                     )
                 }
             }
+        }
+        if (footerContent != null) {
+            footerContent()
         }
     }
 }

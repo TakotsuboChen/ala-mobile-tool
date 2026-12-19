@@ -42,6 +42,15 @@ object LiveryConstants {
         else -> slotType
     }
 
+    /** 选择了车手的头盔直接显示「{车手名}头盔」（如「乔治·拉塞尔头盔」），未选则兜底「一号/二号车手头盔」。 */
+    fun slotDisplayLabel(slotType: String, driverName: String = ""): String {
+        val clean = driverName.trim()
+        if ((slotType == SLOT_HELMET_1 || slotType == SLOT_HELMET_2) && clean.isNotEmpty()) {
+            return "${clean}头盔"
+        }
+        return slotLabel(slotType)
+    }
+
     fun slotRequirement(@Suppress("UNUSED_PARAMETER") slotType: String = ""): String =
         "1:1 PNG / JPG，自动规范为 1024/2048 且 ≤2MB"
 
@@ -215,17 +224,17 @@ data class LiveryPermissions(
 data class LiveryQuotaInfo(
     val yearMonth: String = "",
     val unlimited: Boolean = false,
-    val baseQuotaMb: Long = 200L,
+    val baseQuotaMb: Long = 120L,
     val contribBonusMb: Long = 20L,
     val sponsorBonusMbPerYuan: Long = 20L,
-    val baseBytes: Long = 200L * 1024L * 1024L,
+    val baseBytes: Long = 120L * 1024L * 1024L,
     val contribCount: Long = 0L,
     val contribBonusBytes: Long = 0L,
     val sponsorTotalCents: Long = 0L,
     val sponsorBonusBytes: Long = 0L,
-    val limitBytes: Long = 200L * 1024L * 1024L,
+    val limitBytes: Long = 120L * 1024L * 1024L,
     val usedBytes: Long = 0L,
-    val remainingBytes: Long = 200L * 1024L * 1024L,
+    val remainingBytes: Long = 120L * 1024L * 1024L,
 ) {
     companion object {
         private val AMOUNT_REGEX = Regex("^\\d+(?:\\.\\d{1,2})?$")
@@ -306,6 +315,10 @@ data class LiveryItemDetail(
     val authorUserId: String,
     val authorUsername: String,
     val updatedAt: String,
+    val displayTeamId: String = "",
+    val displayTeamName: String = "",
+    val driverId: String = "",
+    val driverName: String = "",
 )
 
 data class PackDetailResponse(
@@ -382,6 +395,10 @@ data class SlotFlagOverridePayload(
     val slotKey: String,
     val paintMetallic: Int,
     val finishMatte: Int,
+    val displayTeamId: String = "",
+    val displayTeamName: String = "",
+    val driverId: String = "",
+    val driverName: String = "",
 )
 
 data class SubmissionProofImage(
@@ -409,6 +426,14 @@ data class SubmissionSlotPreview(
     val oldPreviewUrl: String = "",
     val oldPaintMetallic: Int = 0,
     val oldFinishMatte: Int = 0,
+    val displayTeamId: String = "",
+    val displayTeamName: String = "",
+    val oldDisplayTeamName: String = "",
+    val displayTeamChanged: Boolean = false,
+    val driverId: String = "",
+    val driverName: String = "",
+    val oldDriverName: String = "",
+    val driverChanged: Boolean = false,
 )
 
 data class ModDeletedSlotInfo(
@@ -423,6 +448,10 @@ data class ModDeletedSlotInfo(
     val previewUrl: String = "",
     val paintMetallic: Int = 0,
     val finishMatte: Int = 0,
+    val displayTeamId: String = "",
+    val displayTeamName: String = "",
+    val driverId: String = "",
+    val driverName: String = "",
 )
 
 data class MySubmissionInfo(
@@ -472,6 +501,7 @@ data class ModSubmissionInfo(
     val gpName: String,
     val title: String,
     val description: String = "",
+    val oldDescription: String = "",
     val reviewNote: String = "",
     val itemCount: Int,
     val slots: List<SubmissionSlotPreview>,
@@ -480,6 +510,12 @@ data class ModSubmissionInfo(
     val claimedUsername: String,
     val claimedByMe: Boolean,
     val claimExpiresAt: String?,
+    val reviewedUsername: String = "",
+    val reviewReason: String = "",
+    val penaltyKind: String = "none",
+    val penaltyDays: Int = 0,
+    val reviewedAt: String? = null,
+    val isHistory: Boolean = false,
     val createdAt: String,
 )
 

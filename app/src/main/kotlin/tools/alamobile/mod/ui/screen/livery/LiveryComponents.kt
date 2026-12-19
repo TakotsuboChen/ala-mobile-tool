@@ -577,14 +577,24 @@ fun LiveryNumericBadge(
 fun LiveryTeamSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
 ) {
-    Text(
-        text = title,
-        fontSize = 17.sp,
-        fontWeight = FontWeight.Bold,
-        color = colorScheme.onBackground,
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+    Column(modifier = modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+            text = title,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = colorScheme.onBackground,
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = colorScheme.primary,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
 }
 
 internal val LIVERY_REFRESH_TEXTS = listOf("下拉刷新", "松手刷新", "刷新中…", "刷新完成")
@@ -1402,6 +1412,98 @@ internal val LIVERY_SLOT_ORDER = listOf(
     LiveryConstants.SLOT_HELMET_2,
 )
 
+/**
+ * 槽位图片正下方的紧凑型 Miuix 下拉框（与四宫格单列同宽，复用原生 `OverlayDropdownPopup`）。
+ */
+@Composable
+fun LiveryCompactSlotDropdown(
+    items: List<String>,
+    selectedIndex: Int,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    maxHeight: Dp? = null,
+    renderInRootScaffold: Boolean = true,
+    onSelectedIndexChange: ((Int) -> Unit)? = null,
+) {
+    val entry = remember(items, selectedIndex, onSelectedIndexChange) {
+        DropdownEntry(
+            items.mapIndexed { index, item ->
+                DropdownItem(
+                    text = item,
+                    selected = index == selectedIndex,
+                    onClick = { onSelectedIndexChange?.invoke(index) },
+                )
+            },
+        )
+    }
+    val isDropdownExpanded = remember { mutableStateOf(false) }
+    val hapticFeedback = LocalHapticFeedback.current
+    val currentHapticFeedback by rememberUpdatedState(hapticFeedback)
+    val itemsNotEmpty = entry.items.isNotEmpty()
+    val actualEnabled = enabled && itemsNotEmpty
+    val dropdownColors = DropdownDefaults.dropdownColors()
+    val selectedText = entry.items.firstOrNull { it.selected }?.text
+    val textColor = when {
+        !actualEnabled -> colorScheme.disabledOnSecondaryVariant
+        selectedText != null -> colorScheme.onSurface
+        else -> colorScheme.onSurfaceVariantActions
+    }
+    val arrowColor = if (actualEnabled) {
+        colorScheme.onSurfaceVariantActions
+    } else {
+        colorScheme.disabledOnSecondaryVariant
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colorScheme.secondaryContainer)
+            .clickable(
+                enabled = actualEnabled,
+                role = Role.DropdownList,
+                onClick = {
+                    val next = !isDropdownExpanded.value
+                    isDropdownExpanded.value = next
+                    if (next) {
+                        currentHapticFeedback.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    }
+                },
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = selectedText ?: placeholder,
+                modifier = Modifier.weight(1f),
+                fontSize = 12.5.sp,
+                fontWeight = if (selectedText != null) FontWeight.Medium else FontWeight.Normal,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            DropdownArrowEndAction(actionColor = arrowColor)
+        }
+        if (itemsNotEmpty) {
+            OverlayDropdownPopup(
+                entry = entry,
+                show = isDropdownExpanded.value,
+                onDismiss = { isDropdownExpanded.value = false },
+                onDismissFinished = { },
+                maxHeight = maxHeight ?: liveryDropdownMaxHeight(),
+                dropdownColors = dropdownColors,
+                renderInRootScaffold = renderInRootScaffold,
+                collapseOnSelection = true,
+            )
+        }
+    }
+}
+
 @Composable
 fun LiveryDynamicSlotGridCard(
     slotTypes: List<String>,
@@ -1458,6 +1560,8 @@ fun LiveryPreviewSlotGridCell(
     comparePaintMetallic: Int? = null,
     compareFinishMatte: Int? = null,
     enableLongPressCompare: Boolean = false,
+    driverName: String = "",
+    subtitle: String? = null,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1526,12 +1630,13 @@ fun LiveryPreviewSlotGridCell(
     val displayBadge = if (showOld) "原图对比" else changeBadge
     val displayBadgeBg = if (showOld) Color.Black.copy(alpha = 0.72f) else changeBadgeColor.copy(alpha = 0.90f)
 
+    val slotDisplayText = LiveryConstants.slotDisplayLabel(slotType, driverName)
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = LiveryConstants.slotLabel(slotType),
+            text = slotDisplayText,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = colorScheme.onSurface,
@@ -1558,7 +1663,7 @@ fun LiveryPreviewSlotGridCell(
             } else if (displayBitmap != null) {
                 Image(
                     bitmap = displayBitmap.asImageBitmap(),
-                    contentDescription = LiveryConstants.slotLabel(slotType),
+                    contentDescription = slotDisplayText,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                 )
@@ -1568,7 +1673,7 @@ fun LiveryPreviewSlotGridCell(
                     requiresAuth = displayReqAuth,
                     modifier = Modifier.fillMaxSize(),
                     cornerRadius = 12.dp,
-                    contentDescription = LiveryConstants.slotLabel(slotType),
+                    contentDescription = slotDisplayText,
                 )
             } else {
                 Text(
@@ -1614,6 +1719,17 @@ fun LiveryPreviewSlotGridCell(
                     )
                 }
             }
+        }
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                fontSize = 11.sp,
+                color = colorScheme.primary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

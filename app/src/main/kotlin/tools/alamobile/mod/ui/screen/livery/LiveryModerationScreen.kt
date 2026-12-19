@@ -76,6 +76,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
+import tools.alamobile.mod.livery.LiveryHistoryCatalog
 import tools.alamobile.mod.livery.LiveryQuotaInfo
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.ModFeedbackInfo
@@ -120,6 +121,23 @@ private const val RESULT_KEY_MOD_CHANGED = "livery_mod_changed"
 internal class LiveryModerationViewModel : ViewModel() {
     var queue by mutableStateOf<List<ModSubmissionInfo>>(emptyList())
     var feedbacks by mutableStateOf<List<ModFeedbackInfo>>(emptyList())
+    // 0=待审核/待处理, 1=历史记录
+    var subListModeIdx by mutableIntStateOf(0)
+    var fbListModeIdx by mutableIntStateOf(0)
+    var subHistory by mutableStateOf<List<ModSubmissionInfo>>(emptyList())
+    var subHistoryTotal by mutableLongStateOf(0L)
+    var subHistoryLoading by mutableStateOf(false)
+    var subHistoryLoadingMore by mutableStateOf(false)
+    var subHistoryLoaded by mutableStateOf(false)
+    var subHistoryError by mutableStateOf<String?>(null)
+
+    var fbHistory by mutableStateOf<List<ModFeedbackInfo>>(emptyList())
+    var fbHistoryTotal by mutableLongStateOf(0L)
+    var fbHistoryLoading by mutableStateOf(false)
+    var fbHistoryLoadingMore by mutableStateOf(false)
+    var fbHistoryLoaded by mutableStateOf(false)
+    var fbHistoryError by mutableStateOf<String?>(null)
+
     var loading by mutableStateOf(true)
     var everLoaded by mutableStateOf(false)
     var errorMsg by mutableStateOf<String?>(null)
@@ -190,6 +208,66 @@ internal class LiveryModerationViewModel : ViewModel() {
         }
     }
 
+    suspend fun loadSubHistory(reset: Boolean) {
+        if (reset) {
+            if (subHistoryLoading) return
+            subHistoryLoading = true
+            subHistoryError = null
+        } else {
+            if (subHistoryLoading || subHistoryLoadingMore || subHistory.size >= subHistoryTotal) return
+            subHistoryLoadingMore = true
+        }
+        val offset = if (reset) 0 else subHistory.size
+        try {
+            when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchModSubmissionHistory(offset = offset, limit = 30) }) {
+                is LiveryClient.Result.Ok -> {
+                    subHistory = if (reset) {
+                        r.data.items
+                    } else {
+                        val seen = subHistory.asSequence().map { it.id }.toHashSet()
+                        subHistory + r.data.items.filter { it.id !in seen }
+                    }
+                    subHistoryTotal = if (!reset && r.data.items.isEmpty()) subHistory.size.toLong() else r.data.total
+                    subHistoryLoaded = true
+                }
+                is LiveryClient.Result.Err -> if (reset) subHistoryError = r.message
+            }
+        } finally {
+            subHistoryLoading = false
+            subHistoryLoadingMore = false
+        }
+    }
+
+    suspend fun loadFbHistory(reset: Boolean) {
+        if (reset) {
+            if (fbHistoryLoading) return
+            fbHistoryLoading = true
+            fbHistoryError = null
+        } else {
+            if (fbHistoryLoading || fbHistoryLoadingMore || fbHistory.size >= fbHistoryTotal) return
+            fbHistoryLoadingMore = true
+        }
+        val offset = if (reset) 0 else fbHistory.size
+        try {
+            when (val r = withContext(Dispatchers.IO) { LiveryClient.fetchModFeedbacksHistory(offset = offset, limit = 30) }) {
+                is LiveryClient.Result.Ok -> {
+                    fbHistory = if (reset) {
+                        r.data.items
+                    } else {
+                        val seen = fbHistory.asSequence().map { it.id }.toHashSet()
+                        fbHistory + r.data.items.filter { it.id !in seen }
+                    }
+                    fbHistoryTotal = if (!reset && r.data.items.isEmpty()) fbHistory.size.toLong() else r.data.total
+                    fbHistoryLoaded = true
+                }
+                is LiveryClient.Result.Err -> if (reset) fbHistoryError = r.message
+            }
+        } finally {
+            fbHistoryLoading = false
+            fbHistoryLoadingMore = false
+        }
+    }
+
     suspend fun reloadAll(showSpinner: Boolean = true) {
         lastRemoteEpoch = LiveryStore.remoteMutatedEpoch.value
         if (showSpinner && queue.isEmpty() && feedbacks.isEmpty()) loading = true
@@ -257,8 +335,36 @@ fun LiveryModerationScreen() {
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val selectedTab by remember { derivedStateOf { pagerState.targetPage } }
     val subListState = rememberLazyListState()
+    val subHistoryListState = rememberLazyListState()
     val fbListState = rememberLazyListState()
+    val fbHistoryListState = rememberLazyListState()
     var isRefreshing by remember { mutableStateOf(false) }
+
+    val shouldLoadMoreSubHistory by remember(vm) {
+        derivedStateOf {
+            val last = subHistoryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
+            vm.subListModeIdx == 1 && vm.subHistoryLoaded && !vm.subHistoryLoading &&
+                vm.subHistory.size < vm.subHistoryTotal && last >= vm.subHistory.size - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMoreSubHistory, vm.subHistory.size) {
+        if (shouldLoadMoreSubHistory) {
+            scope.launch { vm.loadSubHistory(reset = false) }
+        }
+    }
+
+    val shouldLoadMoreFbHistory by remember(vm) {
+        derivedStateOf {
+            val last = fbHistoryListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
+            vm.fbListModeIdx == 1 && vm.fbHistoryLoaded && !vm.fbHistoryLoading &&
+                vm.fbHistory.size < vm.fbHistoryTotal && last >= vm.fbHistory.size - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMoreFbHistory, vm.fbHistory.size) {
+        if (shouldLoadMoreFbHistory) {
+            scope.launch { vm.loadFbHistory(reset = false) }
+        }
+    }
 
     var handledPinScrollSeq by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(vm.pinScrollSeq) {
@@ -399,40 +505,200 @@ fun LiveryModerationScreen() {
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
-                PullToRefresh(
-                    isRefreshing = isRefreshing,
-                    onRefresh = {
-                        isRefreshing = true
-                        scope.launch {
-                            try {
-                                vm.reloadAll(showSpinner = false)
-                            } finally {
-                                isRefreshing = false
-                            }
-                        }
-                    },
-                    contentPadding = innerPadding,
-                    refreshTexts = LIVERY_REFRESH_TEXTS,
-                    topAppBarScrollBehavior = scrollBehavior,
+                val isSubHistory = page == 0 && vm.subListModeIdx == 1
+                val isFbHistory = page == 1 && vm.fbListModeIdx == 1
+                val modeItems = remember(page) {
+                    if (page == 0) listOf("待审核", "历史记录") else listOf("待处理", "历史记录")
+                }
+                val modeIdx = if (page == 0) vm.subListModeIdx else vm.fbListModeIdx
+                val pageListState = when {
+                    page == 0 && !isSubHistory -> subListState
+                    page == 0 && isSubHistory -> subHistoryListState
+                    page == 1 && !isFbHistory -> fbListState
+                    else -> fbHistoryListState
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding()),
                 ) {
-                    val pageListState = if (page == 0) subListState else fbListState
-                    LazyColumn(
-                        state = pageListState,
+                    Card(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .scrollEndHaptic()
-                            .overScrollVertical()
-                            .nestedScroll(scrollBehavior.nestedScrollConnection),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = innerPadding.calculateTopPadding() + 8.dp,
-                            bottom = innerPadding.calculateBottomPadding() + 24.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        overscrollEffect = null,
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
                     ) {
-                        if (page == 0) {
+                        LiveryWideValueDropdownRow(
+                            title = "当前列表",
+                            items = modeItems,
+                            selectedIndex = modeIdx,
+                            onSelectedIndexChange = { nextIdx ->
+                                if (page == 0) {
+                                    vm.subListModeIdx = nextIdx
+                                    if (nextIdx == 1 && !vm.subHistoryLoaded) {
+                                        scope.launch { vm.loadSubHistory(reset = true) }
+                                    }
+                                } else {
+                                    vm.fbListModeIdx = nextIdx
+                                    if (nextIdx == 1 && !vm.fbHistoryLoaded) {
+                                        scope.launch { vm.loadFbHistory(reset = true) }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    PullToRefresh(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        isRefreshing = isRefreshing,
+                        onRefresh = {
+                            isRefreshing = true
+                            scope.launch {
+                                try {
+                                    if (page == 0 && vm.subListModeIdx == 1) {
+                                        vm.loadSubHistory(reset = true)
+                                    } else if (page == 1 && vm.fbListModeIdx == 1) {
+                                        vm.loadFbHistory(reset = true)
+                                    } else {
+                                        vm.reloadAll(showSpinner = false)
+                                    }
+                                } finally {
+                                    isRefreshing = false
+                                }
+                            }
+                        },
+                        refreshTexts = LIVERY_REFRESH_TEXTS,
+                        topAppBarScrollBehavior = scrollBehavior,
+                    ) {
+                        LazyColumn(
+                            state = pageListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .scrollEndHaptic()
+                                .overScrollVertical()
+                                .nestedScroll(scrollBehavior.nestedScrollConnection),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            overscrollEffect = null,
+                        ) {
+                        if (page == 0 && isSubHistory) {
+                            if (vm.subHistoryLoading && vm.subHistory.isEmpty()) {
+                                item(key = "sub_hist_loading") {
+                                    Box(modifier = Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                                        InfiniteProgressIndicator()
+                                    }
+                                }
+                            } else if (vm.subHistoryError != null && vm.subHistory.isEmpty()) {
+                                item(key = "sub_hist_error") {
+                                    LiveryEmptyState(
+                                        message = vm.subHistoryError ?: "加载历史记录失败",
+                                        color = colorScheme.error,
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else if (vm.subHistory.isEmpty()) {
+                                item(key = "sub_hist_empty") {
+                                    LiveryEmptyState(
+                                        message = "暂无涂装审核历史记录",
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else {
+                                items(vm.subHistory, key = { "h_${it.id}" }) { sub ->
+                                    val (stBadge, stBg, stFg) = resolveModHistorySubPill(sub.status)
+                                    val isUpdate = !sub.targetPackId.isNullOrBlank()
+                                    val penaltyDesc = formatModPenaltySummary(sub.penaltyKind, sub.penaltyDays)
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { navigator.push(Route.LiveryModerationDetail(sub.id)) },
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = sub.title.ifBlank { "未命名提交" },
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                LiveryStatusPill(text = stBadge, containerColor = stBg, contentColor = stFg)
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                val typeColor = if (isUpdate) Color(0xFF1E88E5) else Color(0xFF1B8A4E)
+                                                LiveryStatusPill(
+                                                    text = if (isUpdate) "更新请求" else "全新上传",
+                                                    containerColor = typeColor.copy(alpha = 0.14f),
+                                                    contentColor = typeColor,
+                                                )
+                                                if (sub.category == "fictional" && sub.isOriginal) {
+                                                    LiveryStatusPill(
+                                                        text = "原创",
+                                                        containerColor = Color(0xFF1B8A4E).copy(alpha = 0.14f),
+                                                        contentColor = Color(0xFF1B8A4E),
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = sub.reviewedAt?.takeIf { it.isNotBlank() }?.let { "时间：$it" } ?: "时间：${sub.createdAt}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            Text(
+                                                text = "上传者：${sub.submitterUsername}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            if (sub.reviewedUsername.isNotBlank()) {
+                                                Text(
+                                                    text = "审核人：${sub.reviewedUsername}",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                            if (penaltyDesc.isNotBlank()) {
+                                                Text(
+                                                    text = "处罚：$penaltyDesc",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.error,
+                                                )
+                                            }
+                                            if (sub.reviewReason.isNotBlank()) {
+                                                Text(
+                                                    text = "说明：${sub.reviewReason}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.onSurface,
+                                                )
+                                            }
+                                            val previewUrls = sub.slots.mapNotNull { it.previewUrl.takeIf { u -> u.isNotBlank() } }
+                                            if (previewUrls.isNotEmpty()) {
+                                                LiveryPurePreviewStrip(urls = previewUrls)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (vm.subHistoryLoadingMore) {
+                                    item(key = "sub_hist_more") {
+                                        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                                            InfiniteProgressIndicator()
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (page == 0) {
                             if (vm.loading && vm.queue.isEmpty()) {
                                 item(key = "loading") {
                                     Box(
@@ -588,6 +854,111 @@ fun LiveryModerationScreen() {
                                             if (previewUrls.isNotEmpty()) {
                                                 LiveryPurePreviewStrip(urls = previewUrls)
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (isFbHistory) {
+                            if (vm.fbHistoryLoading && vm.fbHistory.isEmpty()) {
+                                item(key = "fb_hist_loading") {
+                                    Box(modifier = Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                                        InfiniteProgressIndicator()
+                                    }
+                                }
+                            } else if (vm.fbHistoryError != null && vm.fbHistory.isEmpty()) {
+                                item(key = "fb_hist_error") {
+                                    LiveryEmptyState(
+                                        message = vm.fbHistoryError ?: "加载历史记录失败",
+                                        color = colorScheme.error,
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else if (vm.fbHistory.isEmpty()) {
+                                item(key = "fb_hist_empty") {
+                                    LiveryEmptyState(
+                                        message = "暂无反馈处理历史记录",
+                                        modifier = Modifier.fillParentMaxSize(),
+                                    )
+                                }
+                            } else {
+                                items(vm.fbHistory, key = { "hfb_${it.id}" }) { fb ->
+                                    val isSponsor = fb.feedbackType == "sponsor_proof"
+                                    val (pillText, pillBg, pillFg) = resolveModHistoryFeedbackPill(fb.status)
+                                    val penaltyDesc = formatModPenaltySummary(fb.penaltyKind, fb.penaltyDays)
+                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (isSponsor) "赞助提额审核" else fb.packTitle.ifBlank { "已下架涂装" },
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                LiveryStatusPill(text = pillText, containerColor = pillBg, contentColor = pillFg)
+                                            }
+                                            Text(
+                                                text = fb.handledAt?.takeIf { it.isNotBlank() }?.let { "时间：$it" } ?: "时间：${fb.createdAt}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            Text(
+                                                text = if (isSponsor) "赞助用户：${fb.reporterUsername}" else "反馈人：${fb.reporterUsername}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.onSurfaceVariantSummary,
+                                            )
+                                            if (fb.handledUsername.isNotBlank()) {
+                                                Text(
+                                                    text = "处理人：${fb.handledUsername}",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                            if (fb.content.isNotBlank()) {
+                                                Text(
+                                                    text = if (isSponsor) "审核备注：${fb.content}" else "问题描述：${fb.content}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.onSurface,
+                                                )
+                                            }
+                                            if (penaltyDesc.isNotBlank()) {
+                                                Text(
+                                                    text = "处罚：$penaltyDesc",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.error,
+                                                )
+                                            }
+                                            if (fb.handleNote.isNotBlank()) {
+                                                Text(
+                                                    text = "处理答复：${fb.handleNote}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.primary,
+                                                )
+                                            }
+                                            if (fb.proofs.isNotEmpty()) {
+                                                LiveryPurePreviewStrip(
+                                                    urls = fb.proofs.map { it.thumbUrl },
+                                                    requiresAuth = true,
+                                                    onImageClick = { idx, _ ->
+                                                        viewingFbProofUrls = fb.proofs.map { it.fullUrl }
+                                                        viewingFbProofIdx = idx
+                                                        fbProofDialogMounted = true
+                                                        fbProofDialogShow = true
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (vm.fbHistoryLoadingMore) {
+                                    item(key = "fb_hist_more") {
+                                        Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                                            InfiniteProgressIndicator()
                                         }
                                     }
                                 }
@@ -784,6 +1155,7 @@ fun LiveryModerationScreen() {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1176,29 +1548,40 @@ fun LiveryModerationDetailScreen(submissionId: String) {
 
     suspend fun refreshDetail() {
         withContext(Dispatchers.IO) { LiveryStore.purgeExpiredTrialIfLocalExpired() }
-        val r = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }
-        loading = false
-        when (r) {
+        val qRes = withContext(Dispatchers.IO) { LiveryClient.fetchModQueue() }
+        if (qRes is LiveryClient.Result.Ok) {
+            val sorted = sortModQueueForDisplay(qRes.data)
+            LiveryStore.cacheModQueue(sorted)
+            LiveryStore.updateModPendingFromQueue(sorted)
+            val fromQueue = sorted.firstOrNull { it.id == submissionId }
+            withContext(Dispatchers.IO) {
+                val myClaim = sorted.firstOrNull { it.claimedByMe }
+                LiveryStore.reconcileTrialOverride(
+                    isModerator = true,
+                    activeClaimedSubId = myClaim?.id.orEmpty(),
+                )
+                activeTrial = LiveryStore.refreshActiveTrialState()
+            }
+            if (fromQueue != null) {
+                sub = fromQueue
+                loading = false
+                errorMsg = null
+                return
+            }
+        } else {
+            activeTrial = withContext(Dispatchers.IO) { LiveryStore.refreshActiveTrialState() }
+        }
+        // Fallback to single submission detail endpoint (supports read-only history items).
+        when (val dRes = withContext(Dispatchers.IO) { LiveryClient.fetchModSubmissionDetail(submissionId) }) {
             is LiveryClient.Result.Ok -> {
-                val sorted = sortModQueueForDisplay(r.data)
-                LiveryStore.cacheModQueue(sorted)
-                LiveryStore.updateModPendingFromQueue(sorted)
-                sub = sorted.firstOrNull { it.id == submissionId }
-                withContext(Dispatchers.IO) {
-                    val myClaim = sorted.firstOrNull { it.claimedByMe }
-                    LiveryStore.reconcileTrialOverride(
-                        isModerator = true,
-                        activeClaimedSubId = myClaim?.id.orEmpty(),
-                    )
-                    activeTrial = LiveryStore.refreshActiveTrialState()
-                }
+                sub = dRes.data
                 errorMsg = null
             }
             is LiveryClient.Result.Err -> {
-                activeTrial = withContext(Dispatchers.IO) { LiveryStore.refreshActiveTrialState() }
-                if (sub == null) errorMsg = r.message
+                if (sub == null) errorMsg = dRes.message
             }
         }
+        loading = false
     }
 
     LaunchedEffect(submissionId) {
@@ -1226,7 +1609,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
         },
         bottomBar = {
             val current = sub
-            if (current != null) {
+            if (current != null && !current.isHistory) {
                 BlurredBar(backdrop) {
                     Column(
                         modifier = Modifier
@@ -1374,7 +1757,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                 }
                 val changedSlotKeys = remember(s.slots, deletedByKey) {
                     s.slots
-                        .filter { it.changeStatus in setOf("added", "replaced", "updated_flags") }
+                        .filter { it.changeStatus in setOf("added", "replaced", "updated_flags", "updated_meta") }
                         .map { it.slotKey }
                         .toSet() + deletedByKey.keys
                 }
@@ -1441,7 +1824,11 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                     }
 
                     item(key = "mod_detail_summary") {
-                        val (claimBadge, claimBg, claimFg) = resolveModClaimPill(s.status, s.claimedByMe)
+                        val (claimBadge, claimBg, claimFg) = if (s.isHistory) {
+                            resolveModHistorySubPill(s.status)
+                        } else {
+                            resolveModClaimPill(s.status, s.claimedByMe)
+                        }
                         val catLabel = when (s.category) {
                             "real_regular" -> "现实涂装 · 常规涂装"
                             "real_special" -> "现实涂装 · 分站特殊涂装"
@@ -1507,7 +1894,19 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     fontSize = 12.5.sp,
                                     color = colorScheme.onSurfaceVariantSummary,
                                 )
-                                if (s.description.isNotBlank()) {
+                                val descChanged = isUpdate && s.oldDescription.isNotBlank() && s.description.isNotBlank() && s.oldDescription != s.description
+                                if (descChanged) {
+                                    Text(
+                                        text = "原简介：${s.oldDescription}",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.onSurfaceVariantSummary,
+                                    )
+                                    Text(
+                                        text = "新简介：${s.description}",
+                                        fontSize = 13.sp,
+                                        color = colorScheme.primary,
+                                    )
+                                } else if (s.description.isNotBlank()) {
                                     Text(
                                         text = "简介：${s.description}",
                                         fontSize = 13.sp,
@@ -1527,6 +1926,35 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                         fontSize = 12.5.sp,
                                         color = colorScheme.error,
                                     )
+                                }
+                                if (s.isHistory) {
+                                    val penaltyDesc = formatModPenaltySummary(s.penaltyKind, s.penaltyDays)
+                                    Text(
+                                        text = s.reviewedAt?.takeIf { it.isNotBlank() }?.let { "时间：$it" } ?: "时间：${s.createdAt}",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.onSurfaceVariantSummary,
+                                    )
+                                    if (s.reviewedUsername.isNotBlank()) {
+                                        Text(
+                                            text = "审核人：${s.reviewedUsername}",
+                                            fontSize = 12.5.sp,
+                                            color = colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
+                                    if (penaltyDesc.isNotBlank()) {
+                                        Text(
+                                            text = "处罚：$penaltyDesc",
+                                            fontSize = 12.5.sp,
+                                            color = colorScheme.error,
+                                        )
+                                    }
+                                    if (s.reviewReason.isNotBlank()) {
+                                        Text(
+                                            text = "处理说明：${s.reviewReason}",
+                                            fontSize = 13.sp,
+                                            color = colorScheme.onSurface,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1591,10 +2019,20 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                         }
                     } else {
                         items(previewTeams, key = { "${it.era}_${it.teamId}" }) { team ->
+                            val teamDisplayName = remember(team, slotByKey, deletedByKey) {
+                                LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
+                                    val k = LiveryConstants.slotKey(team.era, team.teamId, st)
+                                    slotByKey[k]?.displayTeamName?.takeIf { it.isNotBlank() }
+                                        ?: deletedByKey[k]?.displayTeamName?.takeIf { it.isNotBlank() }
+                                }.orEmpty()
+                            }
+                            val formattedTeamName = remember(teamDisplayName, team.teamName) {
+                                LiveryHistoryCatalog.formatTeamPreviewHeader(teamDisplayName, team.teamName)
+                            }
                             val headerTitle = if (isCrossEra) {
-                                "${team.teamName} · ${LiveryConstants.eraShortName(team.era)}"
+                                "$formattedTeamName · ${LiveryConstants.eraShortName(team.era)}"
                             } else {
-                                team.teamName
+                                formattedTeamName
                             }
                             val visibleSlots = remember(onlyHighlightContent, isUpdate, team, slotByKey, changedSlotKeys) {
                                 if (!onlyHighlightContent) {
@@ -1605,7 +2043,22 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     LIVERY_SLOT_ORDER.filter { LiveryConstants.slotKey(team.era, team.teamId, it) in changedSlotKeys }
                                 }
                             }
-                            LiveryTeamSectionHeader(title = headerTitle)
+                            val headerSubtitle = remember(isUpdate, team, slotByKey) {
+                                if (!isUpdate) {
+                                    null
+                                } else {
+                                    val changedSlot = LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
+                                        val k = LiveryConstants.slotKey(team.era, team.teamId, st)
+                                        slotByKey[k]?.takeIf { it.displayTeamChanged }
+                                    }
+                                    changedSlot?.let { cs ->
+                                        val oldLabel = cs.oldDisplayTeamName.ifBlank { "未设置" }
+                                        val newLabel = cs.displayTeamName.ifBlank { team.teamName }
+                                        "$oldLabel → $newLabel"
+                                    }
+                                }
+                            }
+                            LiveryTeamSectionHeader(title = headerTitle, subtitle = headerSubtitle)
                             LiveryDynamicSlotGridCard(slotTypes = visibleSlots) { slotType, cellModifier ->
                                 val sKey = LiveryConstants.slotKey(team.era, team.teamId, slotType)
                                 val slot = slotByKey[sKey]
@@ -1647,13 +2100,24 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                             enableCompare = hasOld
                                         }
                                         "updated_flags" -> {
-                                            val cmp = slot.oldPreviewUrl.ifBlank { slot.previewUrl }
+                                            val hasFinishDiff = slot.oldPaintMetallic != slot.paintMetallic ||
+                                                slot.oldFinishMatte != slot.finishMatte
+                                            val cmp = if (hasFinishDiff) slot.oldPreviewUrl.ifBlank { slot.previewUrl } else ""
                                             cBadge = if (cmp.isNotBlank()) "改材质 | 长按进行对比" else "改材质"
                                             cColor = Color(0xFFD97706)
                                             cmpUrl = cmp.takeIf { it.isNotBlank() }
                                             cmpMetallic = slot.oldPaintMetallic
                                             cmpMatte = slot.oldFinishMatte
                                             enableCompare = cmp.isNotBlank()
+                                        }
+                                        "updated_meta" -> {
+                                            // Metadata-only changes (team/driver name) appear on the header/slot title, never on the image itself.
+                                            cBadge = null
+                                            cColor = Color.Transparent
+                                            cmpUrl = null
+                                            cmpMetallic = null
+                                            cmpMatte = null
+                                            enableCompare = false
                                         }
                                         else -> {
                                             cBadge = null
@@ -1692,6 +2156,14 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     comparePaintMetallic = cmpMetallic,
                                     compareFinishMatte = cmpMatte,
                                     enableLongPressCompare = enableCompare,
+                                    driverName = slot?.driverName ?: del?.driverName.orEmpty(),
+                                    subtitle = if (isUpdate && slot != null && slot.driverChanged) {
+                                        val oldDrv = slot.oldDriverName.ifBlank { "未选择" }
+                                        val newDrv = slot.driverName.ifBlank { "未选择" }
+                                        "$oldDrv → $newDrv"
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                             Spacer(Modifier.height(12.dp))
@@ -1900,3 +2372,33 @@ private fun resolveModClaimPill(status: String, claimedByMe: Boolean): Triple<St
 
 private fun otherModClaimedLabel(claimedUsername: String): String =
     claimedUsername.trim().takeIf { it.isNotEmpty() }?.let { "已被 $it 认领" } ?: "其他审核已认领"
+
+@Composable
+private fun resolveModHistorySubPill(status: String): Triple<String, Color, Color> = when (status) {
+    "approved" -> Triple("已通过", Color(0xFF1B8A4E).copy(alpha = 0.14f), Color(0xFF1B8A4E))
+    "rejected_editable" -> Triple("已打回", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
+    "deleted_violation" -> Triple("违规删除", colorScheme.error.copy(alpha = 0.16f), colorScheme.error)
+    "mod_removed" -> Triple("已撤回下架", colorScheme.onSurfaceVariantSummary.copy(alpha = 0.16f), colorScheme.onSurfaceVariantSummary)
+    else -> Triple(status, colorScheme.onSurfaceVariantSummary.copy(alpha = 0.16f), colorScheme.onSurfaceVariantSummary)
+}
+
+@Composable
+private fun resolveModHistoryFeedbackPill(status: String): Triple<String, Color, Color> = when (status) {
+    "resolved" -> Triple("已修复", Color(0xFF1B8A4E).copy(alpha = 0.14f), Color(0xFF1B8A4E))
+    "sponsor_approved" -> Triple("已核实提额", Color(0xFF1B8A4E).copy(alpha = 0.14f), Color(0xFF1B8A4E))
+    "sponsor_unverified" -> Triple("暂无法验证", Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFD97706))
+    "rejected" -> Triple("已驳回", colorScheme.onSurfaceVariantSummary.copy(alpha = 0.16f), colorScheme.onSurfaceVariantSummary)
+    "invalid_punished" -> Triple("恶意反馈已处罚", colorScheme.error.copy(alpha = 0.16f), colorScheme.error)
+    "forwarded_to_author" -> Triple("已转作者", Color(0xFF1E88E5).copy(alpha = 0.14f), Color(0xFF1E88E5))
+    "author_punished" -> Triple("已处罚作者", colorScheme.error.copy(alpha = 0.16f), colorScheme.error)
+    else -> Triple(status, colorScheme.onSurfaceVariantSummary.copy(alpha = 0.16f), colorScheme.onSurfaceVariantSummary)
+}
+
+private fun formatModPenaltySummary(penaltyKind: String, penaltyDays: Int): String = when (penaltyKind) {
+    "cooldown" -> if (penaltyDays > 0) "上传冷却 $penaltyDays 天" else "上传冷却"
+    "livery_ban" -> "永久封禁涂装权限"
+    "paddock_ban" -> "永久封禁围场账号"
+    "feedback_cooldown" -> if (penaltyDays > 0) "反馈冷却 $penaltyDays 天" else "反馈冷却"
+    "feedback_ban" -> "永久封禁反馈权限"
+    else -> ""
+}

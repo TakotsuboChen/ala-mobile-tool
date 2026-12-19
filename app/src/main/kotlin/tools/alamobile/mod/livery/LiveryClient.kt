@@ -288,15 +288,15 @@ object LiveryClient {
         return LiveryQuotaInfo(
             yearMonth = if (obj.isNull("year_month")) "" else obj.optString("year_month", ""),
             unlimited = obj.optBoolean("unlimited", false),
-            baseQuotaMb = obj.optLong("base_quota_mb", 200L),
+            baseQuotaMb = obj.optLong("base_quota_mb", 120L),
             contribBonusMb = obj.optLong("contrib_bonus_mb", 20L),
             sponsorBonusMbPerYuan = obj.optLong("sponsor_bonus_mb_per_yuan", 20L),
-            baseBytes = obj.optLong("base_bytes", 200L * 1024L * 1024L),
+            baseBytes = obj.optLong("base_bytes", 120L * 1024L * 1024L),
             contribCount = obj.optLong("contrib_count", 0L),
             contribBonusBytes = obj.optLong("contrib_bonus_bytes", 0L),
             sponsorTotalCents = obj.optLong("sponsor_total_cents", 0L),
             sponsorBonusBytes = obj.optLong("sponsor_bonus_bytes", 0L),
-            limitBytes = obj.optLong("limit_bytes", 200L * 1024L * 1024L),
+            limitBytes = obj.optLong("limit_bytes", 120L * 1024L * 1024L),
             usedBytes = obj.optLong("used_bytes", 0L),
             remainingBytes = obj.optLong("remaining_bytes", 0L),
         )
@@ -797,12 +797,13 @@ object LiveryClient {
         sort: String,
         type: String,
         era: String,
+        year: String = "all",
         offset: Int,
         limit: Int = 20,
         forceRefresh: Boolean = false,
         context: Context? = PaddockClient.peekContext(),
     ): Result<MarketPage> {
-        val isHomeDefault = query.isBlank() && sort == "downloads" && type == "all" && era == "all" && offset == 0 && limit == 20
+        val isHomeDefault = query.isBlank() && sort == "recommended" && type == "all" && era == "all" && year == "all" && offset == 0 && limit == 20
         if (isHomeDefault && !forceRefresh) {
             val cached = cachedHomeMarket
             if (cached != null && System.currentTimeMillis() - cached.fetchedAtMs < MARKET_SWR_TTL_MS) {
@@ -814,6 +815,7 @@ object LiveryClient {
         if (query.isNotBlank()) urlBuilder.addQueryParameter("q", query.trim())
         urlBuilder.addQueryParameter("sort", sort)
         urlBuilder.addQueryParameter("type", type)
+        if (year.isNotBlank() && year != "all") urlBuilder.addQueryParameter("year", year)
         urlBuilder.addQueryParameter("era", era)
         urlBuilder.addQueryParameter("offset", offset.toString())
         urlBuilder.addQueryParameter("limit", limit.toString())
@@ -873,6 +875,10 @@ object LiveryClient {
                 carOrDriverId = o.optInt("car_or_driver_id", 0),
                 paintMetallic = o.optInt("paint_metallic", 0),
                 finishMatte = o.optInt("finish_matte", 0),
+                displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+                displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
+                driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+                driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
                 canonicalName = o.optString("canonical_name", ""),
                 previewUrl = o.optString("preview_url", ""),
                 blobSha256 = o.optString("blob_sha256", ""),
@@ -1401,6 +1407,10 @@ object LiveryClient {
                                     put("slot_key", fo.slotKey)
                                     put("paint_metallic", fo.paintMetallic)
                                     put("finish_matte", fo.finishMatte)
+                                    if (fo.displayTeamId.isNotBlank()) put("display_team_id", fo.displayTeamId)
+                                    if (fo.displayTeamName.isNotBlank()) put("display_team_name", fo.displayTeamName)
+                                    if (fo.driverId.isNotBlank()) put("driver_id", fo.driverId)
+                                    if (fo.driverName.isNotBlank()) put("driver_name", fo.driverName)
                                 }
                             )
                         }
@@ -1428,18 +1438,23 @@ object LiveryClient {
         paintMetallic: Int,
         finishMatte: Int,
         pngBytes: ByteArray,
+        displayTeamId: String = "",
+        driverId: String = "",
     ): Result<String> {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
         val isJpeg = LiveryPngProcessor.isJpegBytes(pngBytes)
         val ext = if (isJpeg) "jpg" else "png"
         val mime = if (isJpeg) "image/jpeg" else "image/png"
         return try {
-            val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
+            val mpBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("era", era.toString())
                 .addFormDataPart("team_id", teamId.toString())
                 .addFormDataPart("slot_type", slotType)
                 .addFormDataPart("paint_metallic", paintMetallic.toString())
                 .addFormDataPart("finish_matte", finishMatte.toString())
+            if (displayTeamId.isNotBlank()) mpBuilder.addFormDataPart("display_team_id", displayTeamId)
+            if (driverId.isNotBlank()) mpBuilder.addFormDataPart("driver_id", driverId)
+            val mp = mpBuilder
                 .addFormDataPart(
                     "file",
                     "${era}_${teamId}_$slotType.$ext",
@@ -1461,10 +1476,22 @@ object LiveryClient {
         }
     }
 
-    fun updateDraftSlotFlags(submissionId: String, slotKey: String, paintMetallic: Int, finishMatte: Int): Result<Unit> =
+    fun updateDraftSlotFlags(
+        submissionId: String,
+        slotKey: String,
+        paintMetallic: Int? = null,
+        finishMatte: Int? = null,
+        displayTeamId: String? = null,
+        driverId: String? = null,
+    ): Result<Unit> =
         jsonPatch(
             "/v1/liveries/submissions/$submissionId/files/$slotKey",
-            JSONObject().put("paint_metallic", paintMetallic).put("finish_matte", finishMatte),
+            JSONObject().apply {
+                if (paintMetallic != null) put("paint_metallic", paintMetallic)
+                if (finishMatte != null) put("finish_matte", finishMatte)
+                if (displayTeamId != null) put("display_team_id", displayTeamId)
+                if (driverId != null) put("driver_id", driverId)
+            },
         )
 
     fun deleteDraftSlot(submissionId: String, slotKey: String): Result<Unit> =
@@ -1607,6 +1634,10 @@ object LiveryClient {
                                 slotKey = sk,
                                 paintMetallic = fo.optInt("paint_metallic", 0),
                                 finishMatte = fo.optInt("finish_matte", 0),
+                                displayTeamId = if (fo.isNull("display_team_id")) "" else fo.optString("display_team_id", ""),
+                                displayTeamName = if (fo.isNull("display_team_name")) "" else fo.optString("display_team_name", ""),
+                                driverId = if (fo.isNull("driver_id")) "" else fo.optString("driver_id", ""),
+                                driverName = if (fo.isNull("driver_name")) "" else fo.optString("driver_name", ""),
                             )
                         }
                     } else {
@@ -1658,36 +1689,67 @@ object LiveryClient {
         }
     }
 
+    data class PagedList<T>(val total: Long, val items: List<T>)
+
+    private fun parseModSubmissionJson(o: JSONObject): ModSubmissionInfo {
+        val meta = o.optJSONObject("meta") ?: JSONObject()
+        return ModSubmissionInfo(
+            id = o.optString("id", ""),
+            submitterUsername = o.optString("submitter_username", ""),
+            submitterViolations = parseStringList(o.optJSONArray("submitter_violations")),
+            actionType = o.optString("action_type", ""),
+            targetPackId = if (o.isNull("target_pack_id")) null else o.optString("target_pack_id", ""),
+            status = o.optString("status", ""),
+            category = meta.optString("category", ""),
+            packKind = meta.optString("pack_kind", ""),
+            isOriginal = if (o.has("is_original")) o.optBoolean("is_original", false) else meta.optBoolean("is_original", false),
+            era = if (meta.isNull("era")) null else meta.optInt("era"),
+            seasonYear = if (meta.isNull("season_year")) null else meta.optInt("season_year"),
+            gpName = if (meta.isNull("gp_name")) "" else meta.optString("gp_name", ""),
+            title = meta.optString("title", ""),
+            description = if (meta.isNull("description")) "" else meta.optString("description", ""),
+            oldDescription = if (o.isNull("old_description")) "" else o.optString("old_description", ""),
+            reviewNote = if (meta.isNull("review_note")) "" else meta.optString("review_note", ""),
+            itemCount = o.optInt("item_count", 0),
+            slots = parseSlotPreviews(o.optJSONArray("slots")),
+            deletedSlots = parseDeletedSlots(o.optJSONArray("deleted_slots")),
+            proofs = parseProofImages(o.optJSONArray("proofs")),
+            claimedUsername = if (o.isNull("claimed_username")) "" else o.optString("claimed_username", ""),
+            claimedByMe = o.optBoolean("claimed_by_me", false),
+            claimExpiresAt = if (o.isNull("claim_expires_at")) null else o.optString("claim_expires_at", ""),
+            reviewedUsername = if (o.isNull("reviewed_username")) "" else o.optString("reviewed_username", ""),
+            reviewReason = if (o.isNull("review_reason")) "" else o.optString("review_reason", ""),
+            penaltyKind = if (o.isNull("penalty_kind")) "none" else o.optString("penalty_kind", "none"),
+            penaltyDays = o.optInt("penalty_days", 0),
+            reviewedAt = if (o.isNull("reviewed_at")) null else o.optString("reviewed_at", "").takeIf { it.isNotBlank() },
+            isHistory = o.optBoolean("is_history", false),
+            createdAt = o.optString("created_at", ""),
+        )
+    }
+
     private fun parseModQueueList(arr: JSONArray): List<ModSubmissionInfo> =
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val meta = o.optJSONObject("meta") ?: JSONObject()
-            ModSubmissionInfo(
-                id = o.optString("id", ""),
-                submitterUsername = o.optString("submitter_username", ""),
-                submitterViolations = parseStringList(o.optJSONArray("submitter_violations")),
-                actionType = o.optString("action_type", ""),
-                targetPackId = if (o.isNull("target_pack_id")) null else o.optString("target_pack_id", ""),
-                status = o.optString("status", ""),
-                category = meta.optString("category", ""),
-                packKind = meta.optString("pack_kind", ""),
-                isOriginal = if (o.has("is_original")) o.optBoolean("is_original", false) else meta.optBoolean("is_original", false),
-                era = if (meta.isNull("era")) null else meta.optInt("era"),
-                seasonYear = if (meta.isNull("season_year")) null else meta.optInt("season_year"),
-                gpName = if (meta.isNull("gp_name")) "" else meta.optString("gp_name", ""),
-                title = meta.optString("title", ""),
-                description = if (meta.isNull("description")) "" else meta.optString("description", ""),
-                reviewNote = if (meta.isNull("review_note")) "" else meta.optString("review_note", ""),
-                itemCount = o.optInt("item_count", 0),
-                slots = parseSlotPreviews(o.optJSONArray("slots")),
-                deletedSlots = parseDeletedSlots(o.optJSONArray("deleted_slots")),
-                proofs = parseProofImages(o.optJSONArray("proofs")),
-                claimedUsername = if (o.isNull("claimed_username")) "" else o.optString("claimed_username", ""),
-                claimedByMe = o.optBoolean("claimed_by_me", false),
-                claimExpiresAt = if (o.isNull("claim_expires_at")) null else o.optString("claim_expires_at", ""),
-                createdAt = o.optString("created_at", ""),
-            )
+            parseModSubmissionJson(o)
         }
+
+    fun fetchModSubmissionHistory(offset: Int = 0, limit: Int = 30): Result<PagedList<ModSubmissionInfo>> {
+        return when (val r = jsonGet("/v1/liveries/mod/submissions?scope=history&limit=$limit&offset=$offset")) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val arr = r.data.optJSONArray("items") ?: JSONArray()
+                val total = r.data.optLong("total", arr.length().toLong())
+                Result.Ok(PagedList(total = total, items = parseModQueueList(arr)))
+            }
+        }
+    }
+
+    fun fetchModSubmissionDetail(subId: String): Result<ModSubmissionInfo> {
+        return when (val r = jsonGet("/v1/liveries/mod/submissions/$subId")) {
+            is Result.Err -> r
+            is Result.Ok -> Result.Ok(parseModSubmissionJson(r.data))
+        }
+    }
 
     fun fetchModQueue(forceRefresh: Boolean = false): Result<List<ModSubmissionInfo>> {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
@@ -2027,40 +2089,53 @@ object LiveryClient {
             is Result.Ok -> Result.Ok(Unit)
         }
 
+    private fun parseModFeedbackList(arr: JSONArray): List<ModFeedbackInfo> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            ModFeedbackInfo(
+                id = o.optString("id", ""),
+                packId = if (o.isNull("pack_id")) null else o.optString("pack_id", "").takeIf { it.isNotBlank() },
+                packTitle = o.optString("pack_title", ""),
+                packIsOriginal = o.optBoolean("pack_is_original", false),
+                feedbackType = if (o.isNull("feedback_type")) "pack_issue" else o.optString("feedback_type", "pack_issue").ifBlank { "pack_issue" },
+                proofs = parseProofImages(o.optJSONArray("proofs")),
+                sponsorAmountCents = o.optInt("sponsor_amount_cents", 0),
+                grantedBonusBytes = o.optLong("granted_bonus_bytes", 0L),
+                claimedByMe = o.optBoolean("claimed_by_me", false),
+                claimedUsername = if (o.isNull("claimed_username")) "" else o.optString("claimed_username", ""),
+                claimExpiresAt = if (o.isNull("claim_expires_at")) null else o.optString("claim_expires_at", "").takeIf { it.isNotBlank() },
+                reporterId = o.optString("reporter_id", ""),
+                reporterUsername = o.optString("reporter_username", ""),
+                reporterViolations = parseStringList(o.optJSONArray("reporter_violations")),
+                content = o.optString("content", ""),
+                status = o.optString("status", "pending"),
+                handleNote = if (o.isNull("handle_note")) "" else o.optString("handle_note", ""),
+                handledUsername = if (o.isNull("handled_username")) "" else o.optString("handled_username", ""),
+                penaltyKind = o.optString("penalty_kind", "none"),
+                penaltyDays = o.optInt("penalty_days", 0),
+                createdAt = o.optString("created_at", ""),
+                updatedAt = o.optString("updated_at", ""),
+                handledAt = if (o.isNull("handled_at")) null else o.optString("handled_at", ""),
+            )
+        }
+
     fun fetchModFeedbacks(status: String = "pending"): Result<List<ModFeedbackInfo>> {
         return when (val r = jsonGet("/v1/liveries/mod/feedbacks?status=$status")) {
             is Result.Err -> r
             is Result.Ok -> {
                 val arr = r.data.optJSONArray("items") ?: JSONArray()
-                val out = (0 until arr.length()).mapNotNull { i ->
-                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                    ModFeedbackInfo(
-                        id = o.optString("id", ""),
-                        packId = if (o.isNull("pack_id")) null else o.optString("pack_id", "").takeIf { it.isNotBlank() },
-                        packTitle = o.optString("pack_title", ""),
-                        packIsOriginal = o.optBoolean("pack_is_original", false),
-                        feedbackType = if (o.isNull("feedback_type")) "pack_issue" else o.optString("feedback_type", "pack_issue").ifBlank { "pack_issue" },
-                        proofs = parseProofImages(o.optJSONArray("proofs")),
-                        sponsorAmountCents = o.optInt("sponsor_amount_cents", 0),
-                        grantedBonusBytes = o.optLong("granted_bonus_bytes", 0L),
-                        claimedByMe = o.optBoolean("claimed_by_me", false),
-                        claimedUsername = if (o.isNull("claimed_username")) "" else o.optString("claimed_username", ""),
-                        claimExpiresAt = if (o.isNull("claim_expires_at")) null else o.optString("claim_expires_at", "").takeIf { it.isNotBlank() },
-                        reporterId = o.optString("reporter_id", ""),
-                        reporterUsername = o.optString("reporter_username", ""),
-                        reporterViolations = parseStringList(o.optJSONArray("reporter_violations")),
-                        content = o.optString("content", ""),
-                        status = o.optString("status", "pending"),
-                        handleNote = if (o.isNull("handle_note")) "" else o.optString("handle_note", ""),
-                        handledUsername = if (o.isNull("handled_username")) "" else o.optString("handled_username", ""),
-                        penaltyKind = o.optString("penalty_kind", "none"),
-                        penaltyDays = o.optInt("penalty_days", 0),
-                        createdAt = o.optString("created_at", ""),
-                        updatedAt = o.optString("updated_at", ""),
-                        handledAt = if (o.isNull("handled_at")) null else o.optString("handled_at", ""),
-                    )
-                }
-                Result.Ok(out)
+                Result.Ok(parseModFeedbackList(arr))
+            }
+        }
+    }
+
+    fun fetchModFeedbacksHistory(offset: Int = 0, limit: Int = 30): Result<PagedList<ModFeedbackInfo>> {
+        return when (val r = jsonGet("/v1/liveries/mod/feedbacks?status=history&limit=$limit&offset=$offset")) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val arr = r.data.optJSONArray("items") ?: JSONArray()
+                val total = r.data.optLong("total", arr.length().toLong())
+                Result.Ok(PagedList(total = total, items = parseModFeedbackList(arr)))
             }
         }
     }
@@ -2110,6 +2185,14 @@ object LiveryClient {
                 slotLabel = o.optString("slot_label", ""),
                 paintMetallic = o.optInt("paint_metallic", 0),
                 finishMatte = o.optInt("finish_matte", 0),
+                displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+                displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
+                oldDisplayTeamName = if (o.isNull("old_display_team_name")) "" else o.optString("old_display_team_name", ""),
+                displayTeamChanged = o.optBoolean("display_team_changed", false),
+                driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+                driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
+                oldDriverName = if (o.isNull("old_driver_name")) "" else o.optString("old_driver_name", ""),
+                driverChanged = o.optBoolean("driver_changed", false),
                 width = o.optInt("width", 0),
                 height = o.optInt("height", 0),
                 previewUrl = if (o.isNull("preview_url")) "" else o.optString("preview_url", ""),
@@ -2138,6 +2221,10 @@ object LiveryClient {
                 previewUrl = if (o.isNull("preview_url")) "" else o.optString("preview_url", ""),
                 paintMetallic = o.optInt("paint_metallic", 0),
                 finishMatte = o.optInt("finish_matte", 0),
+                displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+                displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
+                driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+                driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
             )
         }
     }
