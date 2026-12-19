@@ -63,9 +63,13 @@ fun recordFramework(name: String?, versionCode: Long, properties: Long = 0L) {
     }
 }
 
-fun currentFrameworkKind(): FrameworkKind = FrameworkKind.fromName(
-    try { System.getProperty(FRAMEWORK_NAME_FLAG) } catch (_: Throwable) { null }
-)
+fun currentFrameworkName(): String? = try {
+    System.getProperty(FRAMEWORK_NAME_FLAG)
+} catch (_: Throwable) {
+    null
+}
+
+fun currentFrameworkKind(): FrameworkKind = FrameworkKind.fromName(currentFrameworkName())
 
 fun currentFrameworkVersionCode(): Long = try {
     System.getProperty(FRAMEWORK_VERSION_CODE_FLAG)?.toLongOrNull() ?: -1L
@@ -81,6 +85,61 @@ fun currentFrameworkProperties(): Long = try {
 
 fun hasBuiltinExternalFrameworkProperty(): Boolean =
     (currentFrameworkProperties() and PROP_BUILTIN_EXTERNAL) != 0L
+
+/** 读取当前进程名（API 28+ 直调 `Application.getProcessName()`，旧版反射兜底）。 */
+fun currentProcessName(): String? = try {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        android.app.Application.getProcessName()
+    } else {
+        val cls = Class.forName("android.app.ActivityThread")
+        cls.getDeclaredMethod("currentProcessName").invoke(null) as? String
+    }
+} catch (_: Throwable) {
+    null
+}
+
+/** 仅游戏主进程返回 true；`:npatch_splash` 等子进程与其他应用进程一律 false。 */
+fun isGameMainProcess(processName: String?): Boolean =
+    processName == COEXISTENCE_PKG
+
+/** 是否为内置免管理器定制 NPatch 框架（携带 [PROP_BUILTIN_EXTERNAL]）。 */
+fun isBuiltinNPatchFramework(frameworkName: String?, properties: Long): Boolean =
+    FrameworkKind.fromName(frameworkName) == FrameworkKind.NPATCH &&
+        (properties and PROP_BUILTIN_EXTERNAL) != 0L
+
+internal fun evaluateNPatchVerdict(
+    frameworkName: String?,
+    frameworkCode: Long,
+    frameworkProps: Long,
+    metaBuiltinExternal: Boolean?,
+): NPatchVerdict {
+    val kind = FrameworkKind.fromName(frameworkName)
+    val propBuiltin = (frameworkProps and PROP_BUILTIN_EXTERNAL) != 0L
+    val builtinOk = propBuiltin && (metaBuiltinExternal == null || metaBuiltinExternal)
+    return if (kind == FrameworkKind.NPATCH &&
+        frameworkCode == SUPPORTED_NPATCH_VERSION_CODE &&
+        builtinOk
+    ) {
+        NPatchVerdict.Pass
+    } else {
+        NPatchVerdict.VersionMismatch(kind, frameworkCode, builtinOk)
+    }
+}
+
+fun formatFrameworkSummary(
+    frameworkName: String?,
+    frameworkCode: Long,
+    properties: Long,
+): String {
+    val kind = FrameworkKind.fromName(frameworkName)
+    val builtin = (properties and PROP_BUILTIN_EXTERNAL) != 0L
+    val label = if (kind == FrameworkKind.OTHER && !frameworkName.isNullOrBlank()) {
+        "${kind.name}($frameworkName)"
+    } else {
+        kind.name
+    }
+    return "$label 框架=$frameworkCode (builtin=$builtin)"
+}
 
 /**
  * 读取并解析共存版游戏 APK 的 `npatch` manifest metadata。
@@ -122,29 +181,29 @@ sealed class NPatchVerdict {
 
 /**
  * 游戏进程内置框架门控：必须为内置定制 NPatch 875，且携带 [PROP_BUILTIN_EXTERNAL]。
+ * 优先使用调用实例直接持有的框架参数，避免外部框架污染进程级 property。
  */
-fun evaluateNPatchGate(context: Context?): NPatchVerdict {
-    val kind = currentFrameworkKind()
-    val fwCode = currentFrameworkVersionCode()
+fun evaluateNPatchGate(
+    context: Context?,
+    frameworkName: String? = currentFrameworkName(),
+    frameworkCode: Long = currentFrameworkVersionCode(),
+    frameworkProps: Long = currentFrameworkProperties(),
+): NPatchVerdict {
     val meta = readBuiltinNPatchMeta(context)
-    val builtinOk = hasBuiltinExternalFrameworkProperty() &&
-        (meta == null || meta.builtinExternalModule)
-    return if (kind == FrameworkKind.NPATCH &&
-        fwCode == SUPPORTED_NPATCH_VERSION_CODE &&
-        builtinOk
-    ) {
-        NPatchVerdict.Pass
-    } else {
-        NPatchVerdict.VersionMismatch(kind, fwCode, builtinOk)
-    }
+    return evaluateNPatchVerdict(
+        frameworkName = frameworkName,
+        frameworkCode = frameworkCode,
+        frameworkProps = frameworkProps,
+        metaBuiltinExternal = meta?.builtinExternalModule,
+    )
 }
 
 /** 供日志：模块进程/游戏进程分别打印内置 NPatch 状态摘要。 */
 fun npatchSummary(context: Context?): String {
-    val kind = currentFrameworkKind()
+    val fwName = currentFrameworkName()
+    val kind = FrameworkKind.fromName(fwName)
     if (kind != FrameworkKind.UNKNOWN) {
-        val fw = currentFrameworkVersionCode()
-        return "${kind.name} 框架=$fw (builtin=${hasBuiltinExternalFrameworkProperty()})"
+        return formatFrameworkSummary(fwName, currentFrameworkVersionCode(), currentFrameworkProperties())
     }
     val meta = readBuiltinNPatchMeta(context) ?: return "未检测到内置 NPatch 元数据"
     return if (meta.builtinExternalModule) {

@@ -57,6 +57,11 @@ object EnvInfo {
 
             // ── 进程身份：一眼看出这段日志来自哪个进程 ──
             sb.append("进程: ").append(if (isModuleProcess) "模块进程" else "游戏进程").append('\n')
+            if (!isModuleProcess) {
+                currentProcessName()?.takeIf { it.isNotBlank() }?.let { proc ->
+                    sb.append("进程名: ").append(proc).append('\n')
+                }
+            }
 
             // ── 模块自身：版本 + 构建指纹 ──
             sb.append("模块: ").append(BuildConfig.VERSION_NAME)

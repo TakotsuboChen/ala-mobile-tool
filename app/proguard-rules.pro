@@ -1,6 +1,5 @@
 -dontwarn io.github.libxposed.annotation.**
--adaptresourcefilecontents META-INF/xposed/java_init.list
--keep public class * extends io.github.libxposed.api.XposedModule {
+-keep public class tools.alamobile.mod.AlaMobileModule {
     public <init>();
 }
 -keep class tools.alamobile.mod.NativeBridge {

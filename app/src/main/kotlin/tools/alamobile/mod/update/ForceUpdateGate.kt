@@ -112,14 +112,12 @@ object ForceUpdateGate {
     private val notLoggedIn = AtomicBoolean(false)
 
     /**
-     * NPatch 门控激活（2026-10-24）：非 root 用户的 NPatch 环境不满足要求。
+     * 内置 NPatch 框架门控激活（2026-12-02 单轨化，2026-12-20 彻底废除 LSPosed）：
      *
      * 命中条件见 [tools.alamobile.mod.util.evaluateNPatchGate]：
-     * - NPatch 环境下**没装管理器**
-     * - NPatch 框架版本 ≠ 850 **或** 管理器版本 ≠ 850（用户定案：两者都要精确等于）
-     *
-     * ⚠️ LSPosed（root）与未知框架**不参与**本判定（fail-open）——root 用户不用
-     * NPatch，没有版本可言。
+     * - 仅内置定制 NPatch（携带 `PROP_BUILTIN_EXTERNAL`）且 `frameworkVersionCode == 875` 放行；
+     * - 外部 LSPosed / Vector / 非主进程（含 `:npatch_splash`）已在 `AlaMobileModule` 入口静默丢弃；
+     * - 本门控仅面向内置免配置包版本不匹配，或旧非内置共存版宿主。
      */
     private val npatchMismatch = AtomicBoolean(false)
 
@@ -169,14 +167,24 @@ object ForceUpdateGate {
      * 游戏进程启动时评估门控。context 为 null 时直接返回（版本未确认 → verdict
      * 不放行，hook 路径继续等待），由调用方拿到 context 后重推。
      * 幂等：重复调用只起一次后台检查、只激活一次。
+     *
+     * 框架参数默认回落到进程级 property，调用方（`AlaMobileModule`）应传入本实例
+     * 自己的框架字段，防止外部框架污染共享 property。
      */
-    fun evaluate(context: Context?) {
+    fun evaluate(
+        context: Context?,
+        frameworkName: String? = tools.alamobile.mod.util.currentFrameworkName(),
+        frameworkCode: Long = tools.alamobile.mod.util.currentFrameworkVersionCode(),
+        frameworkProps: Long = tools.alamobile.mod.util.currentFrameworkProperties(),
+    ) {
         if (context == null) return
 
-        // ⓪ scope 里有非游戏包（GMS/WebView 等进程也被注入）。门控只对共存版
-        //    游戏包名生效：其他进程 isSupportedVersion 必然 false，若放行会误判
-        //    "游戏版本不匹配" 并在 GMS 进程里起 Toast 循环（游戏没开也弹 Toast）。
-        //    非游戏进程本来就没有游戏 hook 可装，verdict 直接放行即可。
+        // ⓪ 进程 + 包名双保险：仅对游戏主进程 `com.Takotsubo.AlamobileFormula` 生效，
+        //    排除 `:npatch_splash` 等子进程以及非游戏包进程，避免空壳子进程误弹 Toast 循环。
+        val proc = tools.alamobile.mod.util.currentProcessName()
+        if (proc != null && !tools.alamobile.mod.util.isGameMainProcess(proc)) {
+            return
+        }
         val pkg = context.packageName
         if (pkg != GAME_PKG_COEX) {
             gameVersionVerified.set(true)
@@ -227,7 +235,12 @@ object ForceUpdateGate {
                 return
             }
         } else {
-            when (val verdict = tools.alamobile.mod.util.evaluateNPatchGate(context)) {
+            when (val verdict = tools.alamobile.mod.util.evaluateNPatchGate(
+                context = context,
+                frameworkName = frameworkName,
+                frameworkCode = frameworkCode,
+                frameworkProps = frameworkProps,
+            )) {
                 is tools.alamobile.mod.util.NPatchVerdict.VersionMismatch -> {
                     npatchMismatch.set(true)
                     notLoggedIn.set(true)
@@ -247,7 +260,7 @@ object ForceUpdateGate {
                 tools.alamobile.mod.util.NPatchVerdict.Pass -> {
                     AlaMobileModule.logX(
                         android.util.Log.INFO, TAG,
-                        "npatch gate pass: ${tools.alamobile.mod.util.npatchSummary(context)}"
+                        "npatch gate pass: ${tools.alamobile.mod.util.formatFrameworkSummary(frameworkName, frameworkCode, frameworkProps)}"
                     )
                 }
             }

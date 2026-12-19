@@ -123,45 +123,91 @@ class AlaMobileModule : XposedModule() {
         }
     }
 
+    /**
+     * 当前 `AlaMobileModule` 实例的准入模式（严格按实例隔离，禁止用进程级 static 共享）。
+     *
+     * 2026-12-20 彻底废除 LSPosed 适配，仅保留「模块 + 内置免配置游戏」单轨：
+     * - 任何非游戏主进程（含 `:npatch_splash`、`:webview`、GMS 等）→ [IGNORED]
+     * - 任何外部 LSPosed / Vector / 未知框架注入 → [IGNORED]（零日志、零属性、零弹窗、零 hook）
+     * - 外部 NPatch 管理器注入：若宿主 APK 本身已带内置免配置壳则同样静默忽略；
+     *   仅在旧的非内置共存版宿主上走零 hook 更新提示。
+     */
+    private enum class InstanceMode {
+        UNINITIALIZED,
+        IGNORED,
+        EXTERNAL_NPATCH_CHECK,
+        TRUSTED_BUILTIN,
+    }
+
+    @Volatile
+    private var instanceMode: InstanceMode = InstanceMode.UNINITIALIZED
+
+    @Volatile
+    private var instanceFwName: String? = null
+
+    @Volatile
+    private var instanceFwCode: Long = -1L
+
+    @Volatile
+    private var instanceFwProps: Long = 0L
+
     override fun onModuleLoaded(param: ModuleLoadedParam) {
-        logX(Log.INFO, TAG, "Module loaded in process ${param.processName}")
-        markActivated()
-        // ⚠️ **框架识别必须在最早时机记录**（2026-10-24）：`frameworkName` /
-        // `frameworkVersionCode` 由框架在 `attachFramework()` 时注入，而
-        // `onModuleLoaded` 一定在 attach **之后**（NPatch 源码实证：LSPLoader
-        // 的 attach 就在 onModuleLoaded 前一行）。这是游戏进程内唯一能可靠
-        // 区分 LSPosed vs NPatch 的信号——`hasModuleLoadedFlag` 两种框架都会
-        // 置位、manifest appComponentFactory 在 846 已 shim 化、`getApiVersion`
-        // 两框架同值，全部不可用。
-        // 读失败（未 attach / 第三方框架）一律记录为 UNKNOWN ⇒ 门控 fail-open。
-        try {
-            val fwName = frameworkName
-            val fwCode = frameworkVersionCode
-            val fwProps = frameworkProperties
-            tools.alamobile.mod.util.recordFramework(fwName, fwCode, fwProps)
-            logX(Log.INFO, TAG, "framework: name=$fwName versionCode=$fwCode props=$fwProps")
-        } catch (e: Throwable) {
-            tools.alamobile.mod.util.recordFramework(null, -1L, 0L)
-            logX(Log.WARN, TAG, "framework info unavailable: ${e.message}")
+        val processName = param.processName.takeIf { !it.isNullOrBlank() }
+            ?: tools.alamobile.mod.util.currentProcessName()
+        if (!tools.alamobile.mod.util.isGameMainProcess(processName)) {
+            instanceMode = InstanceMode.IGNORED
+            return
         }
+
+        val fwName: String?
+        val fwCode: Long
+        val fwProps: Long
+        try {
+            fwName = frameworkName
+            fwCode = frameworkVersionCode
+            fwProps = frameworkProperties
+        } catch (_: Throwable) {
+            instanceMode = InstanceMode.IGNORED
+            return
+        }
+
+        instanceFwName = fwName
+        instanceFwCode = fwCode
+        instanceFwProps = fwProps
+
+        if (tools.alamobile.mod.util.isBuiltinNPatchFramework(fwName, fwProps)) {
+            instanceMode = InstanceMode.TRUSTED_BUILTIN
+        } else if (tools.alamobile.mod.util.FrameworkKind.fromName(fwName) ==
+            tools.alamobile.mod.util.FrameworkKind.NPATCH
+        ) {
+            // 外部 NPatch（无 PROP_BUILTIN_EXTERNAL）：不在 onModuleLoaded 写任何共享属性/日志，
+            // 等 onPackageReady 确认宿主包本身不是内置免配置版后再决定是否提示更新。
+            instanceMode = InstanceMode.EXTERNAL_NPATCH_CHECK
+            return
+        } else {
+            // 彻底废除 LSPosed / Vector / 其他外部框架：100% 静默忽略，零副作用。
+            instanceMode = InstanceMode.IGNORED
+            return
+        }
+
+        logX(Log.INFO, TAG, "Module loaded in process $processName")
+        markActivated()
+        // 记录当前内置定制 NPatch 框架信息供 EnvInfo / 诊断使用。
+        tools.alamobile.mod.util.recordFramework(fwName, fwCode, fwProps)
+        logX(Log.INFO, TAG, "framework: name=$fwName versionCode=$fwCode props=$fwProps")
         try {
             NativeBridge.moduleApkPathHint = moduleApplicationInfo.sourceDir
         } catch (_: Throwable) {
         }
         // ⚠️ 日志初始化必须先于一切门控 return（2026-10-06 修复）：门控激活时
         // 各路径在 Logger.init 之前 return，导致"被拦截"这一最需诊断的场景
-        // **零文件日志**（只有 logcat，游戏进程 logcat 极吵，约 1 分钟被冲掉）
-        // ——用户导出日志读到的是上一次正常跑的日志，排查方向被误导。
-        // Logger.init 只设日志目录、不装任何 hook，不违反"判定前零 Hook"红线。
+        // **零文件日志**。Logger.init 只设日志目录、不装任何 hook，不违反"判定前零 Hook"红线。
         initGameLogger()
-        // 启动门控——最早的判定点（先于一切 hook）。onModuleLoaded 是框架注入
-        // 的第一个回调，早于 onPackageLoaded/onPackageReady 的所有延迟块。
-        // 两种失配都在此拦截：① 游戏版本不匹配（错版本装 hook = 开屏闪退，见
-        // ForceUpdateGate）② 模块落后最新 Release（缓存秒判）。context 为 null 时
-        // evaluate 内部直接返回（游戏版本未确认 → verdict 不放行），由 onPackageReady
-        // /延迟块里的 evaluate 复查——确认游戏/模块版本之前完全零 Hook。
+        // 启动门控——最早的判定点（先于一切 hook）。传入本实例框架字段。
         try {
-            tools.alamobile.mod.update.ForceUpdateGate.evaluate(getAppContext())
+            tools.alamobile.mod.update.ForceUpdateGate.evaluate(
+                getAppContext(), fwName, fwCode, fwProps
+            )
         } catch (e: Throwable) {
             logX(Log.WARN, TAG, "ForceUpdateGate onModuleLoaded failed (fail-open): ${e.message}")
         }
@@ -207,6 +253,9 @@ class AlaMobileModule : XposedModule() {
     }
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
+        if (instanceMode != InstanceMode.TRUSTED_BUILTIN) {
+            return
+        }
         // ⚠️ 包名白名单（2026-10-06）：`onPackageLoaded` / `onPackageReady` 对游戏
         // 进程内加载的**每一个包**都触发——实测 `com.google.android.gms`（×2）与
         // `com.google.android.webview`（×1）在游戏进程内被加载时也被回调
@@ -246,7 +295,9 @@ class AlaMobileModule : XposedModule() {
                         if (!tools.alamobile.mod.update.ForceUpdateGate.isVerdictDone) {
                             val gateCtx = getAppContext()
                             if (gateCtx != null) {
-                                tools.alamobile.mod.update.ForceUpdateGate.evaluate(gateCtx)
+                                tools.alamobile.mod.update.ForceUpdateGate.evaluate(
+                                    gateCtx, instanceFwName, instanceFwCode, instanceFwProps
+                                )
                             }
                             Handler(Looper.getMainLooper()).postDelayed(this, 200)
                             return
@@ -267,6 +318,31 @@ class AlaMobileModule : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        when (instanceMode) {
+            InstanceMode.UNINITIALIZED, InstanceMode.IGNORED -> return
+            InstanceMode.EXTERNAL_NPATCH_CHECK -> {
+                if (!isSupportedPackage(param.packageName)) return
+                Handler(Looper.getMainLooper()).post {
+                    val ctx = getAppContext() ?: return@post
+                    // 若宿主 APK 本身已带内置免配置壳，说明外部 NPatch 纯属额外干扰，静默忽略。
+                    if (tools.alamobile.mod.util.readBuiltinNPatchMeta(ctx)?.builtinExternalModule == true) {
+                        return@post
+                    }
+                    tools.alamobile.mod.util.recordFramework(
+                        instanceFwName, instanceFwCode, instanceFwProps
+                    )
+                    initGameLogger()
+                    try {
+                        tools.alamobile.mod.update.ForceUpdateGate.evaluate(
+                            ctx, instanceFwName, instanceFwCode, instanceFwProps
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+                return
+            }
+            InstanceMode.TRUSTED_BUILTIN -> Unit
+        }
         // ⚠️ 包名白名单（2026-10-06，与 onPackageLoaded 同源）：见上。这里必须
         // **同时**拦——`onPackageLoaded` 与 `onPackageReady` 是两条独立回调链，
         // 只拦前者挡不住后者（实测 deferred block 跑了 8 次，其中 3 次来自
@@ -353,7 +429,9 @@ class AlaMobileModule : XposedModule() {
         if (!tools.alamobile.mod.update.ForceUpdateGate.isVerdictDone) {
             if (context != null) {
                 try {
-                    tools.alamobile.mod.update.ForceUpdateGate.evaluate(context)
+                    tools.alamobile.mod.update.ForceUpdateGate.evaluate(
+                        context, instanceFwName, instanceFwCode, instanceFwProps
+                    )
                 } catch (e: Throwable) {
                     logX(Log.WARN, TAG, "ForceUpdateGate evaluate failed (fail-open): ${e.message}")
                 }
