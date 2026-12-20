@@ -1,9 +1,6 @@
 package tools.alamobile.mod.ui.screen.overview
 
 import android.os.Build
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,19 +11,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,28 +37,27 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.BuildConfig
 import tools.alamobile.mod.EulaManager
-import tools.alamobile.mod.LsposedStatus
 import tools.alamobile.mod.ui.EulaDialog
 import tools.alamobile.mod.ui.LoginGateCoordinator
 import tools.alamobile.mod.ui.SupportDialog
@@ -77,11 +70,14 @@ import tools.alamobile.mod.update.UpdatePreferences
 import tools.alamobile.mod.util.COEXISTENCE_PKG
 import tools.alamobile.mod.util.GameVersionStatus
 import tools.alamobile.mod.util.SUPPORTED_COEX_FIX
+import tools.alamobile.mod.util.SUPPORTED_NPATCH_VERSION_CODE
 import tools.alamobile.mod.util.SUPPORTED_VERSION_NAME
 import tools.alamobile.mod.util.checkGameVersion
 import tools.alamobile.mod.util.openExternalUrl
 import tools.alamobile.mod.util.MODULE_QQ_GROUP_CODE
 import tools.alamobile.mod.util.openQqGroup
+import tools.alamobile.mod.util.parseGameVersionName
+import tools.alamobile.mod.util.readBuiltinNPatchMeta
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -139,26 +135,16 @@ fun OverviewPagerMiuix(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // ── 游戏版本检测状态 ──
-    // 每次启动 ConfigActivity 都自动检测共存版安装情况与版本适配。
-    // null 表示检测中（胶囊不显示，避免闪烁）。
-    var coexistenceStatus by remember { mutableStateOf<GameVersionStatus?>(null) }
-
-    // 启动时自动检查更新 + 清理旧 APK
+    // 启动时清理旧版本 APK（游戏版本与内置框架状态已统一并入 ActivationCard 检测）
     LaunchedEffect(Unit) {
         // 清理旧版本 APK（用户已安装新版本时）
         UpdatePreferences.cleanupOldApkIfNeeded(context, BuildConfig.VERSION_CODE)
-
-        // 游戏版本检测（IO 线程，PackageManager 查询）
-        coexistenceStatus = withContext(Dispatchers.IO) {
-            checkGameVersion(context, COEXISTENCE_PKG)
-        }
 
         // 更新检查不在此处跑：EULA 首次未同意时本 LaunchedEffect 跑完即死，若把
         // 检查内联在这里，全新安装路径永远不会触发更新检查（实测 2026-09-13：
         // stored=-1 → 同意后无任何 LaunchedEffect 重启 → updateCheckDone 恒 false
         // → 登录门控弹窗永不出现）。改为独立的 LaunchedEffect(eulaAccepted)，与
-        // 激活弹窗（下方 :461）同范式，同意 EULA 后补跑。
+        // 激活弹窗（下方）同范式，同意 EULA 后补跑。
     }
 
     // 启动更新检查（2026-09-13 重构）：EULA 已同意后跑一次，出结果汇报登录门控。
@@ -189,52 +175,12 @@ fun OverviewPagerMiuix(
 
     Scaffold(
         topBar = {
-            Box {
-                // GlassTopAppBar 在底层，保持原有布局（含内部状态栏 inset 与渐进模糊）不受影响。
-                GlassTopAppBar(
-                    title = "Ala Mobile Tool",
-                    backdrop = backdrop,
-                    progressiveBlur = true,
-                    scrollBehavior = scrollBehavior,
-                )
-                // 游戏版本检测胶囊：叠加在 GlassTopAppBar 之上，位于大标题上方空白处，左端对齐。
-                    if (coexistenceStatus != null) {
-                        val fraction = scrollBehavior.state.collapsedFraction
-                        val capsuleAlpha = remember { Animatable(1f) }
-                        LaunchedEffect(fraction) {
-                            if (fraction > 0f) {
-                                // 下滑收缩：即时隐藏
-                                capsuleAlpha.snapTo(0f)
-                            } else {
-                                // 上滑恢复（fraction == 0）：延迟后渐显，等小标题淡出
-                                kotlinx.coroutines.delay(350)
-                                capsuleAlpha.animateTo(1f, spring(dampingRatio = 1f, stiffness = 300f))
-                            }
-                        }
-                        val density = LocalDensity.current
-                        val statusBarHeightPx = WindowInsets.statusBars.getTop(density)
-                        val collapsedHeightPx = with(density) { 52.dp.roundToPx() }
-                        val capsuleHeightPx = with(density) { 24.dp.roundToPx() }
-                        val availableSpace = (collapsedHeightPx - capsuleHeightPx).coerceAtLeast(0)
-                        val topOffsetPx = statusBarHeightPx + availableSpace / 2
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp)
-                                .offset { IntOffset(0, topOffsetPx) }
-                                .graphicsLayer { alpha = capsuleAlpha.value },
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            coexistenceStatus?.let {
-                                VersionCapsule(
-                                    label = "Ala Mobile",
-                                    status = it
-                                )
-                            }
-                        }
-                    }
-                }
+            GlassTopAppBar(
+                title = "Ala Mobile Tool",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+            )
         },
         popupHost = {
             // EULA 弹窗先于 MiuixPopupHost 渲染：zIndex 天然高于激活弹窗，
@@ -423,80 +369,224 @@ private fun resultLabel(r: UpdateCheckResult): String = when (r) {
     is UpdateCheckResult.Failed -> "Failed"
 }
 
+/**
+ * 概览页激活卡片的统一状态（合并原顶部版本胶囊与模块激活检测，避免闪红及状态矛盾）。
+ */
+private sealed interface ActivationCardState {
+    data class Adapted(val versionName: String) : ActivationCardState
+    data object NotInstalled : ActivationCardState
+    data class GameOutdated(val versionName: String) : ActivationCardState
+    data class ModuleOutdated(val versionName: String) : ActivationCardState
+    data class NotAdapted(val versionName: String) : ActivationCardState
+    data class IncompatibleFramework(val versionName: String) : ActivationCardState
+}
+
+private data class ActivationCardVisual(
+    val bgColor: Color,
+    val titleColor: Color,
+    val descColor: Color,
+    val icon: ImageVector,
+    val iconTint: Color,
+    val title: String,
+    val desc: String,
+    val toast: String? = null,
+)
+
+private fun resolveActivationState(context: android.content.Context): ActivationCardState {
+    val result = when (val version = checkGameVersion(context, COEXISTENCE_PKG)) {
+        GameVersionStatus.NotInstalled -> ActivationCardState.NotInstalled
+        is GameVersionStatus.NotAdapted -> ActivationCardState.NotAdapted(version.versionName)
+        is GameVersionStatus.OutdatedBuild -> {
+            val fix = parseGameVersionName(version.versionName)?.fix ?: 0
+            if (fix < SUPPORTED_COEX_FIX) {
+                ActivationCardState.GameOutdated(version.versionName)
+            } else {
+                ActivationCardState.ModuleOutdated(version.versionName)
+            }
+        }
+        is GameVersionStatus.Adapted -> {
+            val meta = readBuiltinNPatchMeta(context)
+            if (meta != null &&
+                meta.builtinExternalModule &&
+                meta.versionCode == SUPPORTED_NPATCH_VERSION_CODE
+            ) {
+                ActivationCardState.Adapted(version.versionName)
+            } else {
+                ActivationCardState.IncompatibleFramework(version.versionName)
+            }
+        }
+    }
+    tools.alamobile.mod.util.Logger.i("AlaMobileTool", "ActivationCard state=$result")
+    return result
+}
+
+private fun displayGameVersion(versionName: String): String =
+    versionName.trim().ifEmpty { "未知版本" }
+
+@Composable
+private fun activationCardVisual(
+    state: ActivationCardState?,
+    isDark: Boolean,
+): ActivationCardVisual {
+    val expectedVersion = "$SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX"
+    val primaryText = if (isDark) Color.White else MiuixTheme.colorScheme.onSurface
+    val secondaryText = if (isDark) Color(0xCCFFFFFF) else MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val greenBg = if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4)
+    val yellowBg = if (isDark) Color(0xFF3D3A1A) else Color(0xFFFAF4D6)
+    val redBg = if (isDark) Color(0xFF3D1A1A) else Color(0xFFFAE4E4)
+
+    return when (state) {
+        null -> ActivationCardVisual(
+            bgColor = MiuixTheme.colorScheme.surfaceContainer,
+            titleColor = MiuixTheme.colorScheme.onSurface,
+            descColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            icon = Icons.Rounded.Sync,
+            iconTint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f),
+            title = "检测中...",
+            desc = "正在检测游戏版本与框架状态",
+        )
+        is ActivationCardState.Adapted -> ActivationCardVisual(
+            bgColor = greenBg,
+            titleColor = primaryText,
+            descColor = secondaryText,
+            icon = Icons.Rounded.CheckCircleOutline,
+            iconTint = Color(0xFF36D167),
+            title = "已适配",
+            desc = "Ala Mobile Pro ${displayGameVersion(state.versionName)}",
+        )
+        ActivationCardState.NotInstalled -> {
+            val msg = "请安装 Ala Mobile Pro $expectedVersion"
+            ActivationCardVisual(
+                bgColor = yellowBg,
+                titleColor = primaryText,
+                descColor = secondaryText,
+                icon = Icons.Rounded.Download,
+                iconTint = Color(0xFFFFB300),
+                title = "未安装",
+                desc = msg,
+                toast = msg,
+            )
+        }
+        is ActivationCardState.GameOutdated -> {
+            val msg = "当前 ${displayGameVersion(state.versionName)}，请更新至 Fix $SUPPORTED_COEX_FIX"
+            ActivationCardVisual(
+                bgColor = yellowBg,
+                titleColor = primaryText,
+                descColor = secondaryText,
+                icon = Icons.Rounded.Update,
+                iconTint = Color(0xFFFFB300),
+                title = "游戏需更新",
+                desc = msg,
+                toast = msg,
+            )
+        }
+        is ActivationCardState.ModuleOutdated -> {
+            val msg = "当前 ${displayGameVersion(state.versionName)}，请更新模块"
+            ActivationCardVisual(
+                bgColor = yellowBg,
+                titleColor = primaryText,
+                descColor = secondaryText,
+                icon = Icons.Rounded.Update,
+                iconTint = Color(0xFFFFB300),
+                title = "模块需更新",
+                desc = msg,
+                toast = msg,
+            )
+        }
+        is ActivationCardState.NotAdapted -> {
+            val msg = "当前 ${displayGameVersion(state.versionName)}，仅支持 $expectedVersion"
+            ActivationCardVisual(
+                bgColor = redBg,
+                titleColor = primaryText,
+                descColor = secondaryText,
+                icon = Icons.Rounded.ErrorOutline,
+                iconTint = Color(0xFFFF5252),
+                title = "未适配",
+                desc = msg,
+                toast = msg,
+            )
+        }
+        is ActivationCardState.IncompatibleFramework -> {
+            val msg = "当前 ${displayGameVersion(state.versionName)}，非配套内置 NPatch $SUPPORTED_NPATCH_VERSION_CODE"
+            ActivationCardVisual(
+                bgColor = redBg,
+                titleColor = primaryText,
+                descColor = secondaryText,
+                icon = Icons.Rounded.GppBad,
+                iconTint = Color(0xFFFF5252),
+                title = "框架不兼容",
+                desc = msg,
+                toast = msg,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ActivationCard() {
     val context = LocalContext.current
-    var status by remember { mutableStateOf<LsposedStatus.Status?>(null) }
+    var state by remember { mutableStateOf<ActivationCardState?>(null) }
     val isDark = isSystemInDarkTheme()
 
     LaunchedEffect(Unit) {
-        status = withContext(Dispatchers.IO) { LsposedStatus.evaluate(context) }
+        state = withContext(Dispatchers.IO) { resolveActivationState(context) }
     }
 
-    val activated = status == LsposedStatus.Status.NONROOT
-    val cardColor = if (activated) {
-        if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4)
-    } else {
-        if (isDark) Color(0xFF3D1A1A) else Color(0xFFFAE4E4)
-    }
-    val textColor = if (isDark) Color.White else MiuixTheme.colorScheme.onSurface
-    val descColor = if (isDark) Color(0xCCFFFFFF) else MiuixTheme.colorScheme.onSurfaceVariantSummary
-
-    val titleText = if (status == null) "检测中..." else if (activated) "已激活" else "未激活"
-    val descText = when (status) {
-        null -> "正在检测模块激活状态"
-        LsposedStatus.Status.NONROOT -> "模块已通过 NPatch 免 Root 框架加载"
-        LsposedStatus.Status.INACTIVE ->
-            "请先安装内置免配置版游戏（$SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX）"
-    }
+    val visual = activationCardVisual(state, isDark)
+    val isAdapted = state is ActivationCardState.Adapted
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(90.dp),
-        colors = CardDefaults.defaultColors(color = cardColor),
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.defaultColors(color = visual.bgColor),
         onClick = {
-            if (status == LsposedStatus.Status.INACTIVE) {
+            visual.toast?.let { msg ->
                 android.widget.Toast.makeText(
                     context,
-                    "请先安装最新版内置免配置游戏（Ala Mobile Pro $SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX）",
+                    msg,
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             }
         },
         showIndication = true,
-        pressFeedbackType = if (activated) PressFeedbackType.Tilt else PressFeedbackType.Sink
+        pressFeedbackType = if (isAdapted) PressFeedbackType.Tilt else PressFeedbackType.Sink
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // 右下角大图标，超出边界被裁剪
-            Icon(
-                imageVector = if (activated) Icons.Rounded.CheckCircleOutline else Icons.Rounded.ErrorOutline,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(120.dp)
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 35.dp, y = 25.dp),
-                tint = if (activated) Color(0xFF36D167) else Color(0xFFFF5252)
-            )
+        // 用 matchParentSize() 让右下大图标不参与外层 Box 高度测量，
+        // 卡片高度只由 minHeight=90.dp 与文案 Column 决定，超长文案自然增高不被裁切。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 90.dp)
+        ) {
+            Box(modifier = Modifier.matchParentSize()) {
+                Icon(
+                    imageVector = visual.icon,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(120.dp)
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 35.dp, y = 25.dp),
+                    tint = visual.iconTint
+                )
+            }
 
-            // 左上角文本内容
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 16.dp, end = 72.dp, bottom = 16.dp)
                     .align(Alignment.TopStart)
             ) {
                 Text(
-                    text = titleText,
+                    text = visual.title,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = textColor
+                    color = visual.titleColor
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = descText,
+                    text = visual.desc,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = descColor
+                    color = visual.descColor
                 )
             }
         }

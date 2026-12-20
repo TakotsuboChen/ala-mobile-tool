@@ -54,37 +54,41 @@ object ForceUpdateGate {
     private const val TAG = "ForceUpdateGate"
 
     private const val TOAST_TEXT_MODULE =
-        "模块已更新，该版本功能失效，请到模块 App、GitHub 或 QQ 群下载更新！"
+        "模块已更新，当前版本功能失效，请到 Ala Mobile Tool、GitHub 或 QQ 群下载更新！"
     private const val TOAST_TEXT_GAME =
-        "游戏版本不匹配，功能失效，请到 QQ 群下载最新共存版！"
+        "Ala Mobile Pro 版本未适配，功能失效，请到 QQ 群下载最新 Ala Mobile Pro！"
     /**
-     * 共存版专用文案：引擎版本正确但**打包修订号不是当前适配值**
-     * （Fix N != SUPPORTED_COEX_FIX，可能过旧也可能过新）。用户需要的不是
-     * "下载最新版本游戏"，而是"下载与模块配套的共存版安装包"。
+     * 引擎版本正确，但打包修订号低于当前适配值（Fix N < SUPPORTED_COEX_FIX）。
      */
-    private const val TOAST_TEXT_GAME_COEX =
-        "共存版安装包版本不匹配，功能失效，请到 QQ 群下载最新共存版！"
+    private const val TOAST_TEXT_GAME_OUTDATED =
+        "Ala Mobile Pro 版本过旧，功能失效，请到 QQ 群下载最新 Ala Mobile Pro！"
+    /**
+     * 引擎版本正确，但打包修订号高于当前适配值（Fix N > SUPPORTED_COEX_FIX）。
+     */
+    private const val TOAST_TEXT_GAME_NEWER =
+        "当前 Ala Mobile Pro 版本较新，功能失效，请更新 Ala Mobile Tool！"
 
     /**
-     * NPatch 环境不满足要求（2026-10-24，用户定案文案）。
-     *
-     * ⚠️ 指向 **NPatch**，不是共存版：群文件里三件套都有，用户缺的是 NPatch 本身。
-     * 曾经写成"去下载共存版"，用户指出这是「没水喝就去买辣条」——共存版解决不了
-     * "没有/版本不对的 NPatch"这个问题。
-     *
-     * 两个场景（未安装 / 版本不符）共用同一句：用户动作完全相同（去群里下最新
-     * NPatch），没必要让他先分辨自己是哪种。
+     * 内置 NPatch 框架不匹配（版本号匹配，但非配套内置 NPatch 875）。
      */
     private const val TOAST_TEXT_NPATCH =
-        "共存版安装包框架不匹配，功能失效，请到 QQ 群下载最新共存版！"
+        "Ala Mobile Pro 框架不兼容，功能失效，请到 QQ 群下载最新 Ala Mobile Pro！"
     private const val TOAST_TEXT_BOTH =
-        "共存版与模块版本不匹配，功能失效，请到 QQ 群更新共存版和模块！"
+        "Ala Mobile Pro 与模块版本不匹配，功能失效，请到 QQ 群更新 Ala Mobile Pro 和 Ala Mobile Tool！"
     private const val TOAST_TEXT_NOT_LOGIN =
-        "您尚未登录围场，模块功能将不会生效，请先返回模块 App 登录！"
-    /** 已登录但服务端不可达/凭据失效:放行模块,仅提示成绩上传风险。 */
+        "您尚未登录围场，模块功能将不会生效，请先返回 Ala Mobile Tool 登录！"
+    /** 已登录但服务端不可达/凭据失效：放行模块，仅提示成绩上传风险。 */
     private const val TOAST_TEXT_OFFLINE =
-        "网络连接异常,成绩上传可能会失败,未上传的成绩将会保存在本地,连接成功后自动补传"
+        "网络连接异常，成绩上传可能会失败，未上传的成绩将会保存在本地，连接成功后自动补传"
     private const val TOAST_INTERVAL_MS = 2500L
+
+    /** 游戏版本失配细分类型，与概览页 ActivationCard 状态保持同源。 */
+    private enum class GameMismatchKind {
+        NONE,
+        ENGINE,
+        GAME_OUTDATED,
+        GAME_NEWER,
+    }
 
     /** scope 内的游戏包名（与 VersionGate.SUPPORTED_PACKAGES 一致）。 */
     private const val GAME_PKG_COEX = "com.Takotsubo.AlamobileFormula"
@@ -92,12 +96,9 @@ object ForceUpdateGate {
     /** 游戏版本不匹配（同步本地判定，终局无 fail-open）。 */
     private val gameMismatch = AtomicBoolean(false)
 
-    /**
-     * 游戏版本失配的**具体原因**是"共存版打包修订号过旧"（2026-10-06）——
-     * 引擎版本正确、只是共存包旧（如旧共存包无 Fix 后缀）。用于给共存版用户
-     * 更准确的 Toast 文案（"下载最新共存版"而非"下载最新版本游戏"）。
-     */
-    private val coexBuildOutdated = AtomicBoolean(false)
+    /** 游戏版本失配的具体原因（引擎版本不符 / Fix 过旧 / Fix 较新）。 */
+    private val gameMismatchKind =
+        java.util.concurrent.atomic.AtomicReference(GameMismatchKind.NONE)
 
     /** 游戏版本已确认匹配（≠ 不匹配）：verdict 放行的前置条件之一。 */
     private val gameVersionVerified = AtomicBoolean(false)
@@ -205,17 +206,15 @@ object ForceUpdateGate {
                 )
             } else {
                 gameMismatch.set(true)
-                // 判定失配原因：引擎版本正确但打包修订号不是当前适配值。
-                if (isCoexBuildOutdated(context)) {
-                    coexBuildOutdated.set(true)
-                }
+                val mismatchKind = classifyGameMismatch(context)
+                gameMismatchKind.set(mismatchKind)
                 // 更新优先于登录：版本失配命中后登录门控退出竞争。
                 notLoggedIn.set(true)
                 AlaMobileModule.logX(
                     android.util.Log.WARN, TAG,
                     "game version MISMATCH → zero hooks (offset crash guard), " +
                         "installed=${installedVersionDescription(context)}, " +
-                        "coexOutdated=${coexBuildOutdated.get()}, toast loop started"
+                        "kind=$mismatchKind, toast loop started"
                 )
                 startToastLoop(context)
                 verdictDone.set(true)
@@ -409,9 +408,9 @@ object ForceUpdateGate {
                 val me = PaddockClient.fetchMe()
                 if (me.ok) {
                     if (me.username.isNotBlank()) {
-                        "已成功连接到围场,欢迎 ${me.regSeq} 号车手 ${me.username}!"
+                        "已成功连接到围场，欢迎 ${me.regSeq} 号车手 ${me.username}！"
                     } else {
-                        "已成功连接到围场!"
+                        "已成功连接到围场！"
                     }
                 } else {
                     TOAST_TEXT_OFFLINE
@@ -502,11 +501,18 @@ object ForceUpdateGate {
     }
 
     private fun currentToastText(): String = when {
-        gameMismatch.get() && moduleOutdated.get() -> TOAST_TEXT_BOTH
-        gameMismatch.get() && coexBuildOutdated.get() -> TOAST_TEXT_GAME_COEX
+        gameMismatch.get() && moduleOutdated.get() ->
+            if (gameMismatchKind.get() == GameMismatchKind.GAME_NEWER) {
+                TOAST_TEXT_GAME_NEWER
+            } else {
+                TOAST_TEXT_BOTH
+            }
+        gameMismatch.get() && gameMismatchKind.get() == GameMismatchKind.GAME_OUTDATED ->
+            TOAST_TEXT_GAME_OUTDATED
+        gameMismatch.get() && gameMismatchKind.get() == GameMismatchKind.GAME_NEWER ->
+            TOAST_TEXT_GAME_NEWER
         gameMismatch.get() -> TOAST_TEXT_GAME
-        // NPatch 环境失配：包本身是对的，缺的是配套的 NPatch。排在模块过期之前
-        // ——模块过期可以只更新模块，NPatch 失配必须换 NPatch。
+        // 内置 NPatch 框架失配：包版本号匹配，但非配套内置 NPatch 875。
         npatchMismatch.get() -> TOAST_TEXT_NPATCH
         moduleOutdated.get() -> TOAST_TEXT_MODULE
         notLoggedIn.get() -> TOAST_TEXT_NOT_LOGIN
@@ -514,29 +520,22 @@ object ForceUpdateGate {
     }
 
     /**
-     * 判定"引擎版本正确、仅打包修订号不是当前适配值"：versionCode == 200153 且
-     * versionName 的 base 等于适配版本、fix != SUPPORTED_COEX_FIX。与
-     * [tools.alamobile.mod.util.checkGameVersion] 的 OutdatedBuild 判据同源。
+     * 细分游戏版本失配原因（与 [tools.alamobile.mod.util.checkGameVersion] 同源）：
+     * - Fix < SUPPORTED_COEX_FIX → GAME_OUTDATED（提示下载最新 Ala Mobile Pro）
+     * - Fix > SUPPORTED_COEX_FIX → GAME_NEWER（提示更新 Ala Mobile Tool）
+     * - 其余（引擎版本或 versionCode 不符）→ ENGINE
      */
-    private fun isCoexBuildOutdated(context: Context): Boolean {
-        return try {
-            val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
+    private fun classifyGameMismatch(context: Context): GameMismatchKind {
+        return when (val status = tools.alamobile.mod.util.checkGameVersion(context, context.packageName)) {
+            is tools.alamobile.mod.util.GameVersionStatus.OutdatedBuild -> {
+                val fix = tools.alamobile.mod.util.parseGameVersionName(status.versionName)?.fix ?: 0
+                if (fix < tools.alamobile.mod.util.SUPPORTED_COEX_FIX) {
+                    GameMismatchKind.GAME_OUTDATED
+                } else {
+                    GameMismatchKind.GAME_NEWER
+                }
             }
-            if (androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info) !=
-                tools.alamobile.mod.util.SUPPORTED_VERSION_CODE.toLong()
-            ) return false
-            val gv = tools.alamobile.mod.util.parseGameVersionName(info.versionName) ?: return false
-            gv.base == tools.alamobile.mod.util.SUPPORTED_VERSION_NAME &&
-                gv.fix != tools.alamobile.mod.util.SUPPORTED_COEX_FIX
-        } catch (_: Throwable) {
-            false
+            else -> GameMismatchKind.ENGINE
         }
     }
 }
