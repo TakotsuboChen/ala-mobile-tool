@@ -266,8 +266,36 @@ object NativeBridge {
     external fun initIntro(
         enableV10: Boolean,
         introLogoManagerStart: Long,
+        introLogoManagerFade: Long,
         audioSourceSetVolumeReal: Long
     )
+
+    /**
+     * 独立的 music hooks 早期安装——在 onPackageReady 早期调用，不等 15 秒延迟。
+     * 负责主菜单心跳（isInMainMenu）与静音原生主菜单音乐，使进入主界面时可立刻打断
+     * 开屏音频并秒启主菜单音乐。
+     */
+    @JvmStatic
+    external fun initMusic(
+        enableReplace: Boolean,
+        musicVolumeUpdate: Long,
+        musicVolumeStart: Long,
+        audioSourceSetVolume: Long
+    )
+
+    @JvmStatic
+    fun initMusicSafe(enableReplace: Boolean) {
+        if (!isAvailable) {
+            Logger.w(TAG, "initMusicSafe: native not available")
+            return
+        }
+        initMusic(
+            enableReplace = enableReplace,
+            musicVolumeUpdate = OffsetTable.HANDLE_MUSIC_VOLUME_UPDATE,
+            musicVolumeStart = OffsetTable.HANDLE_MUSIC_VOLUME_START,
+            audioSourceSetVolume = OffsetTable.AUDIO_SOURCE_SET_VOLUME
+        )
+    }
 
     /**
      * 自锁式超车按键 hooks 安装（不动 init() 参数签名，与 initLap/initIntro 同模式）。
@@ -330,32 +358,6 @@ object NativeBridge {
     /** 运行时开关解除最大转向角度限制（配置广播到达后调用，不重装 hook）。 */
     @JvmStatic
     external fun setUnlockSteerAngle(active: Boolean)
-
-    /**
-     * 修复 DLC 更新检查超时卡加载 hooks 安装（不动 init() 参数签名，与
-     * [initIntro] 同模式）。
-     *
-     * 8.1.0 机制：Addressables `settings.json` 将 `m_CatalogRequestsTimeout` 设为 0
-     * （由 `InitializationOperation.Execute` 内联写入），`LoadSequence.<>MoveNext`
-     * 改为 `yield return` 串联 4 个子协程，外层协程挂起时仅靠尾段循环检测会失灵。
-     * 因此三路协同：① `AddressablesImpl.set_CatalogRequestsTimeout` 兜底 0→10s；
-     * ② `WebRequestQueue.QueueRequest`（全部 Addressables HTTP 唯一入口）对非
-     * `.bundle` 目录/清单元数据强制 `UnityWebRequest.set_timeout(10)`；
-     * ③ `LoadSequence.<>MoveNext` state 8/9 保留 `IsSynchronizing` 卡死兜底。
-     */
-    @JvmStatic
-    external fun initDlcGuard(
-        enableFixDlcStuck: Boolean,
-        loadSequenceMoveNext: Long,
-        setCatalogRequestsTimeout: Long,
-        webRequestQueueRequest: Long,
-        uwrGetUrl: Long,
-        uwrSetTimeout: Long,
-    )
-
-    /** 运行时开关修复 DLC 更新检查超时卡加载（配置广播到达后调用，不重装 hook）。 */
-    @JvmStatic
-    external fun setFixDlcStuck(active: Boolean)
 
     /**
      * 强制全局 120 FPS hooks 安装（不动 init() 参数签名，与 [initNextLap] 同模式）。
@@ -534,6 +536,19 @@ object NativeBridge {
     // 查询开场动画是否已开始（one-shot：返回并清零）
     @JvmStatic
     external fun isIntroStarted(): Boolean
+
+    // 查询开屏场景是否已开始淡黑切主场景（IntroLogoManager.Fade(0->1)）
+    @JvmStatic
+    external fun isIntroFadingOut(): Boolean
+
+    fun isIntroFadingOutSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            isIntroFadingOut()
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     /**
      * 主动触发一次强制解锁，不依赖 hook 触发时机。
@@ -802,39 +817,6 @@ object NativeBridge {
     }
 
     /**
-     * 修复 DLC 更新检查超时卡加载 hooks 安装安全包装。native 不可用 / 加载失败时
-     * 静默降级 —— 等价于功能不生效（游戏照常可能在弱网下卡在启动界面）。
-     *
-     * ⚠️ **必须走早期路径**（`onPackageReady` 的 deferred 块，15s 延迟之前）：
-     * 卡死发生在启动后几秒，等 15s 块才装 hook 时游戏早已卡住。
-     */
-    @JvmStatic
-    fun initDlcGuardSafe(enableFixDlcStuck: Boolean) {
-        if (!isAvailable) return
-        try {
-            initDlcGuard(
-                enableFixDlcStuck = enableFixDlcStuck,
-                loadSequenceMoveNext = OffsetTable.INTRO_LOGO_MANAGER_LOAD_SEQUENCE_MOVE_NEXT,
-                setCatalogRequestsTimeout = OffsetTable.ADDRESSABLES_SET_CATALOG_REQUESTS_TIMEOUT,
-                webRequestQueueRequest = OffsetTable.WEB_REQUEST_QUEUE_QUEUE_REQUEST,
-                uwrGetUrl = OffsetTable.UNITY_WEB_REQUEST_GET_URL,
-                uwrSetTimeout = OffsetTable.UNITY_WEB_REQUEST_SET_TIMEOUT,
-            )
-        } catch (e: Throwable) {
-            Logger.w(TAG, "initDlcGuard failed", e)
-        }
-    }
-
-    /**
-     * 运行时同步「修复 DLC 更新检查超时卡加载」开关（不重装 hook，同 [setUnlockSteerAngleSafe] 模式）。
-     */
-    @JvmStatic
-    fun setFixDlcStuckSafe(active: Boolean) {
-        if (!isAvailable) return
-        try { setFixDlcStuck(active) } catch (e: Throwable) { Logger.w(TAG, "setFixDlcStuck failed", e) }
-    }
-
-    /**
      * 强制全局 120 FPS hooks 安装安全包装。native 不可用 / 加载失败时静默降级 ——
      * 等价于功能不生效（帧率保持游戏原生 30 / 60），不影响游戏。
      */
@@ -851,7 +833,7 @@ object NativeBridge {
         }
     }
 
-    /** 运行时同步「强制全局 120 FPS」开关（不重装 hook，同 [setFixDlcStuckSafe] 模式）。 */
+    /** 运行时同步「强制全局 120 FPS」开关（不重装 hook，同 [setUnlockSteerAngleSafe] 模式）。 */
     @JvmStatic
     fun setForce120FpsSafe(active: Boolean) {
         if (!isAvailable) return

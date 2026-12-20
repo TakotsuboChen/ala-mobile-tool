@@ -113,6 +113,15 @@ class AlaMobileModule : XposedModule() {
          * 里立——那会拦掉同一个 ClassLoader 自己后续的 onPackageReady，
          * 导致整个模块初始化逻辑全被跳过 (上一版的回归)。
          */
+        private const val OVERLAY_SHOWN_FLAG = "tools.alamobile.mod.overlay_shown"
+
+        private fun isOverlayShown(): Boolean =
+            System.getProperty(OVERLAY_SHOWN_FLAG) == "true"
+
+        private fun markOverlayShown() {
+            System.setProperty(OVERLAY_SHOWN_FLAG, "true")
+        }
+
         private const val NATIVE_INSTALLED_FLAG = "tools.alamobile.mod.native_installed"
 
         private fun isNativeInstalled(): Boolean =
@@ -376,13 +385,43 @@ class AlaMobileModule : XposedModule() {
         }
     }
 
+    @Volatile
+    private var deferredDone = false
+
+    private fun scheduleDeferredRetry(param: PackageReadyParam) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
+        lateinit var wakeup: Runnable
+        wakeup = Runnable {
+            if (deferredDone) {
+                tools.alamobile.mod.update.ForceUpdateGate.removeVerdictListener(wakeup)
+                return@Runnable
+            }
+            if (fired.compareAndSet(false, true)) {
+                tools.alamobile.mod.update.ForceUpdateGate.removeVerdictListener(wakeup)
+                doPackageReadyDeferred(param)
+            }
+        }
+        tools.alamobile.mod.update.ForceUpdateGate.addVerdictListener(wakeup)
+        // 30ms 短兜底（正常由 ForceUpdateGate 判定完成瞬间 postAtFrontOfQueue 0ms 唤醒）
+        mainHandler.postDelayed(wakeup, 30L)
+    }
+
     private fun doPackageReadyDeferred(param: PackageReadyParam) {
+        if (deferredDone) return
         var context = getAppContext()
         logX(Log.INFO, TAG, "Deferred context: $context")
         if (context == null) {
             Thread.sleep(500)
             context = getAppContext()
             logX(Log.INFO, TAG, "Delayed deferred context: $context")
+        }
+
+        // 纯只读本地素材预加载（零 Hook，不违反门控判定前零 Hook 红线），
+        // 让门控放行时 mp4 与 V10 PCM 已在内存待命。
+        if (context != null) {
+            try { IntroVideoOverlay.init(context) } catch (_: Throwable) {}
+            try { IntroSoundPlayer.init(context) } catch (_: Throwable) {}
         }
 
         // ⚠️ 日志初始化必须在**所有门控 return 之前**（2026-10-06 修复）：门控激活
@@ -437,13 +476,13 @@ class AlaMobileModule : XposedModule() {
                 }
             }
             if (!tools.alamobile.mod.update.ForceUpdateGate.isVerdictDone) {
-                // 判定仍在途（后台网络检查中）：200ms 后重走本函数入口再判。
-                // doPackageReadyDeferred 无副作用前置（上面 DIAG 日志重复无害）。
-                Handler(Looper.getMainLooper()).postDelayed({ doPackageReadyDeferred(param) }, 200)
+                // 判定仍在途：挂瞬时回调 + 30ms 短兜底，判定出结果瞬间 0ms 唤醒（淘汰旧 200ms 死等）。
+                scheduleDeferredRetry(param)
                 return
             }
         }
         if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+            deferredDone = true
             logX(Log.WARN, TAG, "ForceUpdateGate active: skipping early unlock/intro hooks")
             return
         }
@@ -464,21 +503,21 @@ class AlaMobileModule : XposedModule() {
         }
 
         // 围场登录门控：更新失配均未激活时，通过 ConfigProvider + 信箱 + 门控缓存判定登录态。
-        // 必须在 15s 主路径前定案——否则未登录时 hook 照装（违反零 Hook 红线）。
+        // 同时复用本次读出的配置，避免同一帧内重复做两次 Binder IPC + 文件 IO。
+        var cachedSettings: ModConfig.Settings? = null
         try {
-            val cfgForLogin = context?.let { ModConfig.readFromTargetProcess(it) }
+            cachedSettings = context?.let { ModConfig.readFromTargetProcess(it) }
             PaddockClient.init(
                 context,
-                cfgForLogin?.paddockServer?.takeIf { it.isNotBlank() }
+                cachedSettings?.paddockServer?.takeIf { it.isNotBlank() }
             )
             tools.alamobile.mod.update.ForceUpdateGate.evaluateLoginGate(context)
             if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+                deferredDone = true
                 logX(Log.WARN, TAG, "ForceUpdateGate active (login): skipping early unlock/intro hooks")
                 return
             }
         } catch (e: Throwable) {
-            // 登录门控自身故障不放行 hook（fail-closed）：未判定 ≠ 允许装 hook。
-            // 15s 主路径的 isActive 检查兜底（未激活才继续），这里只记日志。
             logX(Log.WARN, TAG, "login gate evaluate failed: ${e.message}")
         }
 
@@ -517,7 +556,7 @@ class AlaMobileModule : XposedModule() {
             }
         }
 
-        val settings = if (context != null) {
+        val settings = cachedSettings ?: if (context != null) {
             try {
                 val s = ModConfig.readFromTargetProcess(context)
                 logX(Log.INFO, TAG, "onPackageReady read config: pedalMode=${s.pedalMode} enableUnlock=${s.enableUnlock} enableManualShift=${s.enableManualShift} enableTc=${s.enableTc} enableAbs=${s.enableAbs}")
@@ -527,6 +566,9 @@ class AlaMobileModule : XposedModule() {
                 null
             }
         } else null
+        if (cachedSettings != null) {
+            logX(Log.INFO, TAG, "onPackageReady read config: pedalMode=${cachedSettings.pedalMode} enableUnlock=${cachedSettings.enableUnlock} enableManualShift=${cachedSettings.enableManualShift} enableTc=${cachedSettings.enableTc} enableAbs=${cachedSettings.enableAbs}")
+        }
 
         // ⚠️ 早期路径（15s 之前）只用到 enableUnlock 与 enableV10Sound，故只在
         // 此派生这两个。**其余开关一律在 15s 延迟块内重读配置后派生**（见
@@ -551,11 +593,10 @@ class AlaMobileModule : XposedModule() {
         // V10 引擎声浪开关：早期路径 ~2s 的开场动画就要用，必须在此派生。
         // 兜底取 public 默认常量（与 Defaults 单一事实源，见 ModConfig）。
         val enableV10Sound = settings?.enableV10Sound ?: ModConfig.DEFAULT_ENABLE_V10_SOUND
-        // 修复 DLC 更新检查超时卡加载：**卡死发生在启动后几秒**，等 15s 延迟块
-        // 才装 hook 时游戏早已卡住，故必须在此派生并走早期路径。
-        // 兜底取默认值 true（配置读不到时也要防卡死——进不去游戏是最坏结果）。
-        val enableFixDlcStuck = settings?.enableFixDlcStuck
-            ?: ModConfig.DEFAULT_ENABLE_FIX_DLC_STUCK
+        // 主菜单音乐替换开关：去开屏后 ~5s 即进入主菜单，不能再等 15s 延迟块才装
+        // music hook / 启动 MusicPlayer；hook 本身无条件在早期安装（为 IntroSoundPlayer
+        // 提供 isInMainMenu 心跳以立即打断开屏音）。
+        val enableMusicReplaceEarly = settings?.enableMusicReplace ?: false
         // 强制全局 120 FPS：**必须走早期路径**（不能等 15s 块）。
         // 帧率的实际设置点是 odometerHandler.Start() → setGameAndGraphicsVariables()，
         // 而**主菜单场景没有 odometerHandler** ⇒ 首次启动那一次 30 fps 在 15s 块
@@ -573,14 +614,39 @@ class AlaMobileModule : XposedModule() {
         // 重走重判，见函数入口的轮询结构）。
         val gate = tools.alamobile.mod.update.ForceUpdateGate
         if (gate.isActive) {
+            deferredDone = true
             logX(Log.WARN, TAG, "ForceUpdateGate active: skipping early unlock/intro hooks")
             return
         }
         if (!gate.isLoginVerdictDone) {
-            logX(Log.INFO, TAG, "login gate verdict in flight, re-dispatching deferred block")
-            Handler(Looper.getMainLooper()).postDelayed({ doPackageReadyDeferred(param) }, 200)
+            logX(Log.INFO, TAG, "login gate verdict in flight, waiting for instant wakeup")
+            scheduleDeferredRetry(param)
             return
         }
+        deferredDone = true
+
+        // ★ 最高优先级：第一个装 initIntro（IntroLogoManager.Start() 是游戏冷启最早触发的 C# 方法，
+        //   ~1.7s 即触发；优先安装把安全余量拉满至 ~500ms+，彻底消灭偶发漏 hook）。
+        logX(Log.INFO, TAG, "NPatch early intro path: forceLoad + initIntro (deferred, v10=$enableV10Sound)")
+        try {
+            if (!NativeBridge.isAvailable) {
+                NativeBridge.forceLoad(getAppContext())
+            }
+            if (NativeBridge.isAvailable) {
+                NativeBridge.initIntro(
+                    enableV10 = enableV10Sound,
+                    introLogoManagerStart = tools.alamobile.mod.offsets.OffsetTable.INTRO_LOGO_MANAGER_START,
+                    introLogoManagerFade = tools.alamobile.mod.offsets.OffsetTable.INTRO_LOGO_MANAGER_FADE,
+                    audioSourceSetVolumeReal = tools.alamobile.mod.offsets.OffsetTable.AUDIO_SOURCE_SET_VOLUME_REAL
+                )
+                logX(Log.INFO, TAG, "Early intro hooks installed (deferred, v10=$enableV10Sound, nativeAvail=${NativeBridge.isAvailable})")
+            } else {
+                logX(Log.ERROR, TAG, "Early intro: NativeBridge not available after forceLoad")
+            }
+        } catch (e: Throwable) {
+            logX(Log.ERROR, TAG, "Early intro hooks failed: ${e.message}")
+        }
+
         logX(Log.INFO, TAG, "NPatch early unlock path: forceLoad + initUnlock (deferred)")
         val hasEarlyBillingOffsets =
             tools.alamobile.mod.offsets.OffsetTable.BILLING_MANAGER_AWAKE != 0L
@@ -616,56 +682,7 @@ class AlaMobileModule : XposedModule() {
             logX(Log.INFO, TAG, "enableUnlock=false, skipping early unlock hooks")
         }
 
-        // ⚠️ V10 引擎声浪 intro hooks 早期安装——IntroLogoManager.Start() 在游戏启动
-        // ~2s 内就触发，不等 15s 延迟，否则 hook 装上时开场已过。与 initUnlock 同理。
-        // forceLoad 确保 native 库在当前 ClassLoader 可用。
-        logX(Log.INFO, TAG, "NPatch early intro path: forceLoad + initIntro (deferred)")
-        if (enableV10Sound) {
-            try {
-                if (!NativeBridge.isAvailable) {
-                    NativeBridge.forceLoad(getAppContext())
-                }
-                if (NativeBridge.isAvailable) {
-                    NativeBridge.initIntro(
-                        enableV10 = true,
-                        introLogoManagerStart = tools.alamobile.mod.offsets.OffsetTable.INTRO_LOGO_MANAGER_START,
-                        audioSourceSetVolumeReal = tools.alamobile.mod.offsets.OffsetTable.AUDIO_SOURCE_SET_VOLUME_REAL
-                    )
-                    logX(Log.INFO, TAG, "Early intro hooks installed (deferred, nativeAvail=${NativeBridge.isAvailable})")
-                } else {
-                    logX(Log.ERROR, TAG, "Early intro: NativeBridge not available after forceLoad")
-                }
-            } catch (e: Throwable) {
-                logX(Log.ERROR, TAG, "Early intro hooks failed: ${e.message}")
-            }
-        } else {
-            logX(Log.INFO, TAG, "enableV10Sound=false, skipping early intro hooks")
-        }
-
-        // ⚠️ 修复 DLC 更新检查超时卡加载：**必须在早期路径安装**。
-        // 卡死链（反汇编实证，见 native/src/dlc_guard_hook.c）：
-        //   IntroLogoManager.<LoadSequence>d__14.MoveNext 每帧读
-        //   CarsDLCManager.IsSynchronizing，为 true 就不加载主场景；而
-        //   CheckAndUpdateInstalledDLCs 在目录检查阶段 await 的
-        //   Addressables.CheckForCatalogUpdates() 没有超时 ⇒ 弱网下永久挂起。
-        // 这段发生在启动后几秒内，15s 延迟块装 hook 时早已卡住。
-        // hook 恒装上（开关在回调内判），关掉时逐字节等于原版。
-        logX(Log.INFO, TAG, "early dlc-guard path: forceLoad + initDlcGuard (deferred)")
-        try {
-            if (!NativeBridge.isAvailable) {
-                NativeBridge.forceLoad(getAppContext())
-            }
-            if (NativeBridge.isAvailable) {
-                NativeBridge.initDlcGuardSafe(enableFixDlcStuck)
-                logX(Log.INFO, TAG, "Early dlc-guard hooks installed (fix=$enableFixDlcStuck, nativeAvail=${NativeBridge.isAvailable})")
-            } else {
-                logX(Log.ERROR, TAG, "Early dlc-guard: NativeBridge not available after forceLoad")
-            }
-        } catch (e: Throwable) {
-            logX(Log.ERROR, TAG, "Early dlc-guard hooks failed: ${e.message}")
-        }
-
-        // 强制全局 120 FPS：同走早期路径（与上面的 DLC guard 并列）。
+        // 强制全局 120 FPS：同走早期路径。
         // ⚠️ 不能放 15s 块 —— 首次启动那次 30 fps 早在那之前就设完了。详见
         // 上方 `enableForce120Fps` 派生处的注释。hook 装好后会主动补设一次，
         // 因此即使本块仍晚于游戏首次设置，最终值也会被纠正为 120。
@@ -707,115 +724,193 @@ class AlaMobileModule : XposedModule() {
             logX(Log.ERROR, TAG, "Early livery hooks failed: ${e.message}")
         }
 
-        // IntroSoundPlayer 也在早期初始化——开场在 ~2s 触发，轮询要尽快开始。
+        // 主菜单音乐替换 hooks 早期安装（无条件安装以提供 isInMainMenu 心跳，
+        // 让开屏音在进入主界面瞬间立即打断，并使替换音乐免等 15s 延迟块秒启）。
+        try {
+            if (!NativeBridge.isAvailable) {
+                NativeBridge.forceLoad(getAppContext())
+            }
+            if (NativeBridge.isAvailable) {
+                NativeBridge.initMusicSafe(enableMusicReplaceEarly)
+                logX(Log.INFO, TAG, "Early music hooks installed (replace=$enableMusicReplaceEarly)")
+            } else {
+                logX(Log.ERROR, TAG, "Early music hooks: NativeBridge not available after forceLoad")
+            }
+        } catch (e: Throwable) {
+            logX(Log.ERROR, TAG, "Early music hooks failed: ${e.message}")
+        }
+
+        // IntroVideoOverlay、IntroSoundPlayer 与 MusicPlayer 均在早期无条件初始化：
+        // 开场 ~1.7s 触发、主菜单 ~7s 进入，全部预先把素材读入内存待命。
         val earlyCtx = getAppContext()
-        if (enableV10Sound && earlyCtx != null) {
+        if (earlyCtx != null) {
+            try {
+                IntroVideoOverlay.init(earlyCtx)
+                logX(Log.INFO, TAG, "IntroVideoOverlay early initialized")
+            } catch (e: Throwable) {
+                logX(Log.ERROR, TAG, "IntroVideoOverlay early init failed: ${e.message}")
+            }
             try {
                 IntroSoundPlayer.init(earlyCtx)
-                IntroSoundPlayer.setEnabled(true)
-                logX(Log.INFO, TAG, "IntroSoundPlayer early initialized, v10Enabled=true")
+                IntroSoundPlayer.setEnabled(enableV10Sound)
+                logX(Log.INFO, TAG, "IntroSoundPlayer early initialized, v10Enabled=$enableV10Sound")
             } catch (e: Throwable) {
                 logX(Log.ERROR, TAG, "IntroSoundPlayer early init failed: ${e.message}")
+            }
+            // 弱网兜底：若公网版本门控耗时极长导致 initIntro 晚于 IntroLogoManager.Start() 安装，
+            // 且 250ms 后游戏仍在开屏加载界（未进主菜单、未开始 Fade），主动补播硬件开屏视频防白屏无 Logo。
+            Handler(Looper.getMainLooper()).postDelayed({
+                try {
+                    val inMenu = NativeBridge.isAvailable && NativeBridge.isInMainMenu()
+                    val fading = NativeBridge.isIntroFadingOutSafe()
+                    if (!inMenu && !fading) {
+                        IntroVideoOverlay.start()
+                    }
+                } catch (_: Throwable) {}
+            }, 250L)
+            try {
+                MusicPlayer.init(earlyCtx)
+                MusicPlayer.setEnabled(enableMusicReplaceEarly)
+                logX(Log.INFO, TAG, "MusicPlayer early initialized, replaceEnabled=$enableMusicReplaceEarly")
+            } catch (e: Throwable) {
+                logX(Log.ERROR, TAG, "MusicPlayer early init failed: ${e.message}")
             }
         }
 
         val mainHandler = Handler(Looper.getMainLooper())
-        mainHandler.postDelayed({
-            // 双 ClassLoader 守卫：LSPosed 在共存版上注入两次模块，第一个
-            // ClassLoader 装好 hook + overlay 后会 markNativeInstalled()。
-            // 第二个 ClassLoader 跑到这里时直接跳过，避免：
-            // 1) 重复装 overlay（两个 PedalOverlayView 同时写 IPC 文件）
-            // 2) 第二个 .so 副本装 hook 失败但启动第二个 writer 线程
-            if (isNativeInstalled()) {
-                logX(Log.INFO, TAG, "Native already installed by another ClassLoader, skipping overlay+hooks")
-                return@postDelayed
-            }
-            // 门控复查：15s 时判定必然早已完成——15s 块只有在首次判定完成
-            //（verdictDone 单调置位）且未激活时才被调度，isActive 直接读即可
-            //（含登录门控——evaluateLoginGate 在上面 remoteTokenReader 注入点后
-            // 已定案）。激活则跳过全部 15s 路径（overlay/native/上传/日志推送），
-            // 并占位双 ClassLoader 标记防第二个 ClassLoader 副本补装。
-            if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
-                logX(Log.WARN, TAG, "ForceUpdateGate active: skipping 15s delayed overlay+hooks")
-                markNativeInstalled()
-                return@postDelayed
-            }
-            val ctx = getAppContext()
-            logX(Log.INFO, TAG, "Delayed context: $ctx")
 
-            // ★ 15s 延迟块**重读配置**，不用外层 `settings` 快照（2026-10-18 修复）。
-            //
-            // 外层 `settings` 在 onPackageReady（游戏启动后 ~0s）读一次就固化，
-            // 而本块在 15 秒后才执行。用户在这 15 秒内改的任何配置都会走
-            // ConfigReceiver 广播路径正确生效，然后被本块的旧快照**覆盖回去**。
-            // 实机实证：启动后 12 秒关掉「隐藏原生按键」→ 广播 `setHidePedalsEnabled=false`
-            // 生效 → 15s 块调 `initHidePedals(旧快照 true)` → 按键继续隐藏。
-            //
-            // 重读失败（ctx 为 null / 读取异常）时回落到外层快照：本块的目的是
-            // "用尽可能新的配置初始化 native"，读不到就退回启动时的值，行为与修复前一致。
-            val liveSettings: ModConfig.Settings? = if (ctx != null) {
-                try {
-                    ModConfig.readFromTargetProcess(ctx).also {
-                        logX(Log.INFO, TAG, "15s block re-read config (fresh, not startup snapshot)")
-                    }
-                } catch (e: Throwable) {
-                    logX(Log.WARN, TAG, "15s block re-read failed, falling back to startup snapshot: ${e.message}")
-                    settings
+        // 悬浮窗早挂载（~2s 一进开屏加载界面即弹出，不再等旧版 15s 延迟）：
+        // 若慢机型 Activity 尚未进入 mActivities（showOverlays 返回 false），
+        // 每 250ms 自动重试直至成功挂载（最多 60 次 = 15s 兜底）。
+        var overlayAttempt = 0
+        val tryShowOverlay = object : Runnable {
+            override fun run() {
+                if (isOverlayShown()) return
+                if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+                    logX(Log.WARN, TAG, "ForceUpdateGate active: skipping early overlay")
+                    markOverlayShown()
+                    return
                 }
-            } else {
+                val ctx = getAppContext()
+                if (ctx != null) {
+                    try {
+                        val overlayManager = OverlayManager(ctx)
+                        if (overlayManager.showOverlays()) {
+                            markOverlayShown()
+                            logX(Log.INFO, TAG, "Overlay shown early (attempt=${overlayAttempt + 1})")
+                            return
+                        }
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "Failed to show early overlay: ${e.message}")
+                    }
+                }
+                overlayAttempt++
+                if (overlayAttempt < 60) {
+                    mainHandler.postDelayed(this, 250L)
+                } else {
+                    logX(Log.WARN, TAG, "Early overlay gave up after $overlayAttempt attempts")
+                }
+            }
+        }
+        mainHandler.postDelayed(tryShowOverlay, 400L)
+
+        // 主 native hooks 与围场上传链：进入主界面瞬间触发，或 5s 兜底触发（先到为准），
+        // 既彻底淘汰过时的 15s 死等，又避开开屏视频最繁忙的前几秒。
+        val mainInitDispatched = java.util.concurrent.atomic.AtomicBoolean(false)
+        val runMainInit: () -> Unit = {
+            if (mainInitDispatched.compareAndSet(false, true)) {
+                runDelayedMainInit(settings, enableUnlock, enableV10Sound)
+            }
+        }
+        var mainMenuPollCount = 0
+        val pollMainInit = object : Runnable {
+            override fun run() {
+                if (mainInitDispatched.get()) return
+                val inMenu = try {
+                    NativeBridge.isAvailable && NativeBridge.isInMainMenu()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (inMenu || mainMenuPollCount >= 25) { // 25 * 200ms = 5s 兜底
+                    logX(Log.INFO, TAG, "Triggering main native init (inMenu=$inMenu, poll=$mainMenuPollCount)")
+                    runMainInit()
+                } else {
+                    mainMenuPollCount++
+                    mainHandler.postDelayed(this, 200L)
+                }
+            }
+        }
+        mainHandler.postDelayed(pollMainInit, 200L)
+    }
+
+    private fun runDelayedMainInit(
+        settings: ModConfig.Settings?,
+        enableUnlock: Boolean,
+        enableV10Sound: Boolean,
+    ) {
+        if (isNativeInstalled()) {
+            logX(Log.INFO, TAG, "Native already installed by another ClassLoader, skipping overlay+hooks")
+            return
+        }
+        if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+            logX(Log.WARN, TAG, "ForceUpdateGate active: skipping main native init")
+            markNativeInstalled()
+            return
+        }
+        val ctx = getAppContext()
+        logX(Log.INFO, TAG, "Main init context: $ctx")
+
+        // 重读最新配置，不用启动快照（防止启动后几秒内改的配置被旧快照覆盖）
+        val liveSettings: ModConfig.Settings? = if (ctx != null) {
+            try {
+                ModConfig.readFromTargetProcess(ctx).also {
+                    logX(Log.INFO, TAG, "Main init re-read config (fresh, not startup snapshot)")
+                }
+            } catch (e: Throwable) {
+                logX(Log.WARN, TAG, "Main init re-read failed, falling back to startup snapshot: ${e.message}")
                 settings
             }
+        } else {
+            settings
+        }
 
-            // 以下全部从 liveSettings 派生（原先是外层快照）。
-            val pedalMode = liveSettings?.pedalMode ?: ModConfig.DEFAULT_PEDAL_MODE
-            val enableControlReplacement = pedalMode != ModConfig.PedalMode.OFF
-            val enableAutoDrs = liveSettings?.enableAutoDrs ?: false
-            // 自锁式超车按键：把 OTK 按钮从「按住才生效」改成「点一下切换」。
-            // 只改按键抬落语义，是否允许开超车（ERS 解锁 / 电量）仍由游戏判定。
-            val enableOvertakeLatch = liveSettings?.enableOvertakeLatch ?: false
-            // 禁止删除下一圈成绩：赛道限制作废圈速时只删本圈（改写 InvalidateLap 的
-            // trackPercentage 参数，让游戏自己走 <=0.8 分支）。
-            val enableProtectNextLap = liveSettings?.enableProtectNextLap ?: false
-            // 解除最大转向角度限制：SetMaxSteeringAngle 恒用静态基础转角（不再随
-            // 车速收紧）。默认关。
-            val enableUnlockSteerAngle = liveSettings?.enableUnlockSteerAngle ?: false
-            // 强制全局 120 FPS：hook Application.set_targetFrameRate，把游戏原生
-            // 30/60 改写为 120（只解决软件渲染上限）。默认关。
-            val enableForce120Fps = liveSettings?.enableForce120Fps
-                ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
-            // 手动换挡开 ⇒ 关闭游戏自动换挡（disableAutoGear 由 enableManualShift 派生）。
-            val enableManualShift = liveSettings?.enableManualShift ?: false
-            val disableAutoGear = enableManualShift
-            // 原生 TC/ABS 开关，默认 true。
-            val enableTc = liveSettings?.enableTc ?: true
-            val enableAbs = liveSettings?.enableAbs ?: true
-            // TC 档位：mode=default 恒为原厂透传（mix=1/eps=minspd=0）。
-            val (tcMix, tcEps, tcMinspd) = if (liveSettings != null) {
-                ModConfig.tcEffectiveParams(liveSettings.tcMode, liveSettings.tcStrength, liveSettings.tcTiming)
-            } else Triple(1.0f, 0f, 0f)
-            // ABS 档位：mode=default 恒为原厂透传（bOverride=-1 不覆写）。
-            val (absMix, absBOverride, brakeScale) = if (liveSettings != null) {
-                ModConfig.absEffectiveParams(liveSettings.absMode, liveSettings.absStrength, liveSettings.absPressure)
-            } else Triple(1.0f, -1f, 1.0f)
-            // 主菜单音乐替换 / 隐藏游戏原生踏板按钮开关。
-            val enableMusicReplace = liveSettings?.enableMusicReplace ?: false
-            val hideGamePedals = liveSettings?.hideGamePedals ?: ModConfig.DEFAULT_HIDE_GAME_PEDALS
+        val pedalMode = liveSettings?.pedalMode ?: ModConfig.DEFAULT_PEDAL_MODE
+        val enableControlReplacement = pedalMode != ModConfig.PedalMode.OFF
+        val enableAutoDrs = liveSettings?.enableAutoDrs ?: false
+        val enableOvertakeLatch = liveSettings?.enableOvertakeLatch ?: false
+        val enableProtectNextLap = liveSettings?.enableProtectNextLap ?: false
+        val enableUnlockSteerAngle = liveSettings?.enableUnlockSteerAngle ?: false
+        val enableForce120Fps = liveSettings?.enableForce120Fps
+            ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
+        val enableManualShift = liveSettings?.enableManualShift ?: false
+        val disableAutoGear = enableManualShift
+        val enableTc = liveSettings?.enableTc ?: true
+        val enableAbs = liveSettings?.enableAbs ?: true
+        val (tcMix, tcEps, tcMinspd) = if (liveSettings != null) {
+            ModConfig.tcEffectiveParams(liveSettings.tcMode, liveSettings.tcStrength, liveSettings.tcTiming)
+        } else Triple(1.0f, 0f, 0f)
+        val (absMix, absBOverride, brakeScale) = if (liveSettings != null) {
+            ModConfig.absEffectiveParams(liveSettings.absMode, liveSettings.absStrength, liveSettings.absPressure)
+        } else Triple(1.0f, -1f, 1.0f)
+        val enableMusicReplace = liveSettings?.enableMusicReplace ?: false
+        val hideGamePedals = liveSettings?.hideGamePedals ?: ModConfig.DEFAULT_HIDE_GAME_PEDALS
 
-            if (ctx != null) {
-                try {
-                    val overlayManager = OverlayManager(ctx)
-                    overlayManager.showOverlays()
-                    logX(Log.INFO, TAG, "Overlay shown")
-                } catch (e: Throwable) {
-                    logX(Log.ERROR, TAG, "Failed to show overlay: ${e.message}")
-                }
-            }
-
+        // 兜底：若早挂载尚未成功，在此再补一次
+        if (ctx != null && !isOverlayShown()) {
             try {
-                // Force-load native library in case ClassLoader isolation
-                // prevented the standard System.loadLibrary from working.
-                if (ctx != null) {
-                    NativeBridge.forceLoad(ctx)
+                val overlayManager = OverlayManager(ctx)
+                if (overlayManager.showOverlays()) {
+                    markOverlayShown()
+                    logX(Log.INFO, TAG, "Overlay shown (main init fallback)")
+                }
+            } catch (e: Throwable) {
+                logX(Log.ERROR, TAG, "Failed to show overlay: ${e.message}")
+            }
+        }
+
+        try {
+            if (ctx != null) {
+                NativeBridge.forceLoad(ctx)
                 }
 
                 // ⚠️ 15s 延迟路径：one-shot 强制解锁兜底。
@@ -1067,12 +1162,11 @@ class AlaMobileModule : XposedModule() {
                 }
                 // native 真正装好之后才立标记 —— 在此之前不拦，确保
                 // 第一个 ClassLoader 自己的 onPackageReady 流程不被自己拦掉
-                markNativeInstalled()
-                logX(Log.INFO, TAG, "Native hooks installed (isAvailable=${NativeBridge.isAvailable})")
-            } catch (e: Throwable) {
-                logX(Log.ERROR, TAG, "Failed to install native hooks: ${e.message}")
-            }
-        }, 15000)
+            markNativeInstalled()
+            logX(Log.INFO, TAG, "Native hooks installed (isAvailable=${NativeBridge.isAvailable})")
+        } catch (e: Throwable) {
+            logX(Log.ERROR, TAG, "Failed to install native hooks: ${e.message}")
+        }
     }
 
     private fun getAppContext(): Context? {

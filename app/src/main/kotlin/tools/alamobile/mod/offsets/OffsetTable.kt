@@ -102,22 +102,12 @@ object OffsetTable {
     // TweenVolume.set_volume(float) — 主菜单音乐淡入淡出
     const val AUDIO_SOURCE_SET_VOLUME: Long = 0x188A624L
 
-    // IntroLogoManager (TypeDefIndex: 346)
+    // IntroLogoManager (TypeDefIndex: 353)
     const val INTRO_LOGO_MANAGER_START: Long = 0x1AED298L
+    // IntroLogoManager.Fade(float from, float to, float duration) — 切主场景黑幕淡出信号
+    const val INTRO_LOGO_MANAGER_FADE: Long = 0x1AED388L
     // UnityEngine.AudioSource.set_volume(float) — 静音开场 introSound
     const val AUDIO_SOURCE_SET_VOLUME_REAL: Long = 0x3312434L
-
-    // ── 修复 DLC 更新检查超时卡加载（dlc_guard_hook）───────────────────────
-    // 8.1.0 Beta 2 仍保留 Addressables 同步子协程，且 settings.json 将 m_CatalogRequestsTimeout
-    // 设为 0（内联写入 AddressablesImpl+0x20）；所有 Addressables 网络请求经
-    // WebRequestQueue.QueueRequest 入队。同时保留 LoadSequence.MoveNext state 8/9 守卫。
-    // 原 8.1.0 (200151) DLC 赛道暂停重开闪退修复已在 Beta 2 (200153) 由游戏通过
-    // loaderHandler.IsBuiltInScene 原生修复并移除 CanStreamedLevelBeLoaded。
-    const val INTRO_LOGO_MANAGER_LOAD_SEQUENCE_MOVE_NEXT: Long = 0x1AED788L
-    const val ADDRESSABLES_SET_CATALOG_REQUESTS_TIMEOUT: Long = 0x31CD494L
-    const val WEB_REQUEST_QUEUE_QUEUE_REQUEST: Long = 0x3261908L
-    const val UNITY_WEB_REQUEST_GET_URL: Long = 0x35A53F4L
-    const val UNITY_WEB_REQUEST_SET_TIMEOUT: Long = 0x35A59ACL
 
     // ── 计时赛有效圈速监听（lap_hook）──────────────────────────────────────
     const val IRDS_LEVEL_LOAD_VARIABLES_AWAKE: Long = 0x1A1A4E4L

@@ -142,8 +142,9 @@ class OverlayManager(context: Context) {
         if (editMode) updateEditModeVisibility()
     }
 
-    fun showOverlays() {
-        root ?: return
+    fun showOverlays(): Boolean {
+        if (root == null) refreshRoot()
+        if (root == null) return false
 
         // 每次显示前重读配置——配置页（模块进程）改的 pedalMode/curve 通过
         // 共享 JSON 文件传递，游戏进程必须主动读才能拿到新值。原 by lazy 只读一次，
@@ -163,6 +164,7 @@ class OverlayManager(context: Context) {
         // rebuildFromConfigChange 不再应用，因为那是用户主动操作过程中，
         // 拖动后的位置已在 view layoutParams 上，不应被回放值覆盖。
         toggleButton?.applySavedPosition()
+        return true
     }
 
     /**

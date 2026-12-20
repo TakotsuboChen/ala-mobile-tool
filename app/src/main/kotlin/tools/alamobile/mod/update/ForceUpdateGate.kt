@@ -129,6 +129,24 @@ object ForceUpdateGate {
     private val bgCheckStarted = AtomicBoolean(false)
     private val loginEvalStarted = AtomicBoolean(false)
 
+    /** 判定状态变更瞬时唤醒监听（替代 200ms 轮询空等，缩短早期 hook 安装窗口）。 */
+    private val verdictListeners = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+
+    fun addVerdictListener(listener: Runnable) {
+        verdictListeners.addIfAbsent(listener)
+    }
+
+    fun removeVerdictListener(listener: Runnable) {
+        verdictListeners.remove(listener)
+    }
+
+    private fun notifyVerdictListeners() {
+        val mainHandler = Handler(Looper.getMainLooper())
+        for (listener in verdictListeners) {
+            mainHandler.postAtFrontOfQueue(listener)
+        }
+    }
+
     /** 登录门控判定完成（Provider 查询出结果，无论登录与否）。 */
     private val loginVerdictDone = AtomicBoolean(true)
 
@@ -348,6 +366,7 @@ object ForceUpdateGate {
                             "paddock login verified via ConfigProvider (local auth file) → gate pass"
                         )
                         verdictDone.set(true)
+                        notifyVerdictListeners()
                         // 放行后独立跑一次连通性问候(fetchMe 带网络,最长 ~18s)。
                         // ⚠️ 必须在 verdictDone 置位**之后**异步发起:early unlock
                         // 路径等 loginVerdictDone,BillingManager.Awake(≈2s)窗口
@@ -355,6 +374,7 @@ object ForceUpdateGate {
                         announcePaddockConnection(context)
                     } else {
                         evaluateLogin(context)
+                        notifyVerdictListeners()
                     }
                 }
             }.start()
@@ -464,8 +484,9 @@ object ForceUpdateGate {
                     "background check failed (fail-open): ${e.message}"
                 )
             } finally {
-                // 无论激活与否、成功失败，判定已完成——放行所有守门路径
+                // 无论激活与否、成功失败，判定已完成——放行所有守门路径并瞬时唤醒等待方
                 verdictDone.set(true)
+                notifyVerdictListeners()
             }
         }.start()
     }

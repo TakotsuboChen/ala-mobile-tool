@@ -25,6 +25,9 @@ static volatile int g_v10_enabled = 0;
 // one-shot 标志：hook IntroLogoManager.Start() 时置 1，Java 端轮询 intro_is_started() 后清零。
 static volatile int g_intro_started = 0;
 
+// 开屏切主场景淡黑标志：hook IntroLogoManager.Fade(from, to, duration) 且 to > 0.5 时置 1。
+static volatile int g_intro_fading_out = 0;
+
 // 真 AudioSource.set_volume(float) 函数指针（从 libil2cpp.so 按 RVA 解析）
 // 签名：void set_volume(AudioSource* this, float value);
 typedef void (*set_volume_func_t)(void *audio_source, float value);
@@ -33,6 +36,10 @@ static set_volume_func_t g_set_volume = NULL;
 // IntroLogoManager.Start() 原始函数指针
 typedef void (*start_func_t)(void *this_ptr);
 static start_func_t orig_start = NULL;
+
+// IntroLogoManager.Fade(float from, float to, float duration) 原始函数指针
+typedef void *(*fade_func_t)(void *this_ptr, float from, float to, float duration, void *method);
+static fade_func_t orig_fade = NULL;
 
 // dl_iterate_phdr 回调：找 libil2cpp.so 基址
 typedef struct {
@@ -77,8 +84,25 @@ static void hook_intro_start(void *this_ptr) {
         }
     }
 
-    // 通知 Java 端播放 V10 MP3
+    // 通知 Java 端播放开屏音画
+    g_intro_fading_out = 0;
     g_intro_started = 1;
+}
+
+// Hook for IntroLogoManager.Fade(float from, float to, float duration)
+// 捕获切主场景前的黑幕淡出（to > 0.5f）：
+// 1) 立即置位 g_intro_fading_out = 1，由 Java 侧单层全屏黑幕统一执行 160ms 整屏淡黑
+//    （覆盖 Logo + 白底 + 加载条，彻底消除双层竞态黑边）；
+// 2) 将 Unity 原生 Fade(0->1, 0.15s) 改写为 Fade(0->0, 0.20s)，在全屏黑幕完全黑透前
+//    保持底层画面完整不动，黑透后再激活主场景并由全屏黑幕平滑淡出露出车库。
+static void *hook_intro_fade(void *this_ptr, float from, float to, float duration, void *method) {
+    if (to > 0.5f) {
+        g_intro_fading_out = 1;
+        LOGI("Intro hook: IntroLogoManager.Fade(%.2f->%.2f, %.2fs) intercepted -> fullscreen smooth fade 0.20s",
+             from, to, duration);
+        return orig_fade ? orig_fade(this_ptr, 0.0f, 0.0f, 0.20f, method) : NULL;
+    }
+    return orig_fade ? orig_fade(this_ptr, from, to, duration, method) : NULL;
 }
 
 bool intro_install_hooks(const intro_hook_config_t *config) {
@@ -136,6 +160,25 @@ bool intro_install_hooks(const intro_hook_config_t *config) {
         LOGW("intro_logo_manager_start_offset is 0, skipping");
     }
 
+    // Hook IntroLogoManager.Fade(float, float, float) — 切主场景淡黑信号
+    if (config->intro_logo_manager_fade_offset != 0) {
+        void *fade_addr = (void *)(base + config->intro_logo_manager_fade_offset);
+        LOGI("Hooking IntroLogoManager.Fade() at %p", fade_addr);
+        void *fade_res = shadowhook_hook_sym_addr(
+            fade_addr,
+            (void *)hook_intro_fade,
+            (void **)&orig_fade
+        );
+        if (fade_res) {
+            LOGI("Successfully hooked IntroLogoManager.Fade()");
+            crash_hook_register("IntroLogo.Fade", (void *) fade_addr);
+        } else {
+            int err = shadowhook_get_errno();
+            LOGE("Failed to hook IntroLogoManager.Fade(): errno=%d (%s)",
+                 err, shadowhook_to_errmsg(err));
+        }
+    }
+
     g_hooks_installed = 1;
     LOGI("Intro hooks installation complete");
     return true;
@@ -144,7 +187,9 @@ bool intro_install_hooks(const intro_hook_config_t *config) {
 void intro_uninstall_hooks(void) {
     LOGI("Uninstalling intro hooks");
     orig_start = NULL;
+    orig_fade = NULL;
     g_set_volume = NULL;
+    g_intro_fading_out = 0;
     g_hooks_installed = 0;
     LOGI("Intro hooks uninstalled");
 }
@@ -161,4 +206,8 @@ bool intro_is_started(void) {
         return true;
     }
     return false;
+}
+
+bool intro_is_fading_out(void) {
+    return g_intro_fading_out != 0;
 }

@@ -10,7 +10,6 @@
 #include "drs_hook.h"
 #include "overtake_hook.h"
 #include "next_lap_hook.h"
-#include "dlc_guard_hook.h"
 #include "steer_limit_hook.h"
 #include "fps_unlock_hook.h"
 #include "unlock_hook.h"
@@ -223,12 +222,14 @@ JNIEXPORT void JNICALL
 Java_tools_alamobile_mod_NativeBridge_initIntro(JNIEnv *env, jclass clazz,
                                                  jboolean enable_v10,
                                                  jlong intro_logo_manager_start,
+                                                 jlong intro_logo_manager_fade,
                                                  jlong audio_source_set_volume_real) {
     (void) env;
     (void) clazz;
 
     intro_hook_config_t intro_cfg = {
         .intro_logo_manager_start_offset = (uintptr_t) intro_logo_manager_start,
+        .intro_logo_manager_fade_offset = (uintptr_t) intro_logo_manager_fade,
         .audio_source_set_volume_offset = (uintptr_t) audio_source_set_volume_real,
     };
 
@@ -240,6 +241,34 @@ Java_tools_alamobile_mod_NativeBridge_initIntro(JNIEnv *env, jclass clazz,
 
     // 同步开关状态——V10 开关在早期就设好，hook 触发时能静音 introSound
     intro_set_v10_enabled((int) enable_v10);
+}
+
+// 独立的 music hooks 早期安装入口——与 initIntro 同模式，在 onPackageReady 早期调用，
+// 不等 15 秒延迟：去开屏 + 并行加载后游戏 ~5s 即进入主菜单，必须在进主菜单前装好
+// handleMusicVolume.Start/Update hook，才能立刻静音原生主菜单音乐、提供 isInMainMenu 心跳
+// 并即时打断开屏 V10 音频切换至主菜单音乐。
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_initMusic(JNIEnv *env, jclass clazz,
+                                                 jboolean enable_replace,
+                                                 jlong music_volume_update,
+                                                 jlong music_volume_start,
+                                                 jlong audio_source_set_volume) {
+    (void) env;
+    (void) clazz;
+
+    music_hook_config_t music_cfg = {
+        .handle_music_volume_update_offset = (uintptr_t) music_volume_update,
+        .handle_music_volume_start_offset = (uintptr_t) music_volume_start,
+        .audio_source_set_volume_offset = (uintptr_t) audio_source_set_volume,
+    };
+
+    LOGI("initMusic: enable_replace=%d (early install before 15s delay)", enable_replace);
+
+    if (!music_install_hooks(&music_cfg)) {
+        LOGE("Failed to install music hooks (early)");
+    }
+
+    music_set_replace_enabled((int) enable_replace);
 }
 
 // 计时赛有效圈速监听 hooks——独立安装入口（不动 init() 参数签名，与
@@ -543,48 +572,6 @@ Java_tools_alamobile_mod_NativeBridge_setForce120Fps(JNIEnv *env, jclass clazz,
     fps_unlock_set_active((int) active);
 }
 
-// ─ 修复 DLC 更新检查超时卡加载（不动 init() 参数签名，与 initIntro 同模式）──
-// ⚠️ **必须走早期路径（15s 延迟块之前）**：卡死发生在启动后几秒，
-// 等 15s 才装 hook 时游戏早就已经卡住了。
-JNIEXPORT void JNICALL
-Java_tools_alamobile_mod_NativeBridge_initDlcGuard(JNIEnv *env, jclass clazz,
-                                                   jboolean enable_fix_dlc_stuck,
-                                                   jlong load_sequence_move_next,
-                                                   jlong set_catalog_requests_timeout,
-                                                   jlong web_request_queue_request,
-                                                   jlong uwr_get_url,
-                                                   jlong uwr_set_timeout) {
-    (void) env;
-    (void) clazz;
-
-    dlc_guard_hook_config_t dg_cfg = {
-        .enable_fix_dlc_stuck = (bool) enable_fix_dlc_stuck,
-        .intro_load_sequence_move_next_offset = (uintptr_t) load_sequence_move_next,
-        .addressables_set_catalog_timeout_offset = (uintptr_t) set_catalog_requests_timeout,
-        .web_request_queue_request_offset = (uintptr_t) web_request_queue_request,
-        .unity_web_request_get_url_offset = (uintptr_t) uwr_get_url,
-        .unity_web_request_set_timeout_offset = (uintptr_t) uwr_set_timeout,
-    };
-
-    LOGI("initDlcGuard: fix=%d loadSeq=0x%lx catTimeout=0x%lx queueReq=0x%lx",
-         (int) enable_fix_dlc_stuck,
-         (unsigned long) load_sequence_move_next,
-         (unsigned long) set_catalog_requests_timeout,
-         (unsigned long) web_request_queue_request);
-
-    if (!dlc_guard_install_hooks(&dg_cfg)) {
-        LOGE("Failed to install DLC guard hooks");
-    }
-}
-
-// 运行时开关修复 DLC 更新检查超时卡加载（配置广播到达后调用，不重装 hook）。
-JNIEXPORT void JNICALL
-Java_tools_alamobile_mod_NativeBridge_setFixDlcStuck(JNIEnv *env, jclass clazz, jboolean active) {
-    (void) env;
-    (void) clazz;
-    dlc_guard_set_active((int) active);
-}
-
 JNIEXPORT void JNICALL
 Java_tools_alamobile_mod_NativeBridge_setTcAbs(JNIEnv *env, jclass clazz,
                                                 jboolean enable_tc, jboolean enable_abs) {
@@ -664,6 +651,13 @@ Java_tools_alamobile_mod_NativeBridge_isIntroStarted(JNIEnv *env, jclass clazz) 
     (void) env;
     (void) clazz;
     return intro_is_started() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_isIntroFadingOut(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    return intro_is_fading_out() ? JNI_TRUE : JNI_FALSE;
 }
 
 // 初始化"隐藏游戏原生油门/刹车按钮"功能——启动 native 后台轮询线程。

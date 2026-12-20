@@ -18,7 +18,7 @@ import java.util.zip.ZipFile
  * 3. 在主菜单时播放 MP3（循环），离开主菜单时暂停
  * 4. 通过 [NativeBridge.setMusicReplace] 同步 mute 游戏原生音乐
  *
- * 生命周期：AlaMobileModule.doPackageReadyDeferred 延迟 15s 后创建，
+ * 生命周期：AlaMobileModule.doPackageReadyDeferred 早期路径即创建（不等 15s 延迟），
  * 随游戏进程存活。
  */
 class MusicPlayer private constructor(private val context: Context) {
@@ -28,7 +28,7 @@ class MusicPlayer private constructor(private val context: Context) {
         private const val ASSET_NAME = "f1_music.mp3"
         private const val APK_ENTRY_PATH = "assets/f1_music.mp3"
         private const val CACHE_FILE_NAME = "ala_f1_music.mp3"
-        private const val POLL_INTERVAL_MS = 1000L
+        private const val POLL_INTERVAL_MS = 150L
 
         @Volatile
         var instance: MusicPlayer? = null
@@ -61,6 +61,8 @@ class MusicPlayer private constructor(private val context: Context) {
     }
 
     private var mediaPlayer: MediaPlayer? = null
+    private var mediaPrepared = false
+    private var mediaPreparing = false
     private var enabled = false
     private var isPlaying = false
     private val handler = Handler(Looper.getMainLooper())
@@ -70,7 +72,7 @@ class MusicPlayer private constructor(private val context: Context) {
 
     init {
         probeOrExtractMusic()
-        // 启动轮询（每 1s 检查一次主菜单状态）
+        // 启动高频轮询（每 150ms 检查一次主菜单状态，进入主界面即时接管）
         handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
     }
 
@@ -143,12 +145,27 @@ class MusicPlayer private constructor(private val context: Context) {
         } catch (_: Throwable) {}
         if (!enabled) {
             stopMusic()
+        } else {
+            // 预热 MediaPlayer，进入主菜单时零 prepare 延迟直接起播
+            prepareMediaPlayerIfNeeded()
         }
         Logger.i(TAG, "MusicPlayer: enabled=$enabled")
     }
 
     private fun poll() {
         try {
+            if (!NativeBridge.isAvailable) {
+                handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
+                return
+            }
+
+            val inMenu = NativeBridge.isInMainMenu()
+            if (inMenu) {
+                // 无论是否开启替换音乐、也不管开屏音画是否放完，一进主界面立刻撤下开屏视频并停止开屏音
+                IntroVideoOverlay.dismiss()
+                IntroSoundPlayer.stop()
+            }
+
             // 每次轮询都尝试补提取——M23 里 MusicPlayer.init 在 native 完全就绪前
             // 跑，resolveModuleApkPath 的 Context 拿不到模块包（Android 11+ 可见性）
             // 时可能失败。等游戏进主菜单（musicFile 仍 null）再重试，命中
@@ -160,12 +177,7 @@ class MusicPlayer private constructor(private val context: Context) {
                 handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
                 return
             }
-            if (!NativeBridge.isAvailable) {
-                handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
-                return
-            }
 
-            val inMenu = NativeBridge.isInMainMenu()
             if (inMenu && !isPlaying) {
                 startMusic()
             } else if (!inMenu && isPlaying) {
@@ -177,30 +189,71 @@ class MusicPlayer private constructor(private val context: Context) {
         handler.postDelayed(pollRunnable, POLL_INTERVAL_MS)
     }
 
+    private fun prepareMediaPlayerIfNeeded(): MediaPlayer? {
+        mediaPlayer?.let { return if (mediaPrepared) it else null }
+        if (mediaPreparing) return null
+        if (!useGameAssetFd && musicFile == null) return null
+        return try {
+            mediaPreparing = true
+            mediaPrepared = false
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .build()
+                )
+                if (useGameAssetFd) {
+                    context.assets.openFd(ASSET_NAME).use { afd: AssetFileDescriptor ->
+                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    }
+                } else {
+                    val file = musicFile ?: run {
+                        mediaPreparing = false
+                        return null
+                    }
+                    setDataSource(file.absolutePath)
+                }
+                isLooping = true
+                setOnPreparedListener { readyMp ->
+                    mediaPreparing = false
+                    mediaPrepared = true
+                    if (enabled && NativeBridge.isAvailable && NativeBridge.isInMainMenu() && !this@MusicPlayer.isPlaying) {
+                        try {
+                            readyMp.start()
+                            this@MusicPlayer.isPlaying = true
+                            Logger.i(TAG, "MusicPlayer: started playing F1 music (async ready)")
+                        } catch (e: Throwable) {
+                            Logger.e(TAG, "MusicPlayer: async start failed", e)
+                        }
+                    }
+                }
+                setOnErrorListener { failedMp, what, extra ->
+                    Logger.w(TAG, "MusicPlayer: MediaPlayer error what=$what extra=$extra")
+                    mediaPreparing = false
+                    mediaPrepared = false
+                    this@MusicPlayer.isPlaying = false
+                    if (mediaPlayer === failedMp) {
+                        mediaPlayer = null
+                    }
+                    try { failedMp.release() } catch (_: Throwable) {}
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayer = mp
+            null
+        } catch (e: Throwable) {
+            mediaPreparing = false
+            mediaPrepared = false
+            Logger.e(TAG, "MusicPlayer: prepareAsync failed", e)
+            null
+        }
+    }
+
     private fun startMusic() {
         try {
-            var mp = mediaPlayer
-            if (mp == null) {
-                mp = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .build()
-                    )
-                    if (useGameAssetFd) {
-                        context.assets.openFd(ASSET_NAME).use { afd: AssetFileDescriptor ->
-                            setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                        }
-                    } else {
-                        val file = musicFile ?: return
-                        setDataSource(file.absolutePath)
-                    }
-                    isLooping = true
-                    prepare()
-                }
-                mediaPlayer = mp
-            }
+            val mp = prepareMediaPlayerIfNeeded() ?: return
             if (!mp.isPlaying) {
                 mp.start()
                 isPlaying = true
@@ -214,7 +267,7 @@ class MusicPlayer private constructor(private val context: Context) {
     private fun stopMusic() {
         try {
             mediaPlayer?.let { mp ->
-                if (mp.isPlaying) {
+                if (mediaPrepared && mp.isPlaying) {
                     mp.pause()
                     mp.seekTo(0)
                 }
@@ -231,6 +284,8 @@ class MusicPlayer private constructor(private val context: Context) {
         stopMusic()
         mediaPlayer?.release()
         mediaPlayer = null
+        mediaPrepared = false
+        mediaPreparing = false
         try {
             musicFile?.delete()
         } catch (_: Throwable) {}

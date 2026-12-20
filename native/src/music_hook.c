@@ -85,6 +85,12 @@ static void hook_update(void *this_ptr) {
 static void hook_start(void *this_ptr) {
     if (orig_start) orig_start(this_ptr);
     g_last_update_time = time(NULL);
+    if (g_replace_music_enabled && g_set_volume) {
+        void *audio_source = *(void **)((uint8_t *)this_ptr + 0x20);
+        if (audio_source) {
+            g_set_volume(audio_source, 0.0f);
+        }
+    }
     LOGI("Music hook: handleMusicVolume.Start() detected — in main menu");
 }
 

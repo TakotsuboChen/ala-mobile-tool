@@ -66,7 +66,6 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 enableOvertakeLatch = s.enableOvertakeLatch,
                 enableProtectNextLap = s.enableProtectNextLap,
                 enableUnlockSteerAngle = s.enableUnlockSteerAngle,
-                enableFixDlcStuck = s.enableFixDlcStuck,
                 enableForce120Fps = s.enableForce120Fps,
                 disableAutoGear = s.disableAutoGear,
                 enableManualShift = s.enableManualShift,
@@ -111,8 +110,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             enableAutoDrs = s.enableAutoDrs,
             enableOvertakeLatch = s.enableOvertakeLatch,
             enableProtectNextLap = s.enableProtectNextLap,
-                enableUnlockSteerAngle = s.enableUnlockSteerAngle,
-            enableFixDlcStuck = s.enableFixDlcStuck,
+            enableUnlockSteerAngle = s.enableUnlockSteerAngle,
             enableForce120Fps = s.enableForce120Fps,
             disableAutoGear = s.disableAutoGear,
             enableManualShift = s.enableManualShift,
@@ -168,7 +166,6 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     fun setEnableOvertakeLatch(v: Boolean) { _uiState.value = _uiState.value.copy(enableOvertakeLatch = v); scheduleSave() }
     fun setEnableProtectNextLap(v: Boolean) { _uiState.value = _uiState.value.copy(enableProtectNextLap = v); scheduleSave() }
     fun setEnableUnlockSteerAngle(v: Boolean) { _uiState.value = _uiState.value.copy(enableUnlockSteerAngle = v); scheduleSave() }
-    fun setEnableFixDlcStuck(v: Boolean) { _uiState.value = _uiState.value.copy(enableFixDlcStuck = v); scheduleSave() }
     fun setEnableForce120Fps(v: Boolean) { _uiState.value = _uiState.value.copy(enableForce120Fps = v); scheduleSave() }
     fun setDisableAutoGear(v: Boolean) { _uiState.value = _uiState.value.copy(disableAutoGear = v); scheduleSave() }
     fun setEnableManualShift(v: Boolean) { _uiState.value = _uiState.value.copy(enableManualShift = v); scheduleSave() }
@@ -235,8 +232,6 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
     /** 禁止删除下一圈成绩：赛道限制作废圈速时只删本圈。 */
     val enableProtectNextLap: Boolean,
     val enableUnlockSteerAngle: Boolean,
-    /** 修复 DLC 更新检查超时卡加载：卡在 "Synchronizing additional content..." 时超时跳过。 */
-    val enableFixDlcStuck: Boolean,
     /** 强制全局 120 FPS：把游戏原生 30/60 改写为 120（只解决软件渲染上限）。 */
     val enableForce120Fps: Boolean,
     val disableAutoGear: Boolean,
@@ -283,7 +278,6 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
         enableOvertakeLatch = enableOvertakeLatch,
         enableProtectNextLap = enableProtectNextLap,
         enableUnlockSteerAngle = enableUnlockSteerAngle,
-        enableFixDlcStuck = enableFixDlcStuck,
         enableForce120Fps = enableForce120Fps,
         disableAutoGear = disableAutoGear,
         enableManualShift = enableManualShift,

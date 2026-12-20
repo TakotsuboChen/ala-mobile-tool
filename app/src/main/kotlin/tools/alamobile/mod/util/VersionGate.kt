@@ -64,11 +64,14 @@ const val SUPPORTED_VERSION_CODE = 200153
  *   （内置免配置 NPatch 875，补 `<queries>` 与外部模块直连，彻底淘汰 Fix 0 包）。
  * - **精确相等 = 2**（2026-12-11）：`Ala Mobile Pro 8.1.0 Fix 2`
  *   （新增内置 `assets/f1_pu_banks.aeng` 10 大 2023/2026 真车 PU 声库，避免膨胀模块包体）。
- * - **精确相等 = 3**（2026-12-20）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 3`
+ * - **精确相等 = 3**（2026-12-20）：`Ala Mobile Pro 8.1.0 Fix 3`
  *   （内置 NPatch 改为零清单直载 `tools.alamobile.mod.AlaMobileModule`，彻底脱离标准 Xposed/LSPosed
  *   协议；`:npatch_splash` 交接游戏后自动退出进程）。
+ * - **精确相等 = 4**（2026-12-20）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 4`
+ *   （打包时自动拉取并全量内置最新 CDN DLC、清理官包未引用旧 bundle、原地修补 `libil2cpp.so`
+ *   消除全部启动期 DLC 联网检查与 PlayerPrefs 门槛、并去除 Unity 原生开屏）。
  */
-const val SUPPORTED_COEX_FIX = 3
+const val SUPPORTED_COEX_FIX = 4
 
 // 8.0.4 (200146) 与 8.0.6 (200150) 的 offsets 已不再匹配 8.1.0 的 libil2cpp.so。
 // 当前实现只支持一个版本（8.1.0），旧版本用户会收到 unsupported 警告。
