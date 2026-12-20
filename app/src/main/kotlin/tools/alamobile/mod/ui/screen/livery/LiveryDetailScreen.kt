@@ -792,7 +792,6 @@ fun LiveryDetailScreen(packId: String) {
         val d = vm.detail!!
         val isOrigChoice = d.category == "fictional" && d.isOriginal
         val isSingleOtherContributor = !isOrigChoice && d.uniqueContributorCount == 1 && !d.isSoleContributorSelf
-        val useFeedbackAndRuling = isOrigChoice || isSingleOtherContributor
         OverlayDialog(
             show = modChoiceShow,
             onDismissRequest = { modChoiceShow = false },
@@ -819,7 +818,7 @@ fun LiveryDetailScreen(packId: String) {
                         Text(
                             text = when {
                                 isOrigChoice -> "你可以对该原创涂装执行审核裁决（仅撤回下架退回作者编辑 / 违规处罚并彻底删除），或直接向作者发送修改反馈。"
-                                isSingleOtherContributor -> "当前仅有一位其他贡献者参与该涂装，你可以执行审核裁决或直接向作者反馈。"
+                                isSingleOtherContributor -> "你可以对该非原创涂装执行审核裁决（撤回下架 / 违规处罚并彻底删除），或直接编辑更新该涂装。"
                                 else -> "当前包含多位贡献者（或仅你本人贡献），你可以将涂装撤回下架，或直接编辑更新该涂装。"
                             },
                             fontSize = 13.5.sp,
@@ -830,14 +829,14 @@ fun LiveryDetailScreen(packId: String) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        if (useFeedbackAndRuling) {
+                        if (isOrigChoice) {
                             TextButton(
                                 text = "审核裁决",
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     modChoiceShow = false
                                     modRulingActionIdx = 0
-                                    modRulingSaveToDraft = !isOrigChoice
+                                    modRulingSaveToDraft = false
                                     modRulingPenaltyIdx = 0
                                     modRulingDaysIdx = 0
                                     modRulingReason = ""
@@ -859,7 +858,7 @@ fun LiveryDetailScreen(packId: String) {
                             )
                         } else {
                             TextButton(
-                                text = "撤回下架",
+                                text = if (isSingleOtherContributor) "审核裁决" else "撤回下架",
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     modChoiceShow = false
@@ -1150,7 +1149,8 @@ fun LiveryDetailScreen(packId: String) {
                                             is LiveryClient.Result.Ok -> {
                                                 modRulingShow = false
                                                 val msg = when {
-                                                    effectiveAction == "punish" -> "已下架并处罚作者"
+                                                    effectiveAction == "punish" && isOrigPack -> "已下架并处罚作者"
+                                                    effectiveAction == "punish" -> "已下架并处罚该贡献者"
                                                     saveDraft -> "已撤回下架并保存至我的草稿"
                                                     else -> "已撤回下架该涂装"
                                                 }
