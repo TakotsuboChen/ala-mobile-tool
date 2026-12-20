@@ -2,6 +2,19 @@ package tools.alamobile.mod.ui.screen.livery
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,14 +98,43 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  */
 internal class LiveryDownloadsViewModel : ViewModel() {
     var downloads by mutableStateOf<List<DownloadedPackRecord>>(emptyList())
+    /**
+     * 冻结当前列表展示顺序，避免单个或批量更新完成后把卡片瞬时重排到底部，
+     * 导致 Compose `LazyListState` 跟随 `firstVisibleItemKey` 闪现跳到列表下方。
+     * 仅在首次加载或下拉刷新时按「待更新优先」重排。
+     */
+    var displayOrder by mutableStateOf<List<String>>(emptyList())
     var everLoaded by mutableStateOf(false)
     var lastDownloadsEpoch by mutableLongStateOf(LiveryStore.downloadsEpoch.value)
 
-    suspend fun reloadLocal(context: Context) {
+    suspend fun reloadLocal(context: Context, reorder: Boolean = false) {
         val loaded = withContext(Dispatchers.IO) { LiveryStore.loadDownloads(context) }
         downloads = loaded
+        val presentIds = loaded.map { it.packId }.toSet()
+        displayOrder = if (reorder || displayOrder.isEmpty()) {
+            loaded
+                .sortedWith(compareByDescending { it.remoteVersion > it.downloadedVersion })
+                .map { it.packId }
+        } else {
+            val kept = displayOrder.filter { it in presentIds }
+            val keptSet = kept.toSet()
+            val added = loaded
+                .filter { it.packId !in keptSet }
+                .sortedWith(compareByDescending { it.remoteVersion > it.downloadedVersion })
+                .map { it.packId }
+            kept + added
+        }
         everLoaded = true
         lastDownloadsEpoch = LiveryStore.downloadsEpoch.value
+    }
+
+    fun orderedDownloads(): List<DownloadedPackRecord> {
+        if (displayOrder.isEmpty()) return downloads
+        val byId = downloads.associateBy { it.packId }
+        val ordered = displayOrder.mapNotNull { byId[it] }
+        if (ordered.size == downloads.size) return ordered
+        val seen = ordered.map { it.packId }.toHashSet()
+        return ordered + downloads.filter { it.packId !in seen }
     }
 }
 
@@ -109,6 +151,8 @@ fun LiveryDownloadsScreen() {
     val listState = rememberLazyListState()
     var updatingPackId by remember { mutableStateOf<String?>(null) }
     var updateProgress by remember { mutableStateOf("") }
+    var batchUpdating by remember { mutableStateOf(false) }
+    var batchStatusText by remember { mutableStateOf("全部更新") }
     var isRefreshing by remember { mutableStateOf(false) }
 
     var deleteTarget by remember { mutableStateOf<DownloadedPackRecord?>(null) }
@@ -116,15 +160,16 @@ fun LiveryDownloadsScreen() {
     var deleteShow by remember { mutableStateOf(false) }
 
     val quotaFlowState = rememberLiveryQuotaFlowState()
+    val isAnyUpdating = updatingPackId != null || batchUpdating
 
     LaunchedEffect(Unit) {
         val curDlEpoch = LiveryStore.downloadsEpoch.value
         if (!vm.everLoaded) {
-            vm.reloadLocal(context)
+            vm.reloadLocal(context, reorder = true)
             withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-            vm.reloadLocal(context)
+            vm.reloadLocal(context, reorder = true)
         } else if (curDlEpoch != vm.lastDownloadsEpoch) {
-            vm.reloadLocal(context)
+            vm.reloadLocal(context, reorder = false)
         }
     }
 
@@ -150,19 +195,21 @@ fun LiveryDownloadsScreen() {
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
-        val sortedDownloads = remember(vm.downloads) {
-            vm.downloads.sortedWith(compareByDescending { it.remoteVersion > it.downloadedVersion })
+        val orderedDownloads = remember(vm.downloads, vm.displayOrder) { vm.orderedDownloads() }
+        val updatablePacks = remember(orderedDownloads) {
+            orderedDownloads.filter { it.remoteVersion > it.downloadedVersion }
         }
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             PullToRefresh(
                 modifier = Modifier.fillMaxSize(),
                 isRefreshing = isRefreshing,
                 onRefresh = {
+                    if (isAnyUpdating) return@PullToRefresh
                     isRefreshing = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(context) }
-                            vm.reloadLocal(context)
+                            vm.reloadLocal(context, reorder = true)
                         } finally {
                             isRefreshing = false
                         }
@@ -185,7 +232,7 @@ fun LiveryDownloadsScreen() {
                         top = innerPadding.calculateTopPadding() + 8.dp,
                         bottom = innerPadding.calculateBottomPadding() + 24.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                     overscrollEffect = null,
                 ) {
                     if (!vm.everLoaded) {
@@ -198,7 +245,94 @@ fun LiveryDownloadsScreen() {
                             )
                         }
                     } else {
-                        items(sortedDownloads, key = { it.packId }) { pack ->
+                        item(key = "update_all_bar") {
+                            AnimatedVisibility(
+                                visible = updatablePacks.isNotEmpty() || batchUpdating,
+                                enter = expandVertically(
+                                    expandFrom = Alignment.Top,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                ) + fadeIn(tween(200)),
+                                exit = shrinkVertically(
+                                    shrinkTowards = Alignment.Top,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                ) + fadeOut(tween(180)),
+                            ) {
+                                Box(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                                    TextButton(
+                                        text = if (batchUpdating) batchStatusText else "全部更新",
+                                        enabled = !isAnyUpdating && updatablePacks.isNotEmpty(),
+                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            val targets = updatablePacks.toList()
+                                            if (targets.isEmpty() || isAnyUpdating) return@TextButton
+                                            scope.launch {
+                                                batchUpdating = true
+                                                batchStatusText = "正在校验额度…"
+                                                try {
+                                                    val curQuota = LiveryStore.currentQuota()
+                                                        ?: (withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } as? LiveryClient.Result.Ok)?.data
+                                                    if (curQuota != null && !curQuota.unlimited) {
+                                                        var totalNeeded = 0L
+                                                        for (tPack in targets) {
+                                                            val detailRes = withContext(Dispatchers.IO) {
+                                                                LiveryClient.fetchPackDetail(tPack.packId, context = context)
+                                                            }
+                                                            if (detailRes is LiveryClient.Result.Ok) {
+                                                                totalNeeded += withContext(Dispatchers.IO) {
+                                                                    LiveryClient.estimateMissingDownloadBytes(context, detailRes.data.items)
+                                                                }
+                                                            }
+                                                        }
+                                                        if (totalNeeded > 0L && totalNeeded > curQuota.remainingBytes) {
+                                                            quotaFlowState.openInsufficient(totalNeeded, curQuota)
+                                                            return@launch
+                                                        }
+                                                    }
+
+                                                    var doneCount = 0
+                                                    for ((idx, tPack) in targets.withIndex()) {
+                                                        updatingPackId = tPack.packId
+                                                        updateProgress = ""
+                                                        batchStatusText = "更新中 ${idx + 1}/${targets.size}"
+                                                        val res = withContext(Dispatchers.IO) {
+                                                            LiveryClient.downloadPackToLocalWithOutcome(context, tPack.packId) { d, t ->
+                                                                updateProgress = "$d/$t"
+                                                                batchStatusText = "更新中 ${idx + 1}/${targets.size}（$d/$t）"
+                                                            }
+                                                        }
+                                                        vm.reloadLocal(context, reorder = false)
+                                                        when (res) {
+                                                            is LiveryClient.Result.Ok -> {
+                                                                doneCount++
+                                                            }
+                                                            is LiveryClient.Result.Err -> {
+                                                                if (res.quotaExceeded) {
+                                                                    quotaFlowState.openInsufficient(res.requiredBytes, res.quota ?: curQuota)
+                                                                } else {
+                                                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                                                }
+                                                                return@launch
+                                                            }
+                                                        }
+                                                    }
+                                                    if (doneCount > 0) {
+                                                        Toast.makeText(context, "已全部更新（$doneCount 套）", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } finally {
+                                                    updatingPackId = null
+                                                    updateProgress = ""
+                                                    batchUpdating = false
+                                                    batchStatusText = "全部更新"
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        items(orderedDownloads, key = { it.packId }) { pack ->
                             val hasUpdate = pack.remoteVersion > pack.downloadedVersion
                             val sizeLabel = LiveryConstants.formatByteSize(pack.items.sumOf { it.blobSize.toLong() })
                             val isUpdating = updatingPackId == pack.packId
@@ -206,152 +340,193 @@ fun LiveryDownloadsScreen() {
                                 pack.items.map { it.previewUrl }.filter { it.isNotBlank() }
                             }
 
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        placementSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                        fadeOutSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    )
+                                    .padding(bottom = 10.dp),
+                            ) {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateContentSize(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                            ),
+                                        ),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { navigator.push(Route.LiveryDetail(pack.packId)) },
-                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable { navigator.push(Route.LiveryDetail(pack.packId)) },
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = pack.title,
+                                                        fontSize = 15.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    AnimatedVisibility(
+                                                        visible = hasUpdate,
+                                                        enter = fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.Start),
+                                                        exit = fadeOut(tween(180)) + shrinkHorizontally(shrinkTowards = Alignment.Start),
+                                                    ) {
+                                                        LiveryStatusPill(
+                                                            text = "待更新",
+                                                            containerColor = Color(0xFFD97706).copy(alpha = 0.16f),
+                                                            contentColor = Color(0xFFD97706),
+                                                        )
+                                                    }
+                                                }
                                                 Text(
-                                                    text = pack.title,
-                                                    fontSize = 15.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false),
+                                                    text = "${pack.items.size} 张    $sizeLabel",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.onSurfaceVariantSummary,
+                                                    style = TextStyle(fontFeatureSettings = "tnum"),
                                                 )
-                                                if (hasUpdate) {
-                                                    LiveryStatusPill(
-                                                        text = "待更新",
-                                                        containerColor = Color(0xFFD97706).copy(alpha = 0.16f),
-                                                        contentColor = Color(0xFFD97706),
+                                            }
+                                            IconButton(
+                                                enabled = !isAnyUpdating,
+                                                onClick = {
+                                                    deleteTarget = pack
+                                                    deleteMounted = true
+                                                    deleteShow = true
+                                                },
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除缓存")
+                                            }
+                                        }
+
+                                        AnimatedVisibility(
+                                            visible = hasUpdate && pack.remoteUpdateNote.isNotBlank(),
+                                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(tween(180)),
+                                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(tween(180)),
+                                        ) {
+                                            Text(
+                                                text = "更新说明：${pack.remoteUpdateNote}",
+                                                fontSize = 12.5.sp,
+                                                color = colorScheme.primary,
+                                            )
+                                        }
+
+                                        if (previewUrls.isNotEmpty()) {
+                                            LiveryPurePreviewStrip(
+                                                urls = previewUrls,
+                                                itemSize = 72.dp,
+                                                requiresAuth = false,
+                                                onImageClick = { _, _ -> navigator.push(Route.LiveryDetail(pack.packId)) },
+                                            )
+                                        }
+
+                                        AnimatedContent(
+                                            targetState = hasUpdate,
+                                            transitionSpec = {
+                                                fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                                            },
+                                            label = "download_card_actions",
+                                        ) { showUpdateBtn ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (showUpdateBtn) {
+                                                    TextButton(
+                                                        text = if (isUpdating) "下载中 $updateProgress" else "下载更新",
+                                                        enabled = !isAnyUpdating,
+                                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        onClick = {
+                                                            scope.launch {
+                                                                val curQuota = LiveryStore.currentQuota()
+                                                                    ?: (withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } as? LiveryClient.Result.Ok)?.data
+                                                                if (curQuota != null && !curQuota.unlimited) {
+                                                                    val detailRes = withContext(Dispatchers.IO) {
+                                                                        LiveryClient.fetchPackDetail(pack.packId, context = context)
+                                                                    }
+                                                                    if (detailRes is LiveryClient.Result.Ok) {
+                                                                        val neededBytes = withContext(Dispatchers.IO) {
+                                                                            LiveryClient.estimateMissingDownloadBytes(context, detailRes.data.items)
+                                                                        }
+                                                                        if (neededBytes > 0L && neededBytes > curQuota.remainingBytes) {
+                                                                            quotaFlowState.openInsufficient(neededBytes, curQuota)
+                                                                            return@launch
+                                                                        }
+                                                                    }
+                                                                }
+                                                                updatingPackId = pack.packId
+                                                                updateProgress = ""
+                                                                try {
+                                                                    val res = withContext(Dispatchers.IO) {
+                                                                        LiveryClient.downloadPackToLocalWithOutcome(context, pack.packId) { d, t ->
+                                                                            updateProgress = "$d/$t"
+                                                                        }
+                                                                    }
+                                                                    vm.reloadLocal(context, reorder = false)
+                                                                    when (res) {
+                                                                        is LiveryClient.Result.Ok -> {
+                                                                            val reused = res.data.reusedCount
+                                                                            val dl = res.data.downloadedCount
+                                                                            val tip = if (reused > 0) "已更新（下载 $dl 个，复用 $reused 个）" else "已同步最新版本，已装配槽位自动生效"
+                                                                            Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                                                                        }
+                                                                        is LiveryClient.Result.Err -> {
+                                                                            if (res.quotaExceeded) {
+                                                                                quotaFlowState.openInsufficient(res.requiredBytes, res.quota ?: curQuota)
+                                                                            } else {
+                                                                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } finally {
+                                                                    updatingPackId = null
+                                                                    updateProgress = ""
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                } else {
+                                                    TextButton(
+                                                        text = "涂装详情",
+                                                        enabled = !isAnyUpdating,
+                                                        modifier = Modifier.weight(1f),
+                                                        onClick = { navigator.push(Route.LiveryDetail(pack.packId)) },
+                                                    )
+                                                    TextButton(
+                                                        text = "一键应用",
+                                                        enabled = !isAnyUpdating,
+                                                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                        modifier = Modifier.weight(1f),
+                                                        onClick = {
+                                                            scope.launch {
+                                                                val n = withContext(Dispatchers.IO) {
+                                                                    LiveryStore.applyDownloadedPackToAllSlots(context, pack)
+                                                                }
+                                                                Toast.makeText(context, "已应用本套 $n 个槽位", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        },
                                                     )
                                                 }
                                             }
-                                            Text(
-                                                text = "${pack.items.size} 张    $sizeLabel",
-                                                fontSize = 12.5.sp,
-                                                color = colorScheme.onSurfaceVariantSummary,
-                                                style = TextStyle(fontFeatureSettings = "tnum"),
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                deleteTarget = pack
-                                                deleteMounted = true
-                                                deleteShow = true
-                                            },
-                                        ) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除缓存")
-                                        }
-                                    }
-
-                                    if (hasUpdate && pack.remoteUpdateNote.isNotBlank()) {
-                                        Text(
-                                            text = "更新说明：${pack.remoteUpdateNote}",
-                                            fontSize = 12.5.sp,
-                                            color = colorScheme.primary,
-                                        )
-                                    }
-
-                                    if (previewUrls.isNotEmpty()) {
-                                        LiveryPurePreviewStrip(
-                                            urls = previewUrls,
-                                            itemSize = 72.dp,
-                                            requiresAuth = false,
-                                            onImageClick = { _, _ -> navigator.push(Route.LiveryDetail(pack.packId)) },
-                                        )
-                                    }
-
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (hasUpdate) {
-                                            TextButton(
-                                                text = if (isUpdating) "下载中 $updateProgress" else "下载更新",
-                                                enabled = updatingPackId == null,
-                                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                modifier = Modifier.fillMaxWidth(),
-                                                onClick = {
-                                                    scope.launch {
-                                                        val curQuota = LiveryStore.currentQuota()
-                                                            ?: (withContext(Dispatchers.IO) { LiveryClient.fetchQuota() } as? LiveryClient.Result.Ok)?.data
-                                                        if (curQuota != null && !curQuota.unlimited) {
-                                                            val detailRes = withContext(Dispatchers.IO) {
-                                                                LiveryClient.fetchPackDetail(pack.packId, context = context)
-                                                            }
-                                                            if (detailRes is LiveryClient.Result.Ok) {
-                                                                val neededBytes = withContext(Dispatchers.IO) {
-                                                                    LiveryClient.estimateMissingDownloadBytes(context, detailRes.data.items)
-                                                                }
-                                                                if (neededBytes > 0L && neededBytes > curQuota.remainingBytes) {
-                                                                    quotaFlowState.openInsufficient(neededBytes, curQuota)
-                                                                    return@launch
-                                                                }
-                                                            }
-                                                        }
-                                                        updatingPackId = pack.packId
-                                                        updateProgress = ""
-                                                        try {
-                                                            val res = withContext(Dispatchers.IO) {
-                                                                LiveryClient.downloadPackToLocalWithOutcome(context, pack.packId) { d, t ->
-                                                                    updateProgress = "$d/$t"
-                                                                }
-                                                            }
-                                                            vm.reloadLocal(context)
-                                                            when (res) {
-                                                                is LiveryClient.Result.Ok -> {
-                                                                    val reused = res.data.reusedCount
-                                                                    val dl = res.data.downloadedCount
-                                                                    val tip = if (reused > 0) "已更新（下载 $dl 个，复用 $reused 个）" else "已同步最新版本，已装配槽位自动生效"
-                                                                    Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
-                                                                }
-                                                                is LiveryClient.Result.Err -> {
-                                                                    if (res.quotaExceeded) {
-                                                                        quotaFlowState.openInsufficient(res.requiredBytes, res.quota ?: curQuota)
-                                                                    } else {
-                                                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                                                    }
-                                                                }
-                                                            }
-                                                        } finally {
-                                                            updatingPackId = null
-                                                        }
-                                                    }
-                                                },
-                                            )
-                                        } else {
-                                            TextButton(
-                                                text = "涂装详情",
-                                                enabled = updatingPackId == null,
-                                                modifier = Modifier.weight(1f),
-                                                onClick = { navigator.push(Route.LiveryDetail(pack.packId)) },
-                                            )
-                                            TextButton(
-                                                text = "一键应用",
-                                                enabled = updatingPackId == null,
-                                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                modifier = Modifier.weight(1f),
-                                                onClick = {
-                                                    scope.launch {
-                                                        val n = withContext(Dispatchers.IO) {
-                                                            LiveryStore.applyDownloadedPackToAllSlots(context, pack)
-                                                        }
-                                                        Toast.makeText(context, "已应用本套 $n 个槽位", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                },
-                                            )
                                         }
                                     }
                                 }

@@ -653,12 +653,12 @@ fun LiveryModerationScreen() {
                                                 }
                                             }
                                             Text(
-                                                text = sub.reviewedAt?.takeIf { it.isNotBlank() }?.let { "时间：$it" } ?: "时间：${sub.createdAt}",
+                                                text = "上传者：${sub.submitterUsername}",
                                                 fontSize = 12.5.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
                                             )
                                             Text(
-                                                text = "上传者：${sub.submitterUsername}",
+                                                text = "提交时间：${sub.createdAt}",
                                                 fontSize = 12.5.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
                                             )
@@ -667,6 +667,20 @@ fun LiveryModerationScreen() {
                                                     text = "审核人：${sub.reviewedUsername}",
                                                     fontSize = 12.5.sp,
                                                     color = colorScheme.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                            if (!sub.reviewedAt.isNullOrBlank()) {
+                                                Text(
+                                                    text = "审核时间：${sub.reviewedAt}",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                            if (sub.description.isNotBlank()) {
+                                                Text(
+                                                    text = "简介：${sub.description}",
+                                                    fontSize = 13.sp,
+                                                    color = colorScheme.onSurface,
                                                 )
                                             }
                                             if (penaltyDesc.isNotBlank()) {
@@ -903,18 +917,25 @@ fun LiveryModerationScreen() {
                                                 LiveryStatusPill(text = pillText, containerColor = pillBg, contentColor = pillFg)
                                             }
                                             Text(
-                                                text = fb.handledAt?.takeIf { it.isNotBlank() }?.let { "时间：$it" } ?: "时间：${fb.createdAt}",
+                                                text = if (isSponsor) "赞助用户：${fb.reporterUsername}" else "反馈者：${fb.reporterUsername}",
                                                 fontSize = 12.5.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
                                             )
                                             Text(
-                                                text = if (isSponsor) "赞助用户：${fb.reporterUsername}" else "反馈人：${fb.reporterUsername}",
+                                                text = "提交时间：${fb.createdAt}",
                                                 fontSize = 12.5.sp,
                                                 color = colorScheme.onSurfaceVariantSummary,
                                             )
                                             if (fb.handledUsername.isNotBlank()) {
                                                 Text(
                                                     text = "处理人：${fb.handledUsername}",
+                                                    fontSize = 12.5.sp,
+                                                    color = colorScheme.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                            if (!fb.handledAt.isNullOrBlank()) {
+                                                Text(
+                                                    text = "处理时间：${fb.handledAt}",
                                                     fontSize = 12.5.sp,
                                                     color = colorScheme.onSurfaceVariantSummary,
                                                 )
@@ -1894,6 +1915,22 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     fontSize = 12.5.sp,
                                     color = colorScheme.onSurfaceVariantSummary,
                                 )
+                                if (s.isHistory) {
+                                    if (s.reviewedUsername.isNotBlank()) {
+                                        Text(
+                                            text = "审核人：${s.reviewedUsername}",
+                                            fontSize = 12.5.sp,
+                                            color = colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
+                                    if (!s.reviewedAt.isNullOrBlank()) {
+                                        Text(
+                                            text = "审核时间：${s.reviewedAt}",
+                                            fontSize = 12.5.sp,
+                                            color = colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
+                                }
                                 val descChanged = isUpdate && s.oldDescription.isNotBlank() && s.description.isNotBlank() && s.oldDescription != s.description
                                 if (descChanged) {
                                     Text(
@@ -1929,18 +1966,6 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                 }
                                 if (s.isHistory) {
                                     val penaltyDesc = formatModPenaltySummary(s.penaltyKind, s.penaltyDays)
-                                    Text(
-                                        text = s.reviewedAt?.takeIf { it.isNotBlank() }?.let { "时间：$it" } ?: "时间：${s.createdAt}",
-                                        fontSize = 12.5.sp,
-                                        color = colorScheme.onSurfaceVariantSummary,
-                                    )
-                                    if (s.reviewedUsername.isNotBlank()) {
-                                        Text(
-                                            text = "审核人：${s.reviewedUsername}",
-                                            fontSize = 12.5.sp,
-                                            color = colorScheme.onSurfaceVariantSummary,
-                                        )
-                                    }
                                     if (penaltyDesc.isNotBlank()) {
                                         Text(
                                             text = "处罚：$penaltyDesc",

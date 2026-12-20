@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tools.alamobile.mod.livery.DownloadedSlotRecord
 import tools.alamobile.mod.livery.EquippedSlotRecord
+import tools.alamobile.mod.livery.LiveryClient
 import tools.alamobile.mod.livery.LiveryConstants
 import tools.alamobile.mod.livery.LiveryStore
 import tools.alamobile.mod.livery.LiveryTeamMeta
@@ -189,13 +190,39 @@ fun LiveryEditEraScreen(era: Int) {
     var localPickTarget by remember { mutableStateOf<SlotPickerTarget?>(null) }
     var localPickerTrigger by remember { mutableIntStateOf(0) }
     var localBusy by remember { mutableStateOf(false) }
+    val driverMetaCheckedPacks = remember { mutableSetOf<String>() }
+
+    suspend fun ensureDriverMetaForPack(packId: String) {
+        if (packId.isBlank() || !driverMetaCheckedPacks.add(packId)) return
+        val res = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId, context = context) }
+        if (res is LiveryClient.Result.Ok) {
+            withContext(Dispatchers.IO) {
+                LiveryStore.syncPackDriverMeta(context, packId, res.data.items)
+            }
+        }
+    }
 
     suspend fun reloadState() {
         equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
     }
 
     LaunchedEffect(era) {
-        equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
+        val loaded = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
+        equippedMap = loaded
+        val missingPackIds = loaded.values
+            .filter {
+                !it.isLocal &&
+                    it.era == era &&
+                    (it.slotType == LiveryConstants.SLOT_HELMET_1 || it.slotType == LiveryConstants.SLOT_HELMET_2) &&
+                    it.driverName.isBlank() &&
+                    it.packId.isNotBlank()
+            }
+            .map { it.packId }
+            .distinct()
+        if (missingPackIds.isNotEmpty()) {
+            missingPackIds.forEach { pid -> ensureDriverMetaForPack(pid) }
+            equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
+        }
     }
 
     LiveryPngPickerHost(
@@ -315,7 +342,7 @@ fun LiveryEditEraScreen(era: Int) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "${target.team.teamName} · ${LiveryConstants.slotLabel(target.slotType)}",
+                        text = "${target.team.teamName} · ${LiveryConstants.slotDisplayLabel(target.slotType, currentEquipped?.driverName.orEmpty())}",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
@@ -396,6 +423,11 @@ fun LiveryEditEraScreen(era: Int) {
                                         val ok = withContext(Dispatchers.IO) {
                                             LiveryStore.equipSlot(context, cand)
                                         }
+                                        if (ok && cand.driverName.isBlank() &&
+                                            (cand.slotType == LiveryConstants.SLOT_HELMET_1 || cand.slotType == LiveryConstants.SLOT_HELMET_2)
+                                        ) {
+                                            ensureDriverMetaForPack(cand.packId)
+                                        }
                                         reloadState()
                                         dialogShow = false
                                         if (!ok) {
@@ -437,7 +469,7 @@ private fun LiveryEditSlotGridCell(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = LiveryConstants.slotLabel(slotType),
+            text = LiveryConstants.slotDisplayLabel(slotType, equipped?.driverName.orEmpty()),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = colorScheme.onSurface,

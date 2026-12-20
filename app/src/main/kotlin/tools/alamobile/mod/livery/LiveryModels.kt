@@ -593,6 +593,8 @@ data class DownloadedSlotRecord(
     val itemVersion: Long,
     val authorUsername: String,
     val previewUrl: String,
+    val driverId: String = "",
+    val driverName: String = "",
 )
 
 data class DownloadedPackRecord(
@@ -625,6 +627,8 @@ data class EquippedSlotRecord(
     val previewUrl: String,
     val isLocal: Boolean = false,
     val localFileName: String = "",
+    val driverId: String = "",
+    val driverName: String = "",
 ) {
     val displayTitle: String
         get() = if (isLocal) "（本地）${localFileName.ifBlank { "本地图片" }}" else packTitle

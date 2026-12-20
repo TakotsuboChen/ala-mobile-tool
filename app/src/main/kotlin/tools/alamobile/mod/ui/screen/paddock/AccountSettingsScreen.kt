@@ -163,7 +163,7 @@ fun AccountSettingsScreen() {
                             ArrowPreference(
                                 title = "更换头像",
                                 summary = if (avatarRemain > 0) {
-                                    "${daysText(avatarRemain)} 后可更换"
+                                    "${daysText(avatarRemain)}后可更换"
                                 } else {
                                     "30 天内只能更换一次"
                                 },
@@ -179,7 +179,7 @@ fun AccountSettingsScreen() {
                                     if (avatarRemain > 0) {
                                         Toast.makeText(
                                             context,
-                                            "还需 ${daysText(avatarRemain)} 才能更换头像",
+                                            "还需 ${daysText(avatarRemain)}才能更换头像",
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     } else {
@@ -190,7 +190,7 @@ fun AccountSettingsScreen() {
                             ArrowPreference(
                                 title = "修改用户名",
                                 summary = if (nameRemain > 0) {
-                                    "${daysText(nameRemain)} 后可修改"
+                                    "${daysText(nameRemain)}后可修改"
                                 } else {
                                     "30 天内只能修改一次"
                                 },
@@ -206,7 +206,7 @@ fun AccountSettingsScreen() {
                                     if (nameRemain > 0) {
                                         Toast.makeText(
                                             context,
-                                            "还需 ${daysText(nameRemain)} 才能修改用户名",
+                                            "还需 ${daysText(nameRemain)}才能修改用户名",
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     } else {

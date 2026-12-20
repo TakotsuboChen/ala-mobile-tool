@@ -1110,6 +1110,8 @@ object LiveryClient {
                     itemVersion = o.optLong("item_version", 1L),
                     authorUsername = o.optString("author_username", ""),
                     previewUrl = o.optString("preview_url", ""),
+                    driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+                    driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
                 )
                 completedProgress++
                 onProgress(completedProgress, total)
@@ -1162,6 +1164,8 @@ object LiveryClient {
                                     itemVersion = o.optLong("item_version", 1L),
                                     authorUsername = o.optString("author_username", ""),
                                     previewUrl = o.optString("preview_url", ""),
+                                    driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+                                    driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
                                 )
                                 Triple(slotIdx, rec, null)
                             }

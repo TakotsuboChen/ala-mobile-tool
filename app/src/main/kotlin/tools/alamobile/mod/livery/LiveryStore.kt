@@ -711,6 +711,8 @@ object LiveryStore {
                     itemVersion = it.itemVersion,
                     blobRelPath = it.blobRelPath,
                     previewUrl = it.previewUrl,
+                    driverId = it.driverId,
+                    driverName = it.driverName,
                 )
                 eqChanged = true
             }
@@ -1041,6 +1043,8 @@ object LiveryStore {
             itemVersion = slot.itemVersion,
             blobRelPath = slot.blobRelPath,
             previewUrl = slot.previewUrl,
+            driverId = slot.driverId,
+            driverName = slot.driverName,
         )
         val ok = saveEquippedMapLocked(context, map)
         if (ok && prev != null && prev.isLocal) {
@@ -1082,6 +1086,8 @@ object LiveryStore {
                 itemVersion = slot.itemVersion,
                 blobRelPath = slot.blobRelPath,
                 previewUrl = slot.previewUrl,
+                driverId = slot.driverId,
+                driverName = slot.driverName,
             )
             applied++
         }
@@ -1292,6 +1298,50 @@ object LiveryStore {
 
     // ── 持久化与 JSON 编解码 ──
 
+    /** 将套装详情接口返回的车手姓名元数据补写到本地已下载与已装配缓存（免重下）。 */
+    fun syncPackDriverMeta(context: Context, packId: String, details: List<LiveryItemDetail>): Boolean = synchronized(lock) {
+        if (packId.isBlank() || details.isEmpty()) return false
+        val bySlotKey = details.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
+        val downloads = loadDownloads(context).toMutableList()
+        var dlChanged = false
+        for (pi in downloads.indices) {
+            val pack = downloads[pi]
+            if (pack.packId != packId) continue
+            var itemsChanged = false
+            val updatedItems = pack.items.map { item ->
+                val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)] ?: return@map item
+                if (item.driverId != d.driverId || item.driverName != d.driverName) {
+                    itemsChanged = true
+                    item.copy(driverId = d.driverId, driverName = d.driverName)
+                } else {
+                    item
+                }
+            }
+            if (itemsChanged) {
+                downloads[pi] = pack.copy(items = updatedItems)
+                dlChanged = true
+            }
+        }
+        if (dlChanged) {
+            saveDownloadsLocked(context, downloads)
+        }
+
+        val equipped = loadEquippedMap(context).toMutableMap()
+        var eqChanged = false
+        for ((k, rec) in equipped.entries.toList()) {
+            if (rec.isLocal || rec.packId != packId) continue
+            val d = bySlotKey[k] ?: continue
+            if (rec.driverId != d.driverId || rec.driverName != d.driverName) {
+                equipped[k] = rec.copy(driverId = d.driverId, driverName = d.driverName)
+                eqChanged = true
+            }
+        }
+        if (eqChanged) {
+            saveEquippedMapLocked(context, equipped)
+        }
+        dlChanged || eqChanged
+    }
+
     private fun saveDownloadsLocked(context: Context, list: List<DownloadedPackRecord>) {
         val arr = JSONArray()
         for (p in list) {
@@ -1316,6 +1366,8 @@ object LiveryStore {
                         put("item_version", it.itemVersion)
                         put("author_username", it.authorUsername)
                         put("preview_url", it.previewUrl)
+                        if (it.driverId.isNotBlank()) put("driver_id", it.driverId)
+                        if (it.driverName.isNotBlank()) put("driver_name", it.driverName)
                     }
                 )
             }
@@ -1361,6 +1413,8 @@ object LiveryStore {
                     put("preview_url", rec.previewUrl)
                     put("is_local", rec.isLocal)
                     put("local_file_name", rec.localFileName)
+                    if (rec.driverId.isNotBlank()) put("driver_id", rec.driverId)
+                    if (rec.driverName.isNotBlank()) put("driver_name", rec.driverName)
                 }
             )
             mailboxArr.put(
@@ -1428,6 +1482,8 @@ object LiveryStore {
                 itemVersion = it.optLong("item_version", 1L),
                 authorUsername = it.optString("author_username", ""),
                 previewUrl = it.optString("preview_url", ""),
+                driverId = if (it.isNull("driver_id")) "" else it.optString("driver_id", ""),
+                driverName = if (it.isNull("driver_name")) "" else it.optString("driver_name", ""),
             )
         }
         return DownloadedPackRecord(
@@ -1466,6 +1522,8 @@ object LiveryStore {
             previewUrl = optCleanString("preview_url"),
             isLocal = obj.optBoolean("is_local", false),
             localFileName = optCleanString("local_file_name"),
+            driverId = optCleanString("driver_id"),
+            driverName = optCleanString("driver_name"),
         )
     }
 }
