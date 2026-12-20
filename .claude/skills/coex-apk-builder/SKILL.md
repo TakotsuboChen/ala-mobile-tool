@@ -157,14 +157,14 @@ sed -i 's|</queries>|        <package android:name="tools.alamobile.mod"/>\n    
 
 ### 阶段 4.9：打「打包修订号」后缀（2026-10-06 引入）
 
-**背景**：同一引擎版本期间对共存包做改动时（NPatch 升级、补权限、manifest 变更等），`versionCode` **必须保持与官版一致**（当前 8.1.0 为 `200151`）——它同时是 IL2CPP 偏移安全键和围场榜单分区键。为区分共存包迭代，将修订号写入 `versionName` 后缀 `Fix N`。
+**背景**：同一引擎版本期间对共存包做改动时（NPatch 升级、补权限、manifest 变更、离线 DLC/开屏烘焙等），`versionCode` **必须保持与官版一致**（当前 8.1.0 Beta 2 为 `200153`）——它作 IL2CPP 偏移安全键（围场榜单分区键另由 `OffsetTable.PADDOCK_VERSION_CODE` 独立固定）。为区分共存包迭代，将修订号写入 `versionName` 后缀 `Fix N`。
 
-模块 `VersionGate` 要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `1`，严格相等）**，`NPatchVersionGate` 要求游戏 manifest 中 NPatch 元数据的 `VERSION_CODE == SUPPORTED_NPATCH_VERSION_CODE`（**当前 `875`**）且 `builtinExternalModule == true`（与 `846/850/857` 历史对照见 `references/details-and-templates.md` §8）。
+模块 `VersionGate` 要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `4`，严格相等）**，`NPatchVersionGate` 要求游戏 manifest 中 NPatch 元数据的 `VERSION_CODE == SUPPORTED_NPATCH_VERSION_CODE`（**当前 `875`**）且 `builtinExternalModule == true`（与 `846/850/857` 历史对照见 `references/details-and-templates.md` §8）。
 
 ```bash
-cd v8.0.X-coex-dec
+cd v8.1.0-beta2-coex-dec
 # apktool 2.7.0 将 versionName 存在 apktool.yml 的 versionInfo，不在 AndroidManifest.xml
-VER=8.1.0; FIX=1
+VER=8.1.0; FIX=4
 sed -i "s/^  versionName: .*/  versionName: $VER Fix $FIX/" apktool.yml
 grep -A2 versionInfo apktool.yml
 ```
@@ -187,63 +187,27 @@ sed -i '/splits0/d' res/values/public.xml
 
 对 `smali/com/pairip/licensecheck/LicenseClient.smali` 做三处 patch（`checkLicense(Context)V` → `return-void`、`initializeLicenseCheck()V` → `return-void`、`performLocalInstallerCheck()Z` → `return 1`），并将 `LicenseActivity.smali` 改为空壳（`onCreate` 直接 `finish()`）。完整 Smali 模板见 [references/details-and-templates.md](./references/details-and-templates.md#附-b对应阶段-6smali-patch-完整代码模板)。
 
-### 阶段 7：修复 doNotCompress（⚠️ 最关键的坑）
+### 阶段 7：离线内置全量最新 DLC、去更新检查、去 Unity 开屏与 `doNotCompress`（⚠️ 关键步骤）
 
-**这是 apktool 2.7.0 的最大坑**：反编译 split APK 合并的单 APK 时，`apktool.yml` 的 `doNotCompress` 列表只从 base.apk 继承少量条目（约 10 条），**丢失了 split_UnityDataAssetPack.apk 里的所有条目**。
+自 `8.1.0 Fix 4` 起，在打包前统一执行自动化脚本 [scripts/coex_bake_offline_dlc.py](../../../scripts/coex_bake_offline_dlc.py)（支持幂等重跑，原始文件自动备份在同级 `<dec_dir>.orig-backup/`）：
 
-Unity 要求 assets 文件必须 **Stored（未压缩）**，因为：
-- `AndroidVideoMedia::OpenExtractor` 通过 `jar:file:...apk!/assets/...` 路径直接 mmap 读文件
-- Addressables `.bundle` 资产也是 mmap 读取
-- 压缩文件无法 translate 到本地文件路径 → 报 `-10004` 错误 → Unity `Timeout (2000 ms) while trying to pause` → **黑屏死等**
-
-**修复方法**：在 `apktool.yml` 的 `doNotCompress` 列表中加入所有 assets 文件（除了 `*.dat` 可以压缩）：
-
-```yaml
-doNotCompress:
-- resources.arsc
-- classes.dex
-- png
-- webm
-- mp4
-- res/raw/com_android_billingclient_heterodyne_info
-- res/raw/com_android_billingclient_registration_info.binarypb
-# 以下所有 assets 文件都必须列出（除 *.dat）
-- assets/new_anim_correct.mp4
-- assets/new_anim_correct.webm
-- assets/driverNames.ala
-- assets/aa/settings.json
-- assets/aa/catalog.json
-- assets/aa/AddressablesLink/link.xml
-- assets/aa/Android/*.bundle          # 所有 .bundle 文件逐个列出
-- assets/bin/Data/boot.config
-- assets/bin/Data/data.unity3d
-- assets/bin/Data/datapack.unity3d
-- assets/bin/Data/resources.resource
-- assets/bin/Data/sharedassets*.resource
-- assets/bin/Data/unity_app_guid
-- assets/bin/Data/ScriptingAssemblies.json
-- assets/bin/Data/RuntimeInitializeOnLoads.json
-- assets/dexopt/baseline.prof
-- assets/dexopt/baseline.profm
-# *.dat 文件可以压缩（8.0.0 coex 也是压缩的）：
-# assets/bin/Data/Managed/Metadata/global-metadata.dat
-# assets/bin/Data/Managed/Resources/*.dat
+```bash
+python3 scripts/coex_bake_offline_dlc.py \
+  --dec-dir build/v8.1.0-beta2-coex-dec \
+  --dump il2cpp-dumps/v8.1.0-beta2/dump.cs
 ```
 
-**生成完整列表的脚本**：
-```bash
-# 自动生成 doNotCompress 列表（排除 .dat）
-find v8.0.X-coex-dec/assets -type f | \
-  sed "s|v8.0.X-coex-dec/||" | sort | while read f; do
-  ext="${f##*.}"
-  [ "$ext" != "dat" ] && echo "- $f"
-done
-```
+脚本一次完成六件事：
+1. **拉取最新 CDN DLC 并本地化**：从原始 `settings.json` 读取远端 catalog `.hash`/`.json`（缓存在 `build/dlc-cache/`），下载全部远程 `.bundle` 并校验 `m_BundleSize`，拷贝进 `assets/aa/Android/`，改写 `catalog.json` 为 `{UnityEngine.AddressableAssets.Addressables.RuntimePath}/Android/<bundle>`。
+2. **清理底包未引用旧包**：删除不在最新 `catalog.json` 引用集合中的残留 `.bundle`（Beta 2 可省 `99.8 MB`），可用 `--keep-unreferenced` 关闭。
+3. **剥离远程/缓存 catalog hash**：`settings.json` 仅保留本地主 catalog 且清空 `m_Dependencies`、设 `m_DisableCatalogUpdateOnStart=true`，防联网检查与老用户旧缓存覆盖。
+4. **原地等长修补 `libil2cpp.so`（7 处，0 字节漂移，不影响 `OffsetTable`）**：动态按 `dump.cs` 修补 `IsActiveAeroInstalled` / `IsTrackDLCInstalled` 恒真、`CheckForNewDLCs::MoveNext` 短路、`SynchronizeCatalogs::MoveNext` 在 `InitializeAsync` 释放句柄后直跳成功收尾、`IntroLogoManager.Start` 清初始黑幕（`fader.alpha=0.0f`）、以及 `IntroLogoManager.<LoadSequence>::MoveNext` 两处（跳过 `videoPlayer.Prepare()+FadeIn` 直跳 `State 2` 并跳过 `get_isPlaying` 等待，第 0 帧即显示加载条并满速并行加载）。
+5. **去 Unity 原生开屏、禁用 `level0` 唯一 `VideoPlayer` 与极速纯白冷启**：经 `UnityPy` 置 `data.unity3d` 中 `hasPROVersion=True`、`m_ShowUnitySplashScreen=False`、`m_ShowUnitySplashLogo=False`、清空 `m_SplashScreenLogos`、`androidShowActivityIndicatorOnLoading=-1`（去中心小转圈），**仅禁用 `level0` 的 1 个 `VideoPlayer`**（`m_Enabled=0`，交由模块硬件 `SurfaceView` 零卡顿直出，不影响其他场景），调 `IntroLogoManager` 时序（`fadeIn=0.0s` / `fadeOut=0.15s` / `minSplashTime=4.0s`）；改 `assets/bin/Data/boot.config` `android-force-sdcard-permission=0`（消除每次冷启拉起权限弹窗浪费 `2.23s`）；配置纯白 `#ffffffff` 冷启主题并**保留 `unity.splash-enable=true`**（无图纯白遮罩盖住未首帧前黑色 `SurfaceView`）。
+6. **开屏音画重编与重写 `doNotCompress`**：将 `new_anim_correct.mp4` 重编为 `1920x768`（`0%..71.1%`，底 60px 柔边融入 `#FFFFFF`，严格停在 `Loading...` 进度条上方）无音轨 Constrained Baseline `-bf 0 +faststart`；若存在 `assets/f1_v10_sound.mp3` 则统一重采样至 `48000 Hz`；最后重写全部 `assets/`（除 `*.dat`）为 `Stored 0%`（防 Unity mmap 报 `-10004` 黑屏）。详证见 `docs/notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`。
 
-**验证方法**：打包后检查所有 assets 文件压缩状态
+**验证方法**：打包后检查压缩状态（应仅剩 `*.dat`、`config.json`、`loader.bin` 为 `Defl`）：
 ```bash
-unzip -lv coex-8.0.X-signed.apk | grep "Defl" | grep "assets/"
-# 应该只有 *.dat 文件，没有 mp4/webm/bundle/resource/json/unity3d
+unzip -lv coex-8.1.0-fix4-signed.apk | grep "Defl" | grep "assets/"
 ```
 
 ### 阶段 8：打包、对齐、签名
@@ -283,24 +247,24 @@ apksigner verify --print-certs coex-8.0.X-signed.apk
 # 注意：某些版本 NPatch CLI 的 -o 会被当成目录创建，统一传临时输出目录再 mv
 mkdir -p build/npatch-out
 java -jar references/NPatch/out/release/jar-v1.1.0-875-release.jar \
-  build/coex-8.1.0-fix3-signed.apk \
+  build/coex-8.1.0-fix4-signed.apk \
   --builtin-external -l 3 -f \
   -k .tools/mt2-keys/Takotsubo.jks <storepass> takotsubo <keypass> \
   -o build/npatch-out
-mv -f build/npatch-out/*.apk "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 3.apk"
+mv -f build/npatch-out/*.apk "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 4.apk"
 rm -rf build/npatch-out
 # 自动同步最新一对到 安装包/ 顶层拿取区（删掉顶层旧版本名）
-cp -f "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 3.apk" "安装包/Ala Mobile Pro 8.1.0 Fix 3.apk"
+cp -f "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 4.apk" "安装包/Ala Mobile Pro 8.1.0 Fix 4.apk"
 cp -f "app/build/outputs/apk/release/app-release.apk" "安装包/Ala Mobile Tool <versionName>.apk"
 ```
 
-> **2026-12-20 演进**：模块已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest（外部管理器不可见）；定制 Loader 改由 `ModuleLoader.loadPinnedModernModule` + `FixedExternalModuleService` 零清单直载 `tools.alamobile.mod.AlaMobileModule`（API `102`），且 `NPatchSplashActivity` 交接游戏 `1s` 后自退出进程；`SUPPORTED_COEX_FIX = 3`（暂移 `assets/f1_pu_banks.aeng` 瘦身至 `667M`）。
+> **2026-12-20 演进**：模块已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest（外部管理器不可见）；定制 Loader 改由 `ModuleLoader.loadPinnedModernModule` + `FixedExternalModuleService` 零清单直载 `tools.alamobile.mod.AlaMobileModule`（API `102`），且 `NPatchSplashActivity` 交接游戏 `1s` 后自退出进程；`SUPPORTED_COEX_FIX = 4`（离线全量最新 DLC 内置 + 清除更新检查 + 极速纯白冷启，成品 `783M`）。
 
 3. **成品验证清单**（不碰设备即可完成）：
    - `apksigner verify --print-certs` → SHA-256 `b37203824e58bfeb33b62cb92d8a3c744fb011b1562923e0fa4e09f63e583a57`（兼容老版本覆盖装机保留存档）
-   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 3.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=3`
+   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 4.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=3`
    - `unzip -lv ... | grep Defl | grep assets/` → 仅 `*.dat`、`config.json`、`loader.bin` 为 Deflate，所有 `.bundle`/音视频维持 `Stored`
-   - `aapt2 dump badging` → `versionName='8.1.0 Fix 3'`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
+   - `aapt2 dump badging` → `versionName='8.1.0 Fix 4'`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
    - `loader.bin` 含 `tools.alamobile.mod.AlaMobileModule`；`classes.dex` 含 `NPatchSplashActivity`、`.npatch_patch_stamp`、`instantiateApplication`、`killProcess`
 
 ### 阶段 9：安装与验证

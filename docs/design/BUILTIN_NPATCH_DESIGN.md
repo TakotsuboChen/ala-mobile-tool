@@ -1,7 +1,7 @@
 # 内置免管理器 NPatch 框架设计方案（游戏内置定制 Loader + 独立模块 App）
 
-> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 3` + `1.0.6 Beta 2 (106220)`） · 最后编纂：2026-12-20
-> 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 3`（内置免管理器 `NPatch 875` 零清单直载 + `Takotsubo.jks` 原签名覆盖升级 + 暂移 `f1_pu_banks.aeng` 瘦身）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`，已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器完全不可见）。
+> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 4` + `1.0.6 Beta 4 (106240)`） · 最后编纂：2026-12-20
+> 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 4`（内置免管理器 `NPatch 875` 零清单直载 + 离线全量最新 DLC 内置/清除联网检查/极速纯白冷启 + `Takotsubo.jks` 原签名覆盖升级）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`，已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器完全不可见）。
 > **相关文档**：[`docs/notes/NPATCH_CACHE_CRASH_NOTES.md`](../notes/NPATCH_CACHE_CRASH_NOTES.md)、[`docs/notes/CROSS_PROCESS_CHANNELS.md`](../notes/CROSS_PROCESS_CHANNELS.md)、[`.claude/skills/coex-apk-builder/SKILL.md`](../../.claude/skills/coex-apk-builder/SKILL.md)
 > **证据图例**：`[V]` 源码 / 命令实证 · `[?]` 待实测验证 · `[X]` 已证伪 / 已否决方案
 
@@ -101,3 +101,6 @@
    - **`:npatch_splash` 自退出与瘦身**：`NPatchSplashActivity.launchGameAndFinish()` 交接 `UnityPlayerActivity` `1s` 后 `Process.killProcess(Process.myPid())`；从 `build/v8.1.0-beta2-coex-dec/` 移除 `assets/f1_pu_banks.aeng`（`159M`，备份仍在 `build/v8.1.0-official/v8.1.0-fix2-dec/`），成品 `667M`（`versionName="8.1.0 Fix 3"`、`versionCode="200153"`、`SUPPORTED_COEX_FIX = 3`，签名 `b3720382...3a57`）。
    - **`MEIZU_20` 端到端实机验证**：热启与全清缓存（含 `.npatch_patch_stamp`）实测均通过（详见 [`NPATCH_CACHE_CRASH_NOTES.md` §16.5 / §17](../notes/NPATCH_CACHE_CRASH_NOTES.md)）。
    - **待测边界 `[?]`**：未在真实外置 LSPosed `7954` 共存设备（如反馈用户 Xiaomi `M2105K81AC` / Android 17）上实机复核管理器列表消失效果（依赖新包分发后用户反馈）。
+7. **`8.1.0 Fix 4` 离线全量 DLC 与极速零卡顿开屏（2026-12-20）** `[V]`：
+   - 新增自动化烘焙脚本 `scripts/coex_bake_offline_dlc.py`：离线内置最新全量 CDN DLC（清理未引用旧包）、7 处 `libil2cpp.so` 原地等长修补（0 字节漂移）、关闭 `boot.config` 开机权限弹窗（冷启 `4.81s → 1.66s`）、禁用 Unity 原生开屏与 `level0` 唯一 `VideoPlayer`、纯白 `#ffffffff` 冷启主题（保留 `unity.splash-enable=true`）、`1920x768` 柔边无音轨 Baseline mp4 与 `48000 Hz` `f1_v10_sound.mp3`。
+   - 模块 `1.0.6 Beta 4 (106240)` 升级 `SUPPORTED_COEX_FIX = 4`，配套硬件直出 `IntroVideoOverlay`（单层全屏淡黑 + `150ms` 车库缓冲刷新）、全内存 `AudioTrack(MODE_STATIC)` V10 声浪、`ForceUpdateGate` 即时唤醒与早挂悬浮窗，并全面退役移除 `enableFixDlcStuck` / `dlc_guard_hook.c/.h`。成品 `Ala Mobile Pro 8.1.0 Fix 4.apk`（`783M`，签名 `b3720382...3a57`）已在 `MEIZU_20` 全链路验证通过（详见 [`INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](../notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md)）。

@@ -1,7 +1,7 @@
 # DLC_GUARD_NOTES — 修复启动 DLC 更新检查超时卡加载
 
-> 状态：**活跃** · 最后编纂：2026-12-16（8.1.0 Beta 2 `200153` 适配与重开护栏退役）
-> 一句话结论：8.1.0 起将启动期 DLC 检查迁入 Addressables 子协程并在 `settings.json` 配了 `m_CatalogRequestsTimeout = 0`，外层协程挂起令旧单点 loop 检测失效；现由 `WebRequestQueue.QueueRequest`（全 Addressables HTTP 唯一入口，对非 `.bundle` 元数据强制 `UnityWebRequest.set_timeout(10)`）+ `IntroLogoManager.<LoadSequence>d__15.MoveNext`（state 8/9 尾段兜底）双层协同。Beta 2（`200153`）官方已通过 `loaderHandler.IsBuiltInScene` 原生修复 DLC 赛道暂停重开闪退，模块侧重开双 hook 已退役移除。
+> 状态：**已归档（退役）** · 最后编纂：2026-12-20（随 `8.1.0 Fix 4` 离线全量内置 DLC 与 `1.0.6 Beta 4` 移除 `enableFixDlcStuck` / `dlc_guard_hook.c/.h` 全面退役）
+> 一句话结论：自 `Ala Mobile Pro 8.1.0 Fix 4` 起已通过 [`scripts/coex_bake_offline_dlc.py`](../../scripts/coex_bake_offline_dlc.py) 离线全量内置最新 CDN DLC 并原地清除启动期联网检查，不再存在启动 DLC 超时卡加载问题；模块 `1.0.6 Beta 4` 已彻底删除 `enableFixDlcStuck` 开关与 `native/src/dlc_guard_hook.c/.h`（详见 [`INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](INTRO_FAST_BOOT_AND_OFFLINE_DLC.md)）。下文保留 8.0.6–8.1.0 Fix 3 期的反汇编证据与已否决方案作历史档案。
 
 ---
 
