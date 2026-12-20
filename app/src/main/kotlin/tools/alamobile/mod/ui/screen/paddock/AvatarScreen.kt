@@ -54,7 +54,8 @@ import kotlinx.coroutines.withContext
 import tools.alamobile.mod.PaddockClient
 import tools.alamobile.mod.util.Logger
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -65,11 +66,10 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
@@ -207,8 +207,6 @@ fun AvatarScreen(
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive) Color.Transparent else colorScheme.surface
     val context = LocalContext.current
     var uploading by remember { mutableStateOf(false) }
 
@@ -292,20 +290,15 @@ fun AvatarScreen(
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "上传头像",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier.padding(12.dp),
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = "上传头像",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { })
+                },
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -315,7 +308,7 @@ fun AvatarScreen(
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
                     .padding(horizontal = 12.dp),
                 contentPadding = innerPadding,

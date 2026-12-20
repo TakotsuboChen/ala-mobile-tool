@@ -63,7 +63,8 @@ import tools.alamobile.mod.ui.GroundEffectIcon
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -73,16 +74,14 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import androidx.compose.material.icons.rounded.UnfoldMore
 
 private data class SlotPickerTarget(
     val team: LiveryTeamMeta,
@@ -94,26 +93,18 @@ fun LiveryEditScreen() {
     val navigator = LocalNavigator.current
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "涂装编辑",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = "涂装编辑",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -123,7 +114,7 @@ fun LiveryEditScreen() {
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
                 contentPadding = PaddingValues(
                     start = 12.dp,
@@ -180,7 +171,6 @@ fun LiveryEditEraScreen(era: Int) {
     val scope = rememberCoroutineScope()
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
     var equippedMap by remember { mutableStateOf<Map<String, EquippedSlotRecord>>(emptyMap()) }
     var pickerTarget by remember { mutableStateOf<SlotPickerTarget?>(null) }
@@ -259,22 +249,15 @@ fun LiveryEditEraScreen(era: Int) {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = LiveryConstants.eraLongName(era),
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = LiveryConstants.eraLongName(era),
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -284,7 +267,7 @@ fun LiveryEditEraScreen(era: Int) {
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
                 contentPadding = PaddingValues(
                     start = 12.dp,
@@ -548,7 +531,7 @@ private fun LiveryEditSlotGridCell(
                 modifier = Modifier.weight(1f),
             )
             Icon(
-                imageVector = MiuixIcons.Basic.ArrowUpDown,
+                imageVector = Icons.Rounded.UnfoldMore,
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariantActions,
                 modifier = Modifier.size(width = 10.dp, height = 16.dp),

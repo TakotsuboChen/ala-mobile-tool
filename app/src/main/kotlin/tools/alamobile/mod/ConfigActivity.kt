@@ -18,14 +18,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
-import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.ui.NavDisplay
 import tools.alamobile.mod.ui.AboutScreen
 import tools.alamobile.mod.ui.MainScreen
 import tools.alamobile.mod.ui.PermissionGateScreen
@@ -41,6 +39,10 @@ import tools.alamobile.mod.ui.theme.LocalEnableFloatingBottomBarBlur
 import tools.alamobile.mod.ui.theme.LocalEnableNavigationBadge
 import tools.alamobile.mod.ui.viewmodel.MainActivityViewModel
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.nav.core.NavDisplay
+import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
+import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
+import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
@@ -179,101 +181,103 @@ class ConfigActivity : ComponentActivity() {
                         )
                     }
 
+                    val swipeDismiss = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                        NavSwipeDirection.RightToLeft
+                    } else {
+                        NavSwipeDirection.LeftToRight
+                    }
+
                     val navDisplay = @Composable {
                         NavDisplay(
                             backStack = navigator.backStack,
-                            entryDecorators = listOf(
-                                rememberSaveableStateHolderNavEntryDecorator(),
-                                rememberViewModelStoreNavEntryDecorator()
-                            ),
+                            effects = NavDisplayEffects(cornerClipRadius = rememberNavSystemCornerRadius()),
                             onBack = { navigator.pop() },
-                            entryProvider = entryProvider {
-                                entry<Route.Main> { mainScreenEntry() }
-                                entry<Route.Overview> { mainScreenEntry() }
-                                entry<Route.Configure> { mainScreenEntry() }
-                                entry<Route.Settings> { mainScreenEntry() }
-                                entry<Route.About> { AboutScreen() }
-                                entry<Route.Paddock> { tools.alamobile.mod.ui.screen.paddock.LeaderboardScreen() }
-                                // ⚠️ onUploaded 必须传真实导航：不传就落到默认空 lambda，
-                                // 上传成功后页面停在原处，用户以为没传成功（2026-11-14 实测
-                                // 连点 4 次「选择图片」）。本页无任何"已上传"视觉状态，
-                                // 成功即退出是唯一的正确反馈。
-                                entry<Route.Avatar> {
-                                    tools.alamobile.mod.ui.screen.paddock.AvatarScreen(
-                                        onUploaded = {
-                                            // 用 popUntil 而不是 pop：上传成功后必须确保**离开
-                                            // 头像页**。历史上出现过栈里压了两层 Avatar 的情况
-                                            // （LaunchedEffect 竞态重复 push），单次 pop 只删一层，
-                                            // 页面纹丝不动 = 用户以为没传成功。
-                                            // popUntil 保证无论残留几层都一次退到 Main 之上的
-                                            // 第一层，语义是"上传完了，回去"。
-                                            navigator.popUntil { it is Route.Main }
-                                        },
-                                    )
-                                }
-                                entry<Route.AccountSettings> {
-                                    tools.alamobile.mod.ui.screen.paddock.AccountSettingsScreen()
-                                }
-                                entry<Route.Driver> { key ->
-                                    tools.alamobile.mod.ui.screen.paddock.DriverScreen(key.userId)
-                                }
-                                // 配置 Hub 的四个二级页（2026-10-06）。push 进来后
-                                // NavDisplay 只渲染栈顶，MainScreen（含底栏）整页让位，
-                                // 故不需要底栏内边距 → bottomInnerPadding = 0.dp。
-                                entry<Route.ConfigureNativeFeatures> {
-                                    tools.alamobile.mod.ui.screen.configure.ConfigureNativeFeaturesPager(0.dp)
-                                }
-                                entry<Route.ConfigureOverlay> {
-                                    tools.alamobile.mod.ui.screen.configure.ConfigureOverlayPager(0.dp)
-                                }
-                                entry<Route.ConfigureCurves> {
-                                    tools.alamobile.mod.ui.screen.configure.ConfigureCurvesPager(0.dp)
-                                }
-                                entry<Route.Livery> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryMainScreen()
-                                }
-                                entry<Route.LiveryDetail> { key ->
-                                    tools.alamobile.mod.ui.screen.livery.LiveryDetailScreen(key.packId)
-                                }
-                                entry<Route.LiveryEdit> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryEditScreen()
-                                }
-                                entry<Route.LiveryEditEra> { key ->
-                                    tools.alamobile.mod.ui.screen.livery.LiveryEditEraScreen(key.era)
-                                }
-                                entry<Route.LiveryDownloads> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryDownloadsScreen()
-                                }
-                                entry<Route.LiveryUpload> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryUploadScreen()
-                                }
-                                entry<Route.LiveryUploadComposer> { key ->
-                                    tools.alamobile.mod.ui.screen.livery.LiveryUploadComposerScreen(
-                                        prefillSubmissionId = key.prefillSubmissionId,
-                                        prefillTargetPackId = key.prefillTargetPackId,
-                                        prefillCategory = key.prefillCategory,
-                                        prefillEra = key.prefillEra,
-                                        prefillYear = key.prefillYear,
-                                        prefillGpId = key.prefillGpId,
-                                    )
-                                }
-                                entry<Route.LiveryUploadPreview> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryUploadPreviewScreen()
-                                }
-                                entry<Route.LiveryMyFeedbacks> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryMyFeedbacksScreen()
-                                }
-                                entry<Route.LiveryModeration> {
-                                    tools.alamobile.mod.ui.screen.livery.LiveryModerationScreen()
-                                }
-                                entry<Route.LiveryModerationDetail> { key ->
-                                    tools.alamobile.mod.ui.screen.livery.LiveryModerationDetailScreen(key.submissionId)
-                                }
-                                entry<Route.ConfigureMisc> {
-                                    tools.alamobile.mod.ui.screen.configure.ConfigureMiscPager(0.dp)
-                                }
+                        ) {
+                            entry<Route.Main>(swipeDismiss = swipeDismiss) { mainScreenEntry() }
+                            entry<Route.Overview>(swipeDismiss = swipeDismiss) { mainScreenEntry() }
+                            entry<Route.Configure>(swipeDismiss = swipeDismiss) { mainScreenEntry() }
+                            entry<Route.Settings>(swipeDismiss = swipeDismiss) { mainScreenEntry() }
+                            entry<Route.About>(swipeDismiss = swipeDismiss) { AboutScreen() }
+                            entry<Route.Paddock>(swipeDismiss = swipeDismiss) { tools.alamobile.mod.ui.screen.paddock.LeaderboardScreen() }
+                            // ⚠️ onUploaded 必须传真实导航：不传就落到默认空 lambda，
+                            // 上传成功后页面停在原处，用户以为没传成功（2026-11-14 实测
+                            // 连点 4 次「选择图片」）。本页无任何"已上传"视觉状态，
+                            // 成功即退出是唯一的正确反馈。
+                            entry<Route.Avatar>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.paddock.AvatarScreen(
+                                    onUploaded = {
+                                        // 用 popUntil 而不是 pop：上传成功后必须确保**离开
+                                        // 头像页**。历史上出现过栈里压了两层 Avatar 的情况
+                                        // （LaunchedEffect 竞态重复 push），单次 pop 只删一层，
+                                        // 页面纹丝不动 = 用户以为没传成功。
+                                        // popUntil 保证无论残留几层都一次退到 Main 之上的
+                                        // 第一层，语义是"上传完了，回去"。
+                                        navigator.popUntil { it is Route.Main }
+                                    },
+                                )
                             }
-                        )
+                            entry<Route.AccountSettings>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.paddock.AccountSettingsScreen()
+                            }
+                            entry<Route.Driver>(swipeDismiss = swipeDismiss) { key ->
+                                tools.alamobile.mod.ui.screen.paddock.DriverScreen(key.userId)
+                            }
+                            // 配置 Hub 的四个二级页（2026-10-06）。push 进来后
+                            // NavDisplay 只渲染栈顶，MainScreen（含底栏）整页让位，
+                            // 故不需要底栏内边距 → bottomInnerPadding = 0.dp。
+                            entry<Route.ConfigureNativeFeatures>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureNativeFeaturesPager(0.dp)
+                            }
+                            entry<Route.ConfigureOverlay>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureOverlayPager(0.dp)
+                            }
+                            entry<Route.ConfigureCurves>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureCurvesPager(0.dp)
+                            }
+                            entry<Route.Livery>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryMainScreen()
+                            }
+                            entry<Route.LiveryDetail>(swipeDismiss = swipeDismiss) { key ->
+                                tools.alamobile.mod.ui.screen.livery.LiveryDetailScreen(key.packId)
+                            }
+                            entry<Route.LiveryEdit>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryEditScreen()
+                            }
+                            entry<Route.LiveryEditEra>(swipeDismiss = swipeDismiss) { key ->
+                                tools.alamobile.mod.ui.screen.livery.LiveryEditEraScreen(key.era)
+                            }
+                            entry<Route.LiveryDownloads>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryDownloadsScreen()
+                            }
+                            entry<Route.LiveryUpload>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryUploadScreen()
+                            }
+                            entry<Route.LiveryUploadComposer>(swipeDismiss = NavSwipeDirection.None) { key ->
+                                tools.alamobile.mod.ui.screen.livery.LiveryUploadComposerScreen(
+                                    prefillSubmissionId = key.prefillSubmissionId,
+                                    prefillTargetPackId = key.prefillTargetPackId,
+                                    prefillCategory = key.prefillCategory,
+                                    prefillEra = key.prefillEra,
+                                    prefillYear = key.prefillYear,
+                                    prefillGpId = key.prefillGpId,
+                                )
+                            }
+                            entry<Route.LiveryUploadPreview>(swipeDismiss = NavSwipeDirection.None) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryUploadPreviewScreen()
+                            }
+                            entry<Route.LiveryMyFeedbacks>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryMyFeedbacksScreen()
+                            }
+                            entry<Route.LiveryModeration>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.livery.LiveryModerationScreen()
+                            }
+                            entry<Route.LiveryModerationDetail>(swipeDismiss = NavSwipeDirection.None) { key ->
+                                tools.alamobile.mod.ui.screen.livery.LiveryModerationDetailScreen(key.submissionId)
+                            }
+                            entry<Route.ConfigureMisc>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureMiscPager(0.dp)
+                            }
+                        }
                     }
 
                     // Ala Mobile 只用 miuix，UiMode 分支保留结构对齐但走同一路径。

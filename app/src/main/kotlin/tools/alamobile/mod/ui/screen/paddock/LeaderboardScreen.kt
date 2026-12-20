@@ -75,7 +75,8 @@ import tools.alamobile.mod.PaddockClient
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import tools.alamobile.mod.ui.viewmodel.LeaderboardViewModel
 import top.yukonga.miuix.kmp.basic.Card
@@ -85,12 +86,11 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
@@ -110,8 +110,6 @@ fun LeaderboardScreen() {
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive) Color.Transparent else colorScheme.surface
 
     // 绑定 Route.Paddock 条目的 ViewModel：去往车手主页期间保持存活，
     // 返回时零重拉、保留页签/赛道/版本/已翻页数据及 enterSettled 稳态；
@@ -190,22 +188,15 @@ fun LeaderboardScreen() {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "计时赛排行榜",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = "计时赛排行榜",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -250,7 +241,7 @@ fun LeaderboardScreen() {
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
                     .padding(horizontal = 12.dp)
                     // 视口顶缘圆角裁切：行滚出视口时顶边仍是圆角（不然被平直截断，

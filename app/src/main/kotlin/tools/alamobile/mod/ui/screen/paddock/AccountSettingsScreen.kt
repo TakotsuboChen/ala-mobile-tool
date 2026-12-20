@@ -48,7 +48,8 @@ import tools.alamobile.mod.PaddockClient
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -58,12 +59,11 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
@@ -92,9 +92,6 @@ fun AccountSettingsScreen() {
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive) androidx.compose.ui.graphics.Color.Transparent
-    else colorScheme.surface
     val scope = rememberCoroutineScope()
 
     var state by remember { mutableStateOf<PaddockClient.AccountState?>(null) }
@@ -118,22 +115,15 @@ fun AccountSettingsScreen() {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "账号设置",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = "账号设置",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout)
@@ -144,7 +134,7 @@ fun AccountSettingsScreen() {
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
                     .padding(horizontal = 12.dp),
                 contentPadding = innerPadding,

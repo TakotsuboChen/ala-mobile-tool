@@ -87,6 +87,8 @@ import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.StandardGlassBottomBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -95,15 +97,14 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -328,7 +329,6 @@ fun LiveryModerationScreen() {
     val scope = rememberCoroutineScope()
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
     val vm: LiveryModerationViewModel = viewModel { LiveryModerationViewModel() }
     val badges by LiveryStore.badges.collectAsStateWithLifecycle()
@@ -455,47 +455,46 @@ fun LiveryModerationScreen() {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = if (selectedTab == 0) "涂装审核" else "反馈处理",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = if (selectedTab == 0) "涂装审核" else "反馈处理",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         bottomBar = {
-            BlurredBar(backdrop) {
-                NavigationBar(color = barColor) {
-                    val tabs = listOf(
-                        Triple(0, "涂装审核", Icons.Rounded.Gavel to badges.modPendingSubmissions),
-                        Triple(1, "反馈处理", Icons.Rounded.Feedback to badges.modPendingFeedbacks),
-                    )
-                    tabs.forEach { (idx, label, iconAndBadge) ->
-                        val (iconVec, badgeCount) = iconAndBadge
-                        NavigationBarItem(
-                            modifier = Modifier.weight(1f),
-                            icon = iconVec,
-                            label = label,
-                            selected = selectedTab == idx,
-                            badge = if (badgeCount > 0) {
-                                { LiveryNumericBadge(count = badgeCount) }
-                            } else {
-                                null
-                            },
-                            onClick = { scope.launch { pagerState.animateScrollToPage(idx) } },
-                        )
-                    }
-                }
+            val navItems = remember(badges.modPendingSubmissions, badges.modPendingFeedbacks) {
+                listOf(
+                    GlassNavigationItem(
+                        icon = Icons.Rounded.Gavel,
+                        label = "涂装审核",
+                        badge = if (badges.modPendingSubmissions > 0) {
+                            { LiveryNumericBadge(count = badges.modPendingSubmissions) }
+                        } else {
+                            null
+                        },
+                    ),
+                    GlassNavigationItem(
+                        icon = Icons.Rounded.Feedback,
+                        label = "反馈处理",
+                        badge = if (badges.modPendingFeedbacks > 0) {
+                            { LiveryNumericBadge(count = badges.modPendingFeedbacks) }
+                        } else {
+                            null
+                        },
+                    ),
+                )
             }
+            StandardGlassBottomBar(
+                items = navItems,
+                selectedIndex = selectedTab,
+                onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                backdrop = backdrop,
+                maxWidth = 260.dp,
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -1611,22 +1610,15 @@ fun LiveryModerationDetailScreen(submissionId: String) {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "审核预览",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigateBack() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = "审核预览",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigateBack() })
+                },
+            )
         },
         bottomBar = {
             val current = sub

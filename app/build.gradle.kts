@@ -92,14 +92,18 @@ val gitSha: String = try {
 
 android {
     namespace = "tools.alamobile.mod"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "tools.alamobile.mod"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106220
-        versionName = "1.0.6 Beta 2"
+        versionCode = 106230
+        versionName = "1.0.6 Beta 3"
 
         // 构建指纹（见文件头注释）。日志环境块据此打出"这个包是什么时候、
         // 从哪个提交构建的"——版本号复用期间这是唯一的构建时间判据。
@@ -183,13 +187,13 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     kotlin {
         compilerOptions {
-            jvmTarget = JvmTarget.JVM_17
+            jvmTarget = JvmTarget.JVM_21
         }
     }
 
@@ -199,8 +203,8 @@ android {
         buildConfig = true
     }
 
-    // AGP 9.3.1 默认要 build-tools 36.0.0，本地只有 36.1.0；显式指定避免自动下载。
-    buildToolsVersion = "36.1.0"
+    // 对齐 KernelSU 与 miuix 0.9.5-rc06（AGP 9.5.3）。
+    buildToolsVersion = "37.0.0"
 
     // 本地只有 NDK 26.1.10909125；KernelSU 用 29.0.14206865，但我们的 native 代码
     // (pedal_hook.c / drs_hook.c / ala_core.c) 是纯 C，NDK 26 完全够用。
@@ -266,10 +270,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
-    // Navigation3
-    implementation(libs.androidx.navigation3.runtime)
+    // NavigationEvent
     implementation(libs.androidx.navigationevent.compose)
 
     // Kotlinx
@@ -277,10 +279,11 @@ dependencies {
 
     // miuix
     implementation(libs.miuix.ui)
-    implementation(libs.miuix.icons)
-    implementation(libs.miuix.navigation3.ui)
+    implementation(libs.miuix.icons.symbol)
+    implementation(libs.miuix.nav)
     implementation(libs.miuix.preference)
     implementation(libs.miuix.blur)
+    implementation(libs.miuix.glass)
 
     // Native hooks
     implementation(libs.shadowhook)

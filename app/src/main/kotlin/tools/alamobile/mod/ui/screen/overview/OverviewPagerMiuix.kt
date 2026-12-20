@@ -89,14 +89,14 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.MiuixPopupHost
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 
 /**
  * 照搬 KernelSU `HomePagerMiuix`（HomeMiuix.kt:81）结构：
@@ -116,8 +116,6 @@ fun OverviewPagerMiuix(
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = tools.alamobile.mod.ui.theme.LocalEnableBlur.current
     val backdrop = tools.alamobile.mod.ui.util.rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive) Color.Transparent else colorScheme.surface
 
     // EULA 启动门控：未同意当前版本协议时，在概览页 Scaffold popupHost 里先渲染 EULA 弹窗，
     // 优先级高于激活状态弹窗（NonRootConfirmDialog）。点「同意」后才放行激活弹窗。
@@ -191,15 +189,15 @@ fun OverviewPagerMiuix(
 
     Scaffold(
         topBar = {
-            tools.alamobile.mod.ui.util.BlurredBar(backdrop) {
-                Box {
-                    // TopAppBar 在底层，保持原有布局（含内部状态栏 inset 处理）不受影响。
-                    TopAppBar(
-                        color = barColor,
-                        title = "Ala Mobile Tool",
-                        scrollBehavior = scrollBehavior,
-                    )
-                    // 游戏版本检测胶囊：叠加在 TopAppBar 之上，位于大标题上方空白处，左端对齐。
+            Box {
+                // GlassTopAppBar 在底层，保持原有布局（含内部状态栏 inset 与渐进模糊）不受影响。
+                GlassTopAppBar(
+                    title = "Ala Mobile Tool",
+                    backdrop = backdrop,
+                    progressiveBlur = true,
+                    scrollBehavior = scrollBehavior,
+                )
+                // 游戏版本检测胶囊：叠加在 GlassTopAppBar 之上，位于大标题上方空白处，左端对齐。
                     if (coexistenceStatus != null) {
                         val fraction = scrollBehavior.state.collapsedFraction
                         val capsuleAlpha = remember { Animatable(1f) }
@@ -237,7 +235,6 @@ fun OverviewPagerMiuix(
                         }
                     }
                 }
-            }
         },
         popupHost = {
             // EULA 弹窗先于 MiuixPopupHost 渲染：zIndex 天然高于激活弹窗，
@@ -292,7 +289,7 @@ fun OverviewPagerMiuix(
                 modifier = Modifier
                     .fillMaxHeight()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollTopAppBar(scrollBehavior)
                     .nestedScroll(scrollBehavior.nestedScrollConnection)
                     .padding(horizontal = 12.dp),
                 contentPadding = innerPadding,

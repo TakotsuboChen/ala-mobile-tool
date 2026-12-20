@@ -54,9 +54,10 @@ class MainActivityViewModel(
     private fun readUiState(): MainActivityUiState {
         return MainActivityUiState(
             pageScale = prefs.getFloat("page_scale", 1f),
-            enableBlur = prefs.getBoolean("enable_blur", false),
-            enableFloatingBottomBar = prefs.getBoolean("enable_floating_bottom_bar", false),
-            enableFloatingBottomBarBlur = prefs.getBoolean("enable_floating_bottom_bar_blur", false),
+            // 模糊默认常开、不设用户开关；底栏使用 MIUIX 标准 GlassNavigationBar（非液态玻璃）。
+            enableBlur = true,
+            enableFloatingBottomBar = false,
+            enableFloatingBottomBarBlur = false,
             enableNavigationBadge = prefs.getBoolean("enable_navigation_badge", false),
             uiMode = UiMode.fromValue(prefs.getString("ui_mode", UiMode.DEFAULT_VALUE)!!),
             colorMode = prefs.getInt("color_mode", 0),
@@ -68,9 +69,6 @@ class MainActivityViewModel(
 
         val observedKeys = setOf(
             "page_scale",
-            "enable_blur",
-            "enable_floating_bottom_bar",
-            "enable_floating_bottom_bar_blur",
             "enable_navigation_badge",
             "ui_mode",
             "color_mode",
@@ -80,7 +78,7 @@ class MainActivityViewModel(
 
 data class MainActivityUiState(
     val pageScale: Float = 1f,
-    val enableBlur: Boolean = false,
+    val enableBlur: Boolean = true,
     val enableFloatingBottomBar: Boolean = false,
     val enableFloatingBottomBarBlur: Boolean = false,
     val enableNavigationBadge: Boolean = false,

@@ -37,26 +37,9 @@ jobs:
       - name: Set up Gradle (with build cache)
         uses: gradle/actions/setup-gradle@v6
 
-      # Google SDK 仓库未发布 platforms;android-37，但 GitHub runner 预装了
-      # android-37.0（ApiLevel=37，真 API 37 platform，Platform 17）。AGP 要求
-      # 目录名 android-37 + package.xml/source.properties 路径标识一致，所以
-      # 复制 android-37.0 → android-37 并改路径标识（symlink 会报 inconsistent location）。
-      - name: Ensure platforms;android-37 is available
+      - name: Install Android SDK Platform 37.2 and Build Tools 37.0.0
         run: |
-          if [ ! -d /usr/local/lib/android/sdk/platforms/android-37 ]; then
-            src=/usr/local/lib/android/sdk/platforms/android-37.0
-            dst=/usr/local/lib/android/sdk/platforms/android-37
-            if [ ! -d "$src" ]; then
-              echo "ERROR: $src not found, cannot proceed"
-              exit 1
-            fi
-            cp -r "$src" "$dst"
-            sed -i 's|Pkg.Path=platforms;android-37\.0|Pkg.Path=platforms;android-37|' "$dst/source.properties"
-            sed -i 's|AndroidVersion.ApiLevel=37\.0|AndroidVersion.ApiLevel=37|' "$dst/source.properties"
-            sed -i 's|path="platforms;android-37\.0"|path="platforms;android-37"|g' "$dst/package.xml"
-            sed -i 's|<api-level>37\.0</api-level>|<api-level>37</api-level>|g' "$dst/package.xml"
-            echo "Cloned $src → $dst and fixed path identifiers"
-          fi
+          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-37.2" "build-tools;37.0.0"
 
       - name: Install NDK 26.1.10909125
         run: |

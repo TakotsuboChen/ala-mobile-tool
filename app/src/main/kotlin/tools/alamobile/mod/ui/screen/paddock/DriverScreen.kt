@@ -72,7 +72,9 @@ import kotlinx.coroutines.withContext
 import tools.alamobile.mod.PaddockClient
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.StandardGlassBottomBar
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import tools.alamobile.mod.util.Logger
 import top.yukonga.miuix.kmp.basic.Card
@@ -81,22 +83,20 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.foundation.rememberScrollState
 
@@ -143,8 +143,6 @@ fun DriverScreen(userId: String) {
     //    **两处 `layerBackdrop`**——那才共用同一个 graphicsLayer 录制通道。
     //    本页只有内容层一处 `layerBackdrop`（下面 Column），故单实例正确。
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive) Color.Transparent else colorScheme.surface
     // 底栏点击切页用（animateScrollToPage 是 suspend）。
     val scope = rememberCoroutineScope()
 
@@ -312,46 +310,35 @@ fun DriverScreen(userId: String) {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    // ⚠️ 标题恒为「车手主页」，**不用用户名**（用户 2026-10-19 定案）：
-                    //    用户名已经在资料卡里以粗体显示，标题再放一遍是重复信息，
-                    //    且长昵称会把标题栏挤成省略号。
-                    title = "车手主页",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                // ⚠️ 标题恒为「车手主页」，**不用用户名**（用户 2026-10-19 定案）：
+                //    用户名已经在资料卡里以粗体显示，标题再放一遍是重复信息，
+                //    且长昵称会把标题栏挤成省略号。
+                title = "车手主页",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         bottomBar = {
-            BlurredBar(backdrop) {
-                NavigationBar(color = barColor) {
-                    DriverTab.entries.forEachIndexed { index, d ->
-                        NavigationBarItem(
-                            modifier = Modifier.weight(1f),
-                            icon = d.icon,
-                            label = d.label,
-                            selected = tab == index,
-                            onClick = {
-                                // 三个 tab 一视同仁：点击即切页（用户 2026-10-19 定案）。
-                                // 大奖赛是开发中占位页（页内已有「开发中，敬请期待！」），
-                                // 点击切过去与左滑到达行为一致——不能"点不动只能滑"，
-                                // 那会让底栏按钮看起来像失灵。
-                                scope.launch { pagerState.animateScrollToPage(index) }
-                            },
-                        )
-                    }
+            val navItems = remember {
+                DriverTab.entries.map { d ->
+                    GlassNavigationItem(icon = d.icon, label = d.label)
                 }
             }
+            StandardGlassBottomBar(
+                items = navItems,
+                selectedIndex = tab,
+                onSelect = { index ->
+                    // 三个 tab 一视同仁：点击即切页（用户 2026-10-19 定案）。
+                    scope.launch { pagerState.animateScrollToPage(index) }
+                },
+                backdrop = backdrop,
+                maxWidth = 340.dp,
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -451,7 +438,7 @@ private fun OverviewTab(
         modifier = Modifier
             .fillMaxHeight()
             .scrollEndHaptic()
-            .overScrollVertical()
+            .overScrollTopAppBar(scrollBehavior)
             .nestedScroll(scrollBehavior.nestedScrollConnection)
             .padding(horizontal = 12.dp),
         contentPadding = innerPadding,
@@ -835,7 +822,7 @@ private fun TimetrialTab(
             modifier = Modifier
                 .fillMaxHeight()
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollTopAppBar(scrollBehavior)
                 .nestedScroll(scrollBehavior.nestedScrollConnection)
                 .padding(horizontal = 12.dp),
             contentPadding = PaddingValues(

@@ -54,26 +54,22 @@ import tools.alamobile.mod.ui.screen.settings.SettingsPager
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.theme.LocalEnableFloatingBottomBar
 import tools.alamobile.mod.ui.theme.LocalEnableFloatingBottomBarBlur
-import tools.alamobile.mod.ui.theme.LocalEnableNavigationBadge
-import tools.alamobile.mod.ui.util.BlurredBar
 import tools.alamobile.mod.ui.util.GestureDirectionLockState
 import tools.alamobile.mod.ui.util.LocalGestureDirectionLock
+import tools.alamobile.mod.ui.util.StandardGlassBottomBar
 import tools.alamobile.mod.ui.util.blockScrollAxis
 import tools.alamobile.mod.ui.util.gestureDirectionLockObserver
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import tools.alamobile.mod.ui.util.rememberContentReady
 import tools.alamobile.mod.ui.viewmodel.MainPagerConfig
 import androidx.compose.foundation.gestures.Orientation
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
 /**
  * 照搬 KernelSU `MainActivity.kt:226-411` MainScreen + MainScreenBackHandler。
@@ -140,14 +136,6 @@ fun MainScreen(
     val loginGateActive = gateLocked && !paddockUiState.loggedIn
 
     val blurBackdrop = rememberBlurBackdrop(enableBlur)
-
-    // 外层 backdrop：给底栏 BlurredBar 用，同时包裹整个 pager。
-    // 与 KernelSU MainActivity.kt:282-285 对齐。
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    val backdrop = rememberLayerBackdrop {
-        drawRect(surfaceColor)
-        drawContent()
-    }
 
     val settledPage = mainPagerState.pagerState.settledPage
     LaunchedEffect(settledPage) {
@@ -251,8 +239,6 @@ fun MainScreen(
                     .then(if (blurBackdrop != null) Modifier.layerBackdrop(blurBackdrop) else Modifier)
             ) {
                 HorizontalPager(
-                    modifier = Modifier
-                        .then(if (enableFloatingBottomBar && enableFloatingBottomBarBlur) Modifier.layerBackdrop(backdrop) else Modifier),
                     state = mainPagerState.pagerState,
                     beyondViewportPageCount = if (contentReady) MainPagerConfig.LAST_PAGE_INDEX else 0,
                     overscrollEffect = null,
@@ -291,36 +277,31 @@ fun MainScreen(
             }
         } else {
             val bottomBar = @Composable {
-                Box(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    BlurredBar(blurBackdrop) {
-                        NavigationBar(
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            color = if (blurBackdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
-                        ) {
-                            BottomBarDestination.entries.forEachIndexed { index, destination ->
-                                NavigationBarItem(
-                                    modifier = Modifier.weight(1f),
-                                    icon = destination.icon,
-                                    label = destination.label,
-                                    selected = mainPagerState.selectedPage == index,
-                                    badge = if (destination == BottomBarDestination.Configure && liveryBadges.totalMine > 0) {
-                                        { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.totalMine) }
-                                    } else {
-                                        null
-                                    },
-                                    // 登录门控激活：只允许点围场页（其他页拦截）。
-                                    onClick = {
-                                        if (!loginGateActive || index == MainPagerConfig.PADDOCK_PAGE_INDEX) {
-                                            mainPagerState.animateToPage(index)
-                                        }
-                                    },
-                                )
-                            }
-                        }
+                val navItems = remember(liveryBadges.totalMine) {
+                    BottomBarDestination.entries.map { destination ->
+                        GlassNavigationItem(
+                            icon = destination.icon,
+                            label = destination.label,
+                            badge = if (destination == BottomBarDestination.Configure && liveryBadges.totalMine > 0) {
+                                { tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = liveryBadges.totalMine) }
+                            } else {
+                                null
+                            },
+                        )
                     }
                 }
+                StandardGlassBottomBar(
+                    items = navItems,
+                    selectedIndex = mainPagerState.selectedPage,
+                    onSelect = { index ->
+                        // 登录门控激活：只允许点围场页（其他页拦截）。
+                        if (!loginGateActive || index == MainPagerConfig.PADDOCK_PAGE_INDEX) {
+                            mainPagerState.animateToPage(index)
+                        }
+                    },
+                    backdrop = blurBackdrop,
+                    maxWidth = 400.dp,
+                )
             }
 
             Scaffold(

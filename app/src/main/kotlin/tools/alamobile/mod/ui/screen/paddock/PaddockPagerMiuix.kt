@@ -68,7 +68,8 @@ import tools.alamobile.mod.ui.PaddockGuideDialog
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import tools.alamobile.mod.ui.viewmodel.PaddockViewModel
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -82,16 +83,14 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import androidx.compose.material.icons.rounded.ChevronRight
 
 /**
  * 围场页：未登录只显示"通行证核验"（登录/注册并排）；
@@ -113,8 +112,6 @@ fun PaddockPagerMiuix(
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val blurActive = backdrop != null
-    val barColor = if (blurActive) Color.Transparent else colorScheme.surface
     val clipboard = LocalClipboardManager.current
     val navigator = LocalNavigator.current
     val context = LocalContext.current
@@ -128,13 +125,12 @@ fun PaddockPagerMiuix(
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "围场",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            GlassTopAppBar(
+                title = "围场",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -147,7 +143,7 @@ fun PaddockPagerMiuix(
                     modifier = Modifier
                         .fillMaxHeight()
                         .scrollEndHaptic()
-                        .overScrollVertical()
+                        .overScrollTopAppBar(scrollBehavior)
                         .nestedScroll(scrollBehavior.nestedScrollConnection)
                         .padding(horizontal = 12.dp),
                     contentPadding = innerPadding,
@@ -304,7 +300,7 @@ private fun PaddockContent(
                 if (uiState.userId.isNotEmpty()) {
                     Image(
                         modifier = Modifier.size(width = 10.dp, height = 16.dp),
-                        imageVector = MiuixIcons.Basic.ArrowRight,
+                        imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
                         colorFilter = ColorFilter.tint(colorScheme.onSurfaceVariantActions),
                     )

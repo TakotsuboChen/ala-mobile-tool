@@ -103,7 +103,8 @@ import tools.alamobile.mod.livery.MarketPackSummary
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
-import tools.alamobile.mod.ui.util.BlurredBar
+import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.StandardGlassBottomBar
 import tools.alamobile.mod.ui.util.isContainerLandscape
 import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
@@ -115,8 +116,6 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -124,8 +123,9 @@ import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
@@ -470,7 +470,6 @@ fun LiveryMainScreen() {
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
-    val barColor = if (backdrop != null) Color.Transparent else colorScheme.surface
 
     val vm: LiveryMainViewModel = viewModel { LiveryMainViewModel() }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { LiveryBottomTab.entries.size })
@@ -503,43 +502,38 @@ fun LiveryMainScreen() {
 
     Scaffold(
         topBar = {
-            BlurredBar(backdrop) {
-                TopAppBar(
-                    title = "涂装",
-                    color = barColor,
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .clickable { navigator.pop() },
-                            contentDescription = "返回",
-                        )
-                    },
-                )
-            }
+            GlassTopAppBar(
+                title = "涂装",
+                backdrop = backdrop,
+                progressiveBlur = true,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassBackIconButton(onClick = { navigator.pop() })
+                },
+            )
         },
         bottomBar = {
-            BlurredBar(backdrop) {
-                NavigationBar(color = barColor) {
-                    LiveryBottomTab.entries.forEachIndexed { idx, tab ->
-                        val badgeCount = if (tab == LiveryBottomTab.MINE) badges.totalMine else 0
-                        NavigationBarItem(
-                            modifier = Modifier.weight(1f),
-                            icon = tab.icon,
-                            label = tab.label,
-                            selected = selectedTab == idx,
-                            badge = if (badgeCount > 0) {
-                                { LiveryNumericBadge(count = badgeCount) }
-                            } else {
-                                null
-                            },
-                            onClick = { scope.launch { pagerState.animateScrollToPage(idx) } },
-                        )
-                    }
+            val navItems = remember(badges.totalMine) {
+                LiveryBottomTab.entries.map { tab ->
+                    val badgeCount = if (tab == LiveryBottomTab.MINE) badges.totalMine else 0
+                    GlassNavigationItem(
+                        icon = tab.icon,
+                        label = tab.label,
+                        badge = if (badgeCount > 0) {
+                            { LiveryNumericBadge(count = badgeCount) }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
+            StandardGlassBottomBar(
+                items = navItems,
+                selectedIndex = selectedTab,
+                onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                backdrop = backdrop,
+                maxWidth = 260.dp,
+            )
         },
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
@@ -704,152 +698,145 @@ private fun LiveryMarketTab(
         vm.loadMore(context)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = innerPadding.calculateTopPadding()),
-    ) {
-        // 第 1 行：搜索框 + 右侧筛选按钮（钉在 PullToRefresh 之外）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    // 网格铺满顶栏与底栏背后，使涂装卡片滑动时能穿透进入 GlassTopAppBar 渐进模糊与 GlassNavigationBar 模糊层。
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val emptyMinHeight = (maxHeight - innerPadding.calculateTopPadding() - innerPadding.calculateBottomPadding() - 80.dp)
+            .coerceAtLeast(220.dp)
+        PullToRefresh(
+            modifier = Modifier.fillMaxSize(),
+            isRefreshing = vm.isRefreshing,
+            onRefresh = { vm.refresh(context) },
+            refreshTexts = LIVERY_REFRESH_TEXTS,
+            contentPadding = PaddingValues(top = innerPadding.calculateTopPadding()),
+            topAppBarScrollBehavior = scrollBehavior,
         ) {
-            TextField(
-                value = vm.searchInput,
-                onValueChange = { vm.searchInput = it },
-                modifier = Modifier.weight(1f),
-                label = "搜索涂装",
-                singleLine = true,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        modifier = Modifier.padding(start = 12.dp, end = 6.dp).size(18.dp),
-                    )
-                },
-                trailingIcon = {
-                    if (vm.searchInput.isNotEmpty()) {
-                        IconButton(onClick = { vm.searchInput = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(gridColumns),
+                state = gridState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollEndHaptic()
+                    .overScrollVertical()
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = innerPadding.calculateTopPadding() + 4.dp,
+                    bottom = innerPadding.calculateBottomPadding() + 16.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                overscrollEffect = null,
+            ) {
+                // 第 1 行：搜索框 + 右侧筛选按钮（随网格滚动收进顶栏模糊背面，让涂装卡片直接透出顶栏）。
+                item(key = "search_bar", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextField(
+                            value = vm.searchInput,
+                            onValueChange = { vm.searchInput = it },
+                            modifier = Modifier.weight(1f),
+                            label = "搜索涂装",
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(start = 12.dp, end = 6.dp).size(18.dp),
+                                )
+                            },
+                            trailingIcon = {
+                                if (vm.searchInput.isNotEmpty()) {
+                                    IconButton(onClick = { vm.searchInput = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "清空", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val trimmed = vm.searchInput.trim()
+                                    if (trimmed != vm.committedQuery) {
+                                        val wasSearching = vm.committedQuery.isNotBlank()
+                                        val nowSearching = trimmed.isNotBlank()
+                                        vm.committedQuery = trimmed
+                                        if (wasSearching != nowSearching) {
+                                            vm.sortIdx = 0
+                                        }
+                                    }
+                                },
+                            ),
+                        )
+                        IconButton(
+                            onClick = {
+                                draftSort = vm.sortIdx
+                                draftType = vm.typeIdx
+                                draftYear = vm.yearIdx
+                                draftEra = vm.eraIdx
+                                filterMounted = true
+                                filterShow = true
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colorScheme.surfaceContainer),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = "筛选条件",
+                                tint = colorScheme.onSurface,
+                            )
                         }
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        val trimmed = vm.searchInput.trim()
-                        if (trimmed != vm.committedQuery) {
-                            val wasSearching = vm.committedQuery.isNotBlank()
-                            val nowSearching = trimmed.isNotBlank()
-                            vm.committedQuery = trimmed
-                            if (wasSearching != nowSearching) {
-                                vm.sortIdx = 0
-                            }
+                }
+                if (vm.loading && vm.items.isEmpty()) {
+                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(emptyMinHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            InfiniteProgressIndicator()
                         }
-                    },
-                ),
-            )
-            IconButton(
-                onClick = {
-                    draftSort = vm.sortIdx
-                    draftType = vm.typeIdx
-                    draftYear = vm.yearIdx
-                    draftEra = vm.eraIdx
-                    filterMounted = true
-                    filterShow = true
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colorScheme.surfaceContainer),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FilterList,
-                    contentDescription = "筛选条件",
-                    tint = colorScheme.onSurface,
-                )
-            }
-        }
-
-        // 自适应涂装市场网格展示（手机 2 列；平板横屏 6 列 / 竖屏 4 列）
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            val emptyMinHeight = (maxHeight - 16.dp).coerceAtLeast(220.dp)
-            PullToRefresh(
-                modifier = Modifier.fillMaxSize(),
-                isRefreshing = vm.isRefreshing,
-                onRefresh = { vm.refresh(context) },
-                refreshTexts = LIVERY_REFRESH_TEXTS,
-                topAppBarScrollBehavior = scrollBehavior,
-            ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(gridColumns),
-                    state = gridState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .scrollEndHaptic()
-                        .overScrollVertical()
-                        .nestedScroll(scrollBehavior.nestedScrollConnection),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 4.dp,
-                        bottom = innerPadding.calculateBottomPadding() + 16.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    overscrollEffect = null,
-                ) {
-                    if (vm.loading && vm.items.isEmpty()) {
-                        item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                    }
+                } else if (vm.errorMsg != null && vm.items.isEmpty()) {
+                    item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                        LiveryEmptyState(
+                            message = vm.errorMsg ?: "加载失败",
+                            color = colorScheme.error,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(emptyMinHeight),
+                        )
+                    }
+                } else if (vm.items.isEmpty()) {
+                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        LiveryEmptyState(
+                            message = "暂无匹配的涂装",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(emptyMinHeight),
+                        )
+                    }
+                } else {
+                    items(vm.items, key = { it.id }) { pack ->
+                        MarketPackCard(pack = pack, onClick = { onOpenDetail(pack.id) })
+                    }
+                    if (vm.loadingMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(emptyMinHeight),
+                                    .padding(12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 InfiniteProgressIndicator()
-                            }
-                        }
-                    } else if (vm.errorMsg != null && vm.items.isEmpty()) {
-                        item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
-                            LiveryEmptyState(
-                                message = vm.errorMsg ?: "加载失败",
-                                color = colorScheme.error,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(emptyMinHeight),
-                            )
-                        }
-                    } else if (vm.items.isEmpty()) {
-                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                            LiveryEmptyState(
-                                message = "暂无匹配的涂装",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(emptyMinHeight),
-                            )
-                        }
-                    } else {
-                        items(vm.items, key = { it.id }) { pack ->
-                            MarketPackCard(pack = pack, onClick = { onOpenDetail(pack.id) })
-                        }
-                        if (vm.loadingMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    InfiniteProgressIndicator()
-                                }
                             }
                         }
                     }

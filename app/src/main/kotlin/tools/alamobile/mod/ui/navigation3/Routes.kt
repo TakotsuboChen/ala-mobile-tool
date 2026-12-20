@@ -1,7 +1,7 @@
 package tools.alamobile.mod.ui.navigation3
 
 import android.os.Parcelable
-import androidx.navigation3.runtime.NavKey
+import top.yukonga.miuix.kmp.nav.core.NavKey
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 
@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
  * - 三个 page 作为 NavKey 供 entryProvider 映射（实际渲染由 pager 驱动，这里用于二级页面 push）
  * - `About` 是独立的二级页面
  */
+@Serializable
 sealed interface Route : NavKey, Parcelable {
     @Parcelize
     @Serializable

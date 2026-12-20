@@ -12,13 +12,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
  */
 val LocalColorMode = staticCompositionLocalOf { 0 }
 
-/** 是否启用顶栏/底栏毛玻璃。照搬 KernelSU：默认 false，由 ViewModel 从配置读取后 provide。 */
-val LocalEnableBlur = staticCompositionLocalOf { false }
+/** 是否启用顶栏/底栏毛玻璃与渐进模糊（2026-12-20 定案默认开启，无开关）。 */
+val LocalEnableBlur = staticCompositionLocalOf { true }
 
-/** 是否启用浮动底栏。照搬 KernelSU。 */
+/** 是否启用浮动液态玻璃底栏（2026-12-20 定案切回 MIUIX 标准 GlassNavigationBar，关闭液态玻璃）。 */
 val LocalEnableFloatingBottomBar = staticCompositionLocalOf { false }
 
-/** 浮动底栏是否启用模糊。照搬 KernelSU。 */
+/** 浮动底栏是否启用模糊（配合 LocalEnableFloatingBottomBar=false 保持关闭）。 */
 val LocalEnableFloatingBottomBarBlur = staticCompositionLocalOf { false }
 
 /** 是否启用底栏角标。照搬 KernelSU。Ala Mobile 无角标需求，默认 false。 */
