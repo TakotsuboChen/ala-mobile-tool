@@ -63,7 +63,7 @@
 |---|---|
 | `VersionGate.kt` & `NPatchVersionGate.kt` | `SUPPORTED_COEX_FIX = 1`；`SUPPORTED_NPATCH_VERSION_CODE = 875L`；`evaluateNPatchGate` 校验 `frameworkName=="NPatch"` + `875` + `PROP_BUILTIN_EXTERNAL` + 游戏 Manifest `npatch` meta `builtinExternalModule`；移除 `top.nkbe.npatch` 查询与 `ManagerVerdict` |
 | `GameVersionChecker.kt` & `LsposedStatus.kt` | 删除 `NPatchManagerStatus`/`checkNPatchManagerStatus`；新增 `isBuiltinNPatchGameInstalled(context)` 结合 `VersionGate` 与 `readBuiltinNPatchMeta` 自动判定 `Status.NONROOT`；移除 `LSPOSED`、service 绑定、`confirmNonRoot` 及 `nonroot_confirmed.flag` |
-| `OverviewPagerMiuix.kt` & `VersionCapsule.kt` & `SettingsPagerMiuix.kt` & `LoginGateCoordinator.kt` | 删除 `NPatchCapsule`、`NonRootConfirmDialog`、`activationPending` 及设置页「清除激活标记」；**保留现有 NPatch 激活卡片样式与文案**（检测到 `8.1.0 Fix 1` 内置版自动显示绿色「已激活 / 模块已通过 NPatch 免 Root 框架加载」） |
+| `OverviewPagerMiuix.kt` & `SettingsPagerMiuix.kt` & `LoginGateCoordinator.kt` | 删除 `NPatchCapsule`、`NonRootConfirmDialog`、`activationPending` 及设置页「清除激活标记」；**2026-12-20 更新**：顶部 `VersionCapsule`（原 `VersionCapsule.kt`）已移除并统一合并至 `ActivationCard` 7 态卡片（检测中 / 已适配 / 未安装 / 游戏需更新 / 模块需更新 / 未适配 / 框架不兼容） |
 | `App.kt` & `ModConfig.kt` & `PaddockClient.kt` & `AlaMobileModule.kt` & `AndroidManifest.xml` & `ConfigProvider.kt` & `NativeBridge.kt` | 移除 `libxposed-service`、`App.xposedService`/`liveServices`/`bindNpatchRemoteService`、`remoteConfigReader`/`remoteTokenReader` 与 `top.nkbe.npatch` `<queries>`；`ConfigProvider` 使用 `${applicationId}.config` 实现 release/.dev 共存；`NativeBridge.resolveModuleApkPath` 增加 `moduleApkPathHint` 兜底并统一 `forceLoad` 路径解析 |
 
 ---
