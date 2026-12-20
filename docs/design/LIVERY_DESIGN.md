@@ -83,6 +83,8 @@
 - **`[X]` 在持有 `pgxpool` 事务 `tx` 期间调用需另借 `pool` 连接的辅助函数**：`model/db.go` `MaxConns=12`，12 并发 `POST /packs/:id/download` 会引发全池自死锁直到 120s context 超时 `500`；已将该类读取移至 `tx.Commit()` 之后。
 - **`[X]` 在运行期刷新车贴时清空 `_MainTex` 或不还原 `carModifier.Start` 头盔快照直接切回原厂**：游戏实际读取 `"_MainTex1"` + `"_BumpMap1"`（GOT 实证 `0x3735650`/`0x3739ff8`），清空 `_MainTex` 会继续命中 `sharedMaterialsManager` 早期跳过分支；赛中原厂头盔资产在替换后即被丢弃，不提前以 `GCHandle` 固定快照就无法运行期还原。
 - **`[X]` 不比对 `st_ino` 或在 `UnityMain` 每帧轮询 FUSE `stat()`**：原子替换写若碰巧秒级同 `mtime`+同长度会漏刷新，加 `st_ino` 并配合 `ACTION_LIVERY_UPDATE` 广播 + 单次切前台焦点复检即可兼顾零漏检与零卡顿。
+- **`[X]` 在 `isApprovedHistory == true` 时拿更新后的 `liveItems` 当 `old_preview_url` 对比，或审核通过合并时直接删除旧 `preview_key`**：会导致有 `flag_overrides` 的新增槽位（如 `2026 美国特涂` `01a28f71`）与自己撞车误标「替换 | 长按进行对比」且长按无画面变化，或无 `flag_overrides` 的替换槽位（如 `2026 常规涂装` `01a28f70`）误标「新增」并永久丢失历史对比能力。正确做法：仅删大体积旧 `.aliv` `blob_key`，永久保留旧 `256×256` `preview_key` 并固化快照（详见 §5）。
+- **`[X]` 在 `LiveryDownloadsScreen` 更新完单卡后立即按 `hasUpdate` 重排列表**：`LazyListState` 会锚定 `firstVisibleItemKey` 跟随刚更新完的卡片瞬间滚到列表底部；须冻结 `displayOrder`（仅首次加载与下拉刷新重排）。
 
 ---
 
@@ -94,4 +96,9 @@
   - **迁移 `0029`–`0032`**：个性化推荐排序信号与算法（无搜索默认「推荐 / 下载量 / 更新时间」，有搜索默认「相关性 / 下载量 / 更新时间」）、Bot 新人提醒与待审半小时定时播报、1950–2026 官方中文涂装车队与车手名录（`f1_history_zh.json` 双端同源）、每月免费基础流量 `200MB → 120MB` 并一次性清零 `user_livery_quota_usage.used_bytes`（保留 `user_livery_sponsor_grants` 与 `+20MB` 机制）。
   - **模型/涂装车队与头盔车手规则**：除 2026/2023 外分离模型车队与涂装车队（已配对涂装车队在其他车队隐藏）；有图的头盔槽位图片正下方显示原生 `LiveryCompactSlotDropdown` 必填车手（空槽位或未选涂装车队时完全隐藏），预览直显车手头盔名。
   - **审核历史与变更展示**：审核与反馈均支持切换「待处理 / 历史记录」并分行展示时间、人员；`change_status` 拆分为 `updated_flags`（真实材质变更才开长按对比并刷新左下角材质）与 `updated_meta`（仅改车队/车手元数据，不在图片上叠角标），旧→新内容直接显示在对应字段处（车队副标题与头盔图正下方省略冗余前缀并保持四宫格齐平）；全部红点通过 `totalMine` 外溢至底栏「配置」。
-  - **待验证 `[?]`**：`LiveryMainScreen` 个性化推荐在真实多用户活跃数据下的点击/下载转化观察；审核历史 `updated_meta`/`updated_flags` 与四宫格对齐在 `MEIZU_20` 新装 `1.0.6 Beta 2` 上的最终目视确认。
+  - **`2026-12-20` 下午演进（`paddock-api:2.0.0-liveries31` + `1.0.6 Beta 2` 增量构建） `[V]`**：
+  - **审核历史快照与旧预览图永久保留**：`model.StagedSubmissionItem` 新增 `change_status`、`approved_preview_key`/`backend`、`old_preview_key`/`backend`、`old_paint_metallic`/`old_finish_matte`、`old_display_team_name`/`old_driver_name`；`DeletedSlotSnapshot` 记录被删槽位元数据与 `preview_key`/`backend`。审核通过合并仅删除旧 `.aliv` `blob_key`、保留 `256×256` 旧 `preview_key`（独立 `removedPrevKeys` 集合维持封面回退判断），并在 `staged` 分支统一输出 `old_driver_name`/`driver_changed` 与 `old_display_team_name`/`display_team_changed`；`MobileLiverySubmissionPreviewGet` 与 `buildModMergedSlots` 在历史已通过单优先锁定 `approved_preview_key`。
+  - **存量历史回填**：已核实 CDN 四张旧图 `01a24ae5-*_1.jpg` 均 `HTTP 200` 且与 `_3.jpg` SHA-256 互换，精确回填 `01a28f70`（`2026 常规涂装` 马丁/迈凯伦四头盔 `replaced` + 旧图 + 旧车手名）与 `01a28f71`（`2026 美国特涂` 两新增 `helmet_2` `added` + `approved_preview_key`；被删 `1:15:helmet_1` / `1:19:helmet_1` 旧图已被旧代码删掉，显示红色「移除」占位）。
+  - **「涂装编辑」与下载车手名同步**：`/v1/liveries/packs/:id/download` 及本地 `DownloadedSlotRecord`/`EquippedSlotRecord` 补齐 `driver_id`/`driver_name`；`LiveryEditScreen.kt`（底栏「涂装编辑」）槽位卡片与弹窗标题改为 `slotDisplayLabel(slotType, driverName)`，缺车手名时按 `packId` 自动 `fetchPackDetail` → `syncPackDriverMeta` 补写本地缓存免重下。
+  - **「我的下载」与历史文案**：`LiveryDownloadsScreen.kt` 冻结 `displayOrder` 防重排闪现、补充卡片过渡动画与顶部蓝色满宽「全部更新」；审核/问题历史卡片及详情统一为 `上传者/反馈者 → 提交时间 → 审核人/处理人 → 审核时间/处理时间 → 简介/问题描述/审核备注`；入群欢迎语更新且收到 `"我知道了"` 后直接引用用户该条 `msgID` 回复 `"新人提醒已消除。"`；账号设置 `AccountSettingsScreen.kt` 修正 `daysText` 拼接多余空格。
+  - **待验证 `[?]`**：`MEIZU_20` 新装 APK 上目视复核「我的下载」全部更新动画、`LiveryEditScreen` 车手头盔标题、`01a28f70` 四头盔长按对比与 `旧车手 → 新车手`、`01a28f71` 两新增两移除、群内新人欢迎语及 `"新人提醒已消除。"`。

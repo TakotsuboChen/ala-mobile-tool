@@ -194,7 +194,7 @@
 | [`design/TC_LEVEL_DESIGN.md`](design/TC_LEVEL_DESIGN.md) | 活跃 | TC 档位调节设计 |
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
 | [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨 `8.1.0 Fix 3`）：零清单直载 `AlaMobileModule`（已清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器不可见）、`InstanceMode` 实例隔离、`:npatch_splash` 1s 自退出、`Takotsubo.jks` 原签名覆盖及暂移 `f1_pu_banks.aeng` 瘦身 |
-| [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 本地直读编辑 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 原创撤回与裁决 / `.aliv` 内存解密 + C `liblivery-png.so`）：40/44 槽位、1950–2026 赛历、PG `0018`–`0026`、`256×256` 预览 |
+| [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 本地直读编辑 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 审核历史快照保留旧预览图与车手差值 / 下载同步 `driver_name` / 我的下载防跳位与全部更新 / `.aliv` 内存解密 + C `liblivery-png.so`） |
 | [`design/LIVERY_CDN_RESEARCH.md`](design/LIVERY_CDN_RESEARCH.md) | 活跃 | **涂装市场低成本存储与 CDN 分发研究**（Cloudflare R2 + EdgeOne 上线 `publishing` ~23–25 VIP 预热与熔断 + 平时 `6` 个三网跨大区核心 L2 锚点纯完整 `GET` 双轨保活 + `3 GiB` 有界 `?proxy=1` 热备、`liveries19` & `liveries29` 实测） |
 
 ### 归档（`archive/`）
