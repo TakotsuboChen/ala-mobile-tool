@@ -28,8 +28,8 @@ static volatile int g_replace_music_enabled = 0;
 static volatile time_t g_last_update_time = 0;
 
 // AudioSource.set_volume 函数指针（从 libil2cpp.so 按 RVA 解析）
-// 签名：void set_volume(AudioSource* this, float value);
-typedef void (*set_volume_func_t)(void *audio_source, float value);
+// 签名：void UnityEngine.AudioSource::set_volume(AudioSource* this, float value, MethodInfo* mi);
+typedef void (*set_volume_func_t)(void *audio_source, float value, void *method_info);
 static set_volume_func_t g_set_volume = NULL;
 
 // handleMusicVolume.Update() 原始函数指针
@@ -76,7 +76,7 @@ static void hook_update(void *this_ptr) {
         // handleMusicVolume 的 asc 字段偏移 0x20（AudioSource 实例指针）
         void *audio_source = *(void **)((uint8_t *)this_ptr + 0x20);
         if (audio_source) {
-            g_set_volume(audio_source, 0.0f);
+            g_set_volume(audio_source, 0.0f, NULL);
         }
     }
 }
@@ -88,7 +88,7 @@ static void hook_start(void *this_ptr) {
     if (g_replace_music_enabled && g_set_volume) {
         void *audio_source = *(void **)((uint8_t *)this_ptr + 0x20);
         if (audio_source) {
-            g_set_volume(audio_source, 0.0f);
+            g_set_volume(audio_source, 0.0f, NULL);
         }
     }
     LOGI("Music hook: handleMusicVolume.Start() detected — in main menu");

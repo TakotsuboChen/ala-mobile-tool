@@ -11,6 +11,7 @@
 #include "drs_hook.h"
 #include "overtake_hook.h"
 #include "next_lap_hook.h"
+#include "pause_menu_hook.h"
 #include "steer_limit_hook.h"
 #include "fps_unlock_hook.h"
 #include "unlock_hook.h"
@@ -880,4 +881,40 @@ Java_tools_alamobile_mod_NativeBridge_isIl2CppLoaded(JNIEnv *env, jclass clazz) 
     int found = 0;
     dl_iterate_phdr(find_il2cpp_phdr_cb, &found);
     return found ? JNI_TRUE : JNI_FALSE;
+}
+
+// 赛道内暂停菜单全模式保留「返回主菜单」选项（含计时赛直返主菜单与成绩自动保存）。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initPauseMenu(JNIEnv *env, jclass clazz,
+                                                    jboolean enable_always_show,
+                                                    jlong pause_handler_start,
+                                                    jlong pause_handler_main_menu,
+                                                    jlong odometer_to_main_menu,
+                                                    jlong odometer_check_save_ta,
+                                                    jlong go_set_active,
+                                                    jlong go_get_active_self,
+                                                    jlong audio_listener_set_volume,
+                                                    jint to_main_menu_btn_field) {
+    (void) env;
+    (void) clazz;
+    pause_menu_hook_config_t cfg = {
+        .enable_always_show_main_menu = (enable_always_show == JNI_TRUE),
+        .pause_handler_start_offset = (uintptr_t) pause_handler_start,
+        .pause_handler_main_menu_offset = (uintptr_t) pause_handler_main_menu,
+        .odometer_to_main_menu_offset = (uintptr_t) odometer_to_main_menu,
+        .odometer_check_and_save_ta_offset = (uintptr_t) odometer_check_save_ta,
+        .game_object_set_active_offset = (uintptr_t) go_set_active,
+        .game_object_get_active_self_offset = (uintptr_t) go_get_active_self,
+        .audio_listener_set_volume_offset = (uintptr_t) audio_listener_set_volume,
+        .to_main_menu_button_field = (int) to_main_menu_btn_field,
+    };
+    return pause_menu_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setPauseMenuActive(JNIEnv *env, jclass clazz,
+                                                         jboolean active) {
+    (void) env;
+    (void) clazz;
+    pause_menu_set_active(active == JNI_TRUE);
 }

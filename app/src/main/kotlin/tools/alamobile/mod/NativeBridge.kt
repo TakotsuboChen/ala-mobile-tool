@@ -333,6 +333,28 @@ object NativeBridge {
     external fun setProtectNextLap(active: Boolean)
 
     /**
+     * 赛道内暂停菜单全模式保留「返回主菜单」选项 hooks 安装。
+     * 覆盖 pauseHandler.Start（解除计时赛隐藏）、pauseHandler.MainMenu 与
+     * odometerHandler.toMainMenu（计时赛先保存已跑圈速再直返主菜单 Garage_Baked）。
+     */
+    @JvmStatic
+    external fun initPauseMenu(
+        enableAlwaysShowMainMenu: Boolean,
+        pauseHandlerStart: Long,
+        pauseHandlerMainMenu: Long,
+        odometerToMainMenu: Long,
+        odometerCheckAndSaveTa: Long,
+        gameObjectSetActive: Long,
+        gameObjectGetActiveSelf: Long,
+        audioListenerSetVolume: Long,
+        toMainMenuButtonField: Int
+    ): Boolean
+
+    /** 运行时开关暂停菜单返回主菜单修复（门控撤权时调用，不重装 hook）。 */
+    @JvmStatic
+    external fun setPauseMenuActive(active: Boolean)
+
+    /**
      * 解除最大转向角度限制 hooks 安装（不动 init() 参数签名，与 initNextLap 同模式）。
      *
      * hook `IRDSWheel.SetMaxSteeringAngle(float)` —— 游戏运行期改写"最大转向角"
@@ -799,6 +821,37 @@ object NativeBridge {
     fun setProtectNextLapSafe(active: Boolean) {
         if (!isAvailable) return
         try { setProtectNextLap(active) } catch (e: Throwable) { Logger.w(TAG, "setProtectNextLap failed", e) }
+    }
+
+    /**
+     * 赛道内暂停菜单全模式保留「返回主菜单」hooks 安装安全包装。
+     */
+    @JvmStatic
+    fun initPauseMenuSafe(enableAlwaysShowMainMenu: Boolean): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initPauseMenu(
+                enableAlwaysShowMainMenu = enableAlwaysShowMainMenu,
+                pauseHandlerStart = OffsetTable.PAUSE_HANDLER_START,
+                pauseHandlerMainMenu = OffsetTable.PAUSE_HANDLER_MAIN_MENU,
+                odometerToMainMenu = OffsetTable.ODOMETER_HANDLER_TO_MAIN_MENU,
+                odometerCheckAndSaveTa = OffsetTable.ODOMETER_HANDLER_CHECK_AND_SAVE_TA,
+                gameObjectSetActive = OffsetTable.UNITY_GAME_OBJECT_SET_ACTIVE,
+                gameObjectGetActiveSelf = OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_SELF,
+                audioListenerSetVolume = OffsetTable.UNITY_AUDIO_LISTENER_SET_VOLUME,
+                toMainMenuButtonField = OffsetTable.PAUSE_HANDLER_TO_MAIN_MENU_BUTTON_FIELD.toInt()
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initPauseMenu failed", e)
+            false
+        }
+    }
+
+    /** 运行时同步暂停菜单返回主菜单修复开关（ForceUpdateGate 撤权时关停）。 */
+    @JvmStatic
+    fun setPauseMenuActiveSafe(active: Boolean) {
+        if (!isAvailable) return
+        try { setPauseMenuActive(active) } catch (e: Throwable) { Logger.w(TAG, "setPauseMenuActive failed", e) }
     }
 
     /**

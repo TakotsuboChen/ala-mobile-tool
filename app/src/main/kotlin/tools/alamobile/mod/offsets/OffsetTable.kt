@@ -45,6 +45,14 @@ object OffsetTable {
     // ── 禁止删除下一圈成绩（next_lap_hook）─────────────────────────────────
     const val ODOMETER_HANDLER_INVALIDATE_LAP: Long = 0x1A84BECL
 
+    // ── 赛道内暂停菜单全模式保留「返回主菜单」（pause_menu_hook）─────────────
+    const val PAUSE_HANDLER_START: Long = 0x1A9EB6CL
+    const val PAUSE_HANDLER_MAIN_MENU: Long = 0x1A9EEC4L
+    const val PAUSE_HANDLER_TO_MAIN_MENU_BUTTON_FIELD: Long = 0x38L
+    const val ODOMETER_HANDLER_TO_MAIN_MENU: Long = 0x1A823F4L
+    const val ODOMETER_HANDLER_CHECK_AND_SAVE_TA: Long = 0x1A785B8L
+    const val UNITY_AUDIO_LISTENER_SET_VOLUME: Long = 0x33137A4L
+
     // ── 解除最大转向角度限制（steer_limit_hook）─────────────────────────────
     const val IRDS_WHEEL_SET_MAX_STEERING_ANGLE: Long = 0x1793588L
     const val IRDS_WHEEL_MAX_STEERING_ANGLE: Long = 0x90L
@@ -97,8 +105,10 @@ object OffsetTable {
     // Music / Main Menu (handleMusicVolume)
     const val HANDLE_MUSIC_VOLUME_UPDATE: Long = 0x1AE1ED4L
     const val HANDLE_MUSIC_VOLUME_START: Long = 0x1AE1E7CL
-    // TweenVolume.set_volume(float) — 主菜单音乐淡入淡出
-    const val AUDIO_SOURCE_SET_VOLUME: Long = 0x188AC9CL
+    // UnityEngine.AudioSource.set_volume(float) — 静音主菜单原版背景音乐
+    // ⚠️ 严禁填 TweenVolume.set_volume (0x188AC9C)：handleMusicVolume+0x20 是 AudioSource，
+    // 误调 TweenVolume.set_volume 会越界读 +0x80(mSource) 在返回主菜单时触发 SIGSEGV。
+    const val AUDIO_SOURCE_SET_VOLUME: Long = 0x3313DB4L
 
     // IntroLogoManager
     const val INTRO_LOGO_MANAGER_START: Long = 0x1AEDD60L

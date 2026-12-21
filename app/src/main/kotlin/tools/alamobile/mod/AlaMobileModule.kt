@@ -1025,6 +1025,13 @@ class AlaMobileModule : XposedModule() {
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "initNextLap failed: ${e.message}")
                     }
+                    // 赛道内暂停菜单全模式保留「返回主菜单」选项（解除计时赛隐藏并确保直返主菜单且不丢圈速）。
+                    try {
+                        val pauseOk = NativeBridge.initPauseMenuSafe(true)
+                        logX(Log.INFO, TAG, "initPauseMenu ok=$pauseOk")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "initPauseMenu failed: ${e.message}")
+                    }
                     // 解除最大转向角度限制：hook IRDSWheel.SetMaxSteeringAngle（游戏
                     // 运行期改写最大转向角的唯一入口）。hook 恒装上，开关在回调内判。
                     try {

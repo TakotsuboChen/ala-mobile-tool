@@ -542,6 +542,7 @@ object ForceUpdateGate {
                 try { tools.alamobile.mod.NativeBridge.setDRSActiveSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setOvertakeLatchSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setProtectNextLapSafe(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setPauseMenuActiveSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setUnlockSteerAngleSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setForce120FpsSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setTcAbs(true, true) } catch (_: Throwable) {}
