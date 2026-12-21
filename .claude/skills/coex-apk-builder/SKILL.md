@@ -153,6 +153,9 @@ sed -i '0,/<application/{s|<application|<uses-permission android:name="android.p
 # 4.8 声明模块可见性（2026-12-02 内置免管理器直连必需）
 # 必须在 <queries> 中声明模块正式版与 .dev 测试包，否则游戏进程直调 ConfigProvider 会报 Unknown authority
 sed -i 's|</queries>|        <package android:name="tools.alamobile.mod"/>\n        <package android:name="tools.alamobile.mod.dev"/>\n    </queries>|' AndroidManifest.xml
+# 4.8b 声明 NPatchSplashActivity 独立进程启动页（否则首次覆盖装机重建缓存时无进度条！）
+# 将 MAIN/LAUNCHER intent-filter 移至 top.nkbe.npatch.metaloader.NPatchSplashActivity (android:process=":npatch_splash", android:theme="@style/UnityThemeSelector")，
+# UnityPlayerActivity 保留 exported="true" 但移除 MAIN/LAUNCHER intent-filter（NPatch 875 CLI 只注入类不改 manifest 入口）。
 ```
 
 ### 阶段 4.9：打「打包修订号」后缀（2026-10-06 引入）
