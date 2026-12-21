@@ -42,6 +42,7 @@
 //     999.0 = 段未开始哨兵，非历史最佳。
 // ═══════════════════════════════════════════════════════════════════════════
 #include "lap_hook.h"
+#include "livery_hook.h"
 #include "native_log.h"
 #include "crash_hook.h"
 // 本圈车型快照要用 pedal_hook 的探针 getter（proxy_car_controller 每物理帧
@@ -886,6 +887,8 @@ static const char *fmt_lap_time(float seconds, char *buf, int buf_len) {
 // LLV 是 DontDestroyOnLoad 单例：正常一次游戏会话只触发一两次（启动/被销毁
 // 重建）。日志一条不会洪水。
 static void proxy_llv_awake(void *this, void *method_info) {
+    // 赛道场景载入初期即触发自定义涂装多线程后台预解码，与地图/物理初始化完全并行。
+    livery_notify_race_scene_loading();
     g_llv = this;
     // 新会话/场景重建：最佳圈 + 节流 + 模式门禁状态全部归零，赛道探测重跑。
     // g_track_name 不在此填值（trackToRace='MobileScene' 是废签）——真名由

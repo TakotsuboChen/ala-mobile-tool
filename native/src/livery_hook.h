@@ -30,6 +30,14 @@ typedef struct {
     uintptr_t input_mgr_focus_offset;
     uintptr_t car_modifier_start_offset;
     uintptr_t car_modifier_on_destroy_offset;
+    uintptr_t texture2d_compress_offset;
+    uintptr_t texture2d_get_pixels32_offset;
+    uintptr_t custom_livery_setter_check_team_colors_offset;
+    uintptr_t smm_assign_correct_materials_offset;
+    uintptr_t smm_resize_texture_offset;
+    uintptr_t global_vars_load_tga_path_offset;
+    uintptr_t unity_object_destroy_1_offset;
+    uintptr_t unity_texture2d_apply_2_offset;
     const char *media_dir;
 } livery_hook_config_t;
 
@@ -37,6 +45,7 @@ bool livery_install_hooks(const livery_hook_config_t *cfg);
 void livery_set_media_dir(const char *media_dir);
 void livery_reload_configs(void);
 void livery_notify_live_update(void);
+void livery_notify_race_scene_loading(void);
 
 #ifdef __cplusplus
 }

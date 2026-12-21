@@ -840,7 +840,7 @@ object NativeBridge {
         try { setForce120Fps(active) } catch (e: Throwable) { Logger.w(TAG, "setForce120Fps failed", e) }
     }
 
-    /** 涂装注入与导出防护 native JNI 入口。 */
+    /** 涂装注入、导出防护与加载加速 native JNI 入口。 */
     @JvmStatic
     external fun initLiveries(
         getLivery: Long,
@@ -855,6 +855,14 @@ object NativeBridge {
         inputMgrFocus: Long,
         carModifierStart: Long,
         carModifierOnDestroy: Long,
+        tex2dCompress: Long,
+        tex2dGetPixels32: Long,
+        clsCheckTeamColors: Long,
+        smmAssignMaterials: Long,
+        smmResizeTexture: Long,
+        gvLoadTgaPath: Long,
+        objDestroy1: Long,
+        tex2dApply2: Long,
         mediaDir: String
     ): Boolean
 
@@ -867,7 +875,7 @@ object NativeBridge {
     @JvmStatic
     external fun notifyLiveryLiveUpdate()
 
-    /** 安装涂装注入与导出防护 hooks（幂等；早期路径和 15s 延迟路径均可安全调用）。 */
+    /** 安装涂装注入、导出防护与加载加速 hooks（幂等；早期路径和 15s 延迟路径均可安全调用）。 */
     @JvmStatic
     fun initLiveriesSafe(mediaDir: String): Boolean {
         if (!isAvailable) return false
@@ -885,6 +893,14 @@ object NativeBridge {
                 inputMgrFocus = OffsetTable.INPUT_MANAGER_BASE_ON_APPLICATION_FOCUS,
                 carModifierStart = OffsetTable.CAR_MODIFIER_START,
                 carModifierOnDestroy = OffsetTable.CAR_MODIFIER_ON_DESTROY,
+                tex2dCompress = OffsetTable.UNITY_TEXTURE2D_COMPRESS,
+                tex2dGetPixels32 = OffsetTable.UNITY_TEXTURE2D_GET_PIXELS32,
+                clsCheckTeamColors = OffsetTable.CUSTOM_LIVERY_SETTER_CHECK_TEAM_COLORS,
+                smmAssignMaterials = OffsetTable.SHARED_MATERIALS_MANAGER_ASSIGN_CORRECT_MATERIALS,
+                smmResizeTexture = OffsetTable.SHARED_MATERIALS_MANAGER_RESIZE_TEXTURE,
+                gvLoadTgaPath = OffsetTable.GLOBAL_VARIABLES_LOAD_TGA_PATH,
+                objDestroy1 = OffsetTable.UNITY_OBJECT_DESTROY_1,
+                tex2dApply2 = OffsetTable.UNITY_TEXTURE2D_APPLY_2,
                 mediaDir = mediaDir
             )
         } catch (e: Throwable) {

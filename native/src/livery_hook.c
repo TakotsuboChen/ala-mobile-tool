@@ -5,21 +5,33 @@
 #include "shadowhook.h"
 
 #include <ctype.h>
+#include <dlfcn.h>
 #include <elf.h>
 #include <inttypes.h>
 #include <link.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 
-#define MAX_TEAMS            32
-#define MAX_DRIVERS          64
-#define MAX_JSON_FILE_BYTES  (1024 * 1024)
-#define MAX_ALIV_FILE_BYTES  (20 * 1024 * 1024)
-#define MAX_RAW_IMG_BYTES    (64 * 1024 * 1024)
+#define MAX_TEAMS               32
+#define MAX_DRIVERS             64
+#define MAX_JSON_FILE_BYTES     (1024 * 1024)
+#define MAX_ALIV_FILE_BYTES     (20 * 1024 * 1024)
+#define MAX_RAW_IMG_BYTES       (64 * 1024 * 1024)
+#define MAX_DECODE_DIM          8192
+#define DECODE_WORKERS          3
+#define DECODE_CACHE_SLOTS      48
+#define DECODE_QUEUE_SLOTS      96
+#define DECODE_CACHE_MAX_BYTES  (192 * 1024 * 1024)
+#define RACE_CACHE_MAX_BYTES    (160 * 1024 * 1024)
+#define GPU_POOL_SLOTS          64
+#define TEX_CORNER_CACHE_SLOTS  96
 
 #define IL2CPP_STRING_LEN_OFF    0x10
 #define IL2CPP_STRING_CHARS_OFF  0x14
@@ -112,8 +124,41 @@ static void (*g_car_mod_start_orig)(void *self, void *mi) = NULL;
 static void *g_car_mod_destroy_stub = NULL;
 static void (*g_car_mod_destroy_orig)(void *self, void *mi) = NULL;
 
+static void *g_tex2d_compress_stub = NULL;
+static void (*g_tex2d_compress_orig)(void *self, uint8_t high_quality, void *mi) = NULL;
+
+static void *g_tex2d_get_pixels32_stub = NULL;
+static void *(*g_tex2d_get_pixels32_orig)(void *self, void *mi) = NULL;
+
+static void *g_cls_check_colors_stub = NULL;
+static void (*g_cls_check_colors_orig)(void *self, void *tex, void *mi) = NULL;
+
+static void *g_smm_assign_stub = NULL;
+static void (*g_smm_assign_orig)(void *self, void *mi) = NULL;
+
+static void *g_smm_resize_stub = NULL;
+static void *(*g_smm_resize_orig)(void *self, void *src, int32_t w, int32_t h, void *mi) = NULL;
+
+static void *g_gv_load_tga_stub = NULL;
+static void *(*g_gv_load_tga_orig)(void *path_str, void *mi) = NULL;
+
+static void *g_obj_destroy_1_stub = NULL;
+static void (*g_obj_destroy_1_orig)(void *obj, void *mi) = NULL;
+
+static void *g_tex2d_apply_2_stub = NULL;
+static void (*g_tex2d_apply_2_orig)(void *self, uint8_t upd_mips, uint8_t non_read, void *mi) = NULL;
+
 static atomic_bool     g_refresh_pending = false;
 static atomic_bool     g_focus_check_pending = false;
+static atomic_bool     g_in_assign_materials = false;
+static atomic_bool     g_gpu_pool_clear_pending = false;
+
+static atomic_int      g_stat_compress_skipped = 0;
+static atomic_int      g_stat_fast_pixels32 = 0;
+static atomic_int      g_stat_fast_resize = 0;
+static atomic_int      g_stat_fast_tga = 0;
+static atomic_int      g_stat_cache_hits = 0;
+static atomic_int      g_stat_gpu_pool_hits = 0;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // IL2CPP Dynamic Exports & Reflection
@@ -178,8 +223,23 @@ static il2cpp_array_new_t                       g_array_new = NULL;
 static il2cpp_string_new_t                      g_string_new = NULL;
 
 static void *g_byte_klass = NULL;
+static void *g_unity_obj_klass = NULL;
+static void *g_tex_klass = NULL;
 static void *g_tex2d_klass = NULL;
+static void *g_texfmt_klass = NULL;
+static void *g_color32_klass = NULL;
+static void *g_graphics_klass = NULL;
+static void *g_obj_set_hideflags_mi = NULL;
 static void *g_tex2d_ctor_wh_mi = NULL;
+static void *g_tex2d_ctor_fmt_mi = NULL;
+static void *g_tex2d_load_raw_ptr_mi = NULL;
+static void *g_tex2d_apply_2_mi = NULL;
+static void *g_tex2d_get_pixel_2_mi = NULL;
+static void *g_tex2d_get_format_mi = NULL;
+static void *g_tex_get_width_mi = NULL;
+static void *g_tex_get_height_mi = NULL;
+static void *g_graphics_copy_tex_2_mi = NULL;
+static void *g_graphics_copy_tex_6_mi = NULL;
 static void *g_imgconv_klass = NULL;
 static void *g_loadimage_3_mi = NULL;
 
@@ -327,17 +387,74 @@ static bool ensure_unity_texture_api(void) {
         if (g_byte_klass == NULL) {
             g_byte_klass = g_class_from_name(img, "System", "Byte");
         }
+        if (g_unity_obj_klass == NULL) {
+            g_unity_obj_klass = g_class_from_name(img, "UnityEngine", "Object");
+        }
+        if (g_tex_klass == NULL) {
+            g_tex_klass = g_class_from_name(img, "UnityEngine", "Texture");
+        }
         if (g_tex2d_klass == NULL) {
             g_tex2d_klass = g_class_from_name(img, "UnityEngine", "Texture2D");
+        }
+        if (g_texfmt_klass == NULL) {
+            g_texfmt_klass = g_class_from_name(img, "UnityEngine", "TextureFormat");
+        }
+        if (g_color32_klass == NULL) {
+            g_color32_klass = g_class_from_name(img, "UnityEngine", "Color32");
+        }
+        if (g_graphics_klass == NULL) {
+            g_graphics_klass = g_class_from_name(img, "UnityEngine", "Graphics");
         }
         if (g_imgconv_klass == NULL) {
             g_imgconv_klass = g_class_from_name(img, "UnityEngine", "ImageConversion");
         }
-        if (g_byte_klass && g_tex2d_klass && g_imgconv_klass) break;
+        if (g_byte_klass && g_unity_obj_klass && g_tex_klass && g_tex2d_klass && g_texfmt_klass &&
+            g_color32_klass && g_graphics_klass && g_imgconv_klass) {
+            break;
+        }
+    }
+
+    if (g_unity_obj_klass != NULL && g_obj_set_hideflags_mi == NULL) {
+        g_obj_set_hideflags_mi = g_class_get_method(g_unity_obj_klass, "set_hideFlags", 1);
     }
 
     if (g_tex2d_klass != NULL && g_tex2d_ctor_wh_mi == NULL) {
         g_tex2d_ctor_wh_mi = g_class_get_method(g_tex2d_klass, ".ctor", 2);
+    }
+    if (g_tex2d_klass != NULL && g_texfmt_klass != NULL && g_tex2d_ctor_fmt_mi == NULL &&
+        g_class_get_methods != NULL && g_method_get_name != NULL &&
+        g_method_get_param_count != NULL && g_method_get_param != NULL &&
+        g_type_equals != NULL && g_class_get_type != NULL) {
+        const void *fmt_type = g_class_get_type(g_texfmt_klass);
+        void *iter = NULL;
+        void *m = NULL;
+        while ((m = g_class_get_methods(g_tex2d_klass, &iter)) != NULL) {
+            const char *mname = g_method_get_name(m);
+            if (mname == NULL) continue;
+            uint32_t pc = g_method_get_param_count(m);
+            if (g_tex2d_ctor_fmt_mi == NULL && strcmp(mname, ".ctor") == 0 && pc == 4) {
+                const void *p2 = g_method_get_param(m, 2);
+                if (p2 != NULL && fmt_type != NULL && g_type_equals(p2, fmt_type)) {
+                    g_tex2d_ctor_fmt_mi = m;
+                }
+            } else if (g_tex2d_load_raw_ptr_mi == NULL && strcmp(mname, "LoadRawTextureData") == 0 && pc == 2) {
+                g_tex2d_load_raw_ptr_mi = m;
+            } else if (g_tex2d_apply_2_mi == NULL && strcmp(mname, "Apply") == 0 && pc == 2) {
+                g_tex2d_apply_2_mi = m;
+            } else if (g_tex2d_get_pixel_2_mi == NULL && strcmp(mname, "GetPixel") == 0 && pc == 2) {
+                g_tex2d_get_pixel_2_mi = m;
+            } else if (g_tex2d_get_format_mi == NULL && strcmp(mname, "get_format") == 0 && pc == 0) {
+                g_tex2d_get_format_mi = m;
+            }
+        }
+    }
+    if (g_tex_klass != NULL) {
+        if (g_tex_get_width_mi == NULL)  g_tex_get_width_mi  = g_class_get_method(g_tex_klass, "get_width", 0);
+        if (g_tex_get_height_mi == NULL) g_tex_get_height_mi = g_class_get_method(g_tex_klass, "get_height", 0);
+    }
+    if (g_graphics_klass != NULL) {
+        if (g_graphics_copy_tex_2_mi == NULL) g_graphics_copy_tex_2_mi = g_class_get_method(g_graphics_klass, "CopyTexture", 2);
+        if (g_graphics_copy_tex_6_mi == NULL) g_graphics_copy_tex_6_mi = g_class_get_method(g_graphics_klass, "CopyTexture", 6);
     }
     if (g_imgconv_klass != NULL && g_loadimage_3_mi == NULL) {
         g_loadimage_3_mi = g_class_get_method(g_imgconv_klass, "LoadImage", 3);
@@ -701,15 +818,1366 @@ static bool has_any_protected_slot(void) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Fast Native Image Decoding (Android AImageDecoder + Fast TGA) &
+// Bounded Multi-Thread Prefetch Cache + Corner-Pixel Ring Buffer
+// ═══════════════════════════════════════════════════════════════════════════
+
+typedef struct {
+    void     *tex;
+    uint32_t  corners[4]; // RGBA8888 packed Color32[0..3] (bottom-left row 0)
+    bool      valid;
+} tex_corner_entry_t;
+
+static pthread_mutex_t    g_corner_lock = PTHREAD_MUTEX_INITIALIZER;
+static tex_corner_entry_t g_tex_corners[TEX_CORNER_CACHE_SLOTS];
+static uint32_t           g_tex_corner_next = 0;
+
+static void tex_corners_store(void *tex, const uint32_t corners[4]) {
+    if (tex == NULL || corners == NULL) return;
+    pthread_mutex_lock(&g_corner_lock);
+    for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
+        if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
+            memcpy(g_tex_corners[i].corners, corners, 16);
+            pthread_mutex_unlock(&g_corner_lock);
+            return;
+        }
+    }
+    uint32_t idx = (g_tex_corner_next++) % TEX_CORNER_CACHE_SLOTS;
+    g_tex_corners[idx].tex = tex;
+    memcpy(g_tex_corners[idx].corners, corners, 16);
+    g_tex_corners[idx].valid = true;
+    pthread_mutex_unlock(&g_corner_lock);
+}
+
+static bool tex_corners_lookup(void *tex, uint32_t out_corners[4]) {
+    if (tex == NULL || out_corners == NULL) return false;
+    pthread_mutex_lock(&g_corner_lock);
+    for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
+        if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
+            memcpy(out_corners, g_tex_corners[i].corners, 16);
+            pthread_mutex_unlock(&g_corner_lock);
+            return true;
+        }
+    }
+    pthread_mutex_unlock(&g_corner_lock);
+    return false;
+}
+
+// Android 11+ (API 30+) NDK AImageDecoder dynamic bindings (libjnigraphics.so).
+// Runs entirely in native C on background pthreads with Skia/NEON libpng/libjpeg,
+// avoiding UnityMain stalls and IL2CPP heap allocations.
+typedef struct AImageDecoder AImageDecoder;
+typedef struct AImageDecoderHeaderInfo AImageDecoderHeaderInfo;
+
+typedef int (*aimagedecoder_create_from_buffer_t)(const void *buffer, size_t length, AImageDecoder **out);
+typedef const AImageDecoderHeaderInfo *(*aimagedecoder_get_header_info_t)(const AImageDecoder *dec);
+typedef int32_t (*aimagedecoder_info_get_dim_t)(const AImageDecoderHeaderInfo *info);
+typedef int (*aimagedecoder_set_format_t)(AImageDecoder *dec, int32_t format);
+typedef int (*aimagedecoder_set_unpremul_t)(AImageDecoder *dec, bool required);
+typedef int (*aimagedecoder_set_target_size_t)(AImageDecoder *dec, int32_t width, int32_t height);
+typedef int (*aimagedecoder_decode_image_t)(AImageDecoder *dec, void *pixels, size_t stride, size_t size);
+typedef void (*aimagedecoder_delete_t)(AImageDecoder *dec);
+
+static struct {
+    bool initialized;
+    bool available;
+    aimagedecoder_create_from_buffer_t create_from_buffer;
+    aimagedecoder_get_header_info_t    get_header_info;
+    aimagedecoder_info_get_dim_t       get_width;
+    aimagedecoder_info_get_dim_t       get_height;
+    aimagedecoder_set_format_t         set_format;
+    aimagedecoder_set_unpremul_t       set_unpremul;
+    aimagedecoder_set_target_size_t    set_target_size;
+    aimagedecoder_decode_image_t       decode_image;
+    aimagedecoder_delete_t             del;
+} g_imgdec;
+
+static pthread_once_t g_imgdec_once = PTHREAD_ONCE_INIT;
+
+static void init_aimagedecoder_once(void) {
+    g_imgdec.initialized = true;
+    void *h = dlopen("libjnigraphics.so", RTLD_NOW | RTLD_LOCAL);
+    if (h == NULL) {
+        NLOGW("livery: libjnigraphics.so unavailable, falling back to ImageConversion.LoadImage");
+        return;
+    }
+    g_imgdec.create_from_buffer = (aimagedecoder_create_from_buffer_t) dlsym(h, "AImageDecoder_createFromBuffer");
+    g_imgdec.get_header_info    = (aimagedecoder_get_header_info_t) dlsym(h, "AImageDecoder_getHeaderInfo");
+    g_imgdec.get_width          = (aimagedecoder_info_get_dim_t) dlsym(h, "AImageDecoderHeaderInfo_getWidth");
+    g_imgdec.get_height         = (aimagedecoder_info_get_dim_t) dlsym(h, "AImageDecoderHeaderInfo_getHeight");
+    g_imgdec.set_format         = (aimagedecoder_set_format_t) dlsym(h, "AImageDecoder_setAndroidBitmapFormat");
+    g_imgdec.set_unpremul       = (aimagedecoder_set_unpremul_t) dlsym(h, "AImageDecoder_setUnpremultipliedRequired");
+    g_imgdec.set_target_size    = (aimagedecoder_set_target_size_t) dlsym(h, "AImageDecoder_setTargetSize");
+    g_imgdec.decode_image       = (aimagedecoder_decode_image_t) dlsym(h, "AImageDecoder_decodeImage");
+    g_imgdec.del                = (aimagedecoder_delete_t) dlsym(h, "AImageDecoder_delete");
+
+    g_imgdec.available = g_imgdec.create_from_buffer && g_imgdec.get_header_info &&
+                         g_imgdec.get_width && g_imgdec.get_height &&
+                         g_imgdec.set_format && g_imgdec.set_unpremul &&
+                         g_imgdec.decode_image && g_imgdec.del;
+    NLOGI("livery: AImageDecoder fast native decode available=%d", g_imgdec.available ? 1 : 0);
+}
+
+static bool has_aimagedecoder(void) {
+    pthread_once(&g_imgdec_once, init_aimagedecoder_once);
+    return g_imgdec.available;
+}
+
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t) ts.tv_sec * 1000LL + (int64_t) (ts.tv_nsec / 1000000LL);
+}
+
+// Compute exact Unity Texture2D RGBA32 full mipmap chain byte length (mip 0 .. 1x1).
+// Unity's LoadRawTextureData(IntPtr, int) requires the full mip chain buffer when mipChain=true.
+static size_t calc_full_mip_chain_bytes_rgba32(uint32_t w, uint32_t h) {
+    size_t total = 0;
+    uint32_t mw = w, mh = h;
+    for (;;) {
+        total += (size_t) mw * (size_t) mh * 4U;
+        if (mw <= 1 && mh <= 1) break;
+        mw = (mw > 1) ? (mw >> 1) : 1;
+        mh = (mh > 1) ? (mh >> 1) : 1;
+    }
+    return total;
+}
+
+// Generate all mip levels (1..N) in-place inside a preallocated full mipmap buffer whose
+// mip 0 occupies the first w*h*4 bytes. Runs on background worker threads so UnityMain
+// can call Texture2D.Apply(updateMipmaps=false, makeNoLongerReadable=true) with zero CPU mip cost.
+static void generate_mipmaps_rgba32_inplace(uint8_t *buf, uint32_t w, uint32_t h) {
+    const uint8_t *src = buf;
+    uint32_t sw = w, sh = h;
+    uint8_t *dst = buf + (size_t) w * (size_t) h * 4U;
+
+    while (sw > 1 || sh > 1) {
+        uint32_t dw = (sw > 1) ? (sw >> 1) : 1;
+        uint32_t dh = (sh > 1) ? (sh >> 1) : 1;
+        size_t sstride = (size_t) sw * 4U;
+
+        for (uint32_t y = 0; y < dh; y++) {
+            uint32_t sy0 = y * 2U;
+            uint32_t sy1 = (sy0 + 1U < sh) ? (sy0 + 1U) : (sh - 1U);
+            const uint8_t *row0 = src + (size_t) sy0 * sstride;
+            const uint8_t *row1 = src + (size_t) sy1 * sstride;
+            uint8_t *out_row = dst + (size_t) y * (size_t) dw * 4U;
+
+            for (uint32_t x = 0; x < dw; x++) {
+                uint32_t sx0 = x * 2U;
+                uint32_t sx1 = (sx0 + 1U < sw) ? (sx0 + 1U) : (sw - 1U);
+                const uint8_t *p00 = row0 + (size_t) sx0 * 4U;
+                const uint8_t *p01 = row0 + (size_t) sx1 * 4U;
+                const uint8_t *p10 = row1 + (size_t) sx0 * 4U;
+                const uint8_t *p11 = row1 + (size_t) sx1 * 4U;
+                uint8_t *o = out_row + (size_t) x * 4U;
+                o[0] = (uint8_t) ((p00[0] + p01[0] + p10[0] + p11[0] + 2U) >> 2);
+                o[1] = (uint8_t) ((p00[1] + p01[1] + p10[1] + p11[1] + 2U) >> 2);
+                o[2] = (uint8_t) ((p00[2] + p01[2] + p10[2] + p11[2] + 2U) >> 2);
+                o[3] = (uint8_t) ((p00[3] + p01[3] + p10[3] + p11[3] + 2U) >> 2);
+            }
+        }
+
+        src = dst;
+        sw = dw;
+        sh = dh;
+        dst += (size_t) dw * (size_t) dh * 4U;
+    }
+}
+
+// Decode PNG/JPEG/WebP memory buffer into bottom-left RGBA8888 full mipmap chain buffer
+// matching Unity Texture2D.LoadRawTextureData(RGBA32, mipChain=true) exact layout.
+// When max_dim > 0 and source exceeds max_dim (e.g. 2048 suit -> 1024), AImageDecoder_setTargetSize
+// downsamples directly during decode (4x faster decode + 4x less VRAM + zero ResizeTexture Blit).
+static bool decode_image_buf_to_rgba(const uint8_t *img_bytes, size_t img_len,
+                                     uint32_t max_dim,
+                                     uint8_t **out_rgba, size_t *out_rgba_len,
+                                     uint32_t *out_w, uint32_t *out_h,
+                                     uint32_t out_corners[4]) {
+    if (!has_aimagedecoder() || img_bytes == NULL || img_len == 0) return false;
+
+    AImageDecoder *dec = NULL;
+    if (g_imgdec.create_from_buffer(img_bytes, img_len, &dec) != 0 || dec == NULL) {
+        return false;
+    }
+
+    const AImageDecoderHeaderInfo *info = g_imgdec.get_header_info(dec);
+    if (info == NULL) {
+        g_imgdec.del(dec);
+        return false;
+    }
+    int32_t w = g_imgdec.get_width(info);
+    int32_t h = g_imgdec.get_height(info);
+    if (w < 4 || h < 4 || w > MAX_DECODE_DIM || h > MAX_DECODE_DIM) {
+        g_imgdec.del(dec);
+        return false;
+    }
+
+    if (max_dim > 0 && g_imgdec.set_target_size != NULL &&
+        ((uint32_t) w > max_dim || (uint32_t) h > max_dim)) {
+        int32_t tw = w, th = h;
+        if (tw >= th) {
+            th = (int32_t) ((int64_t) th * (int64_t) max_dim / tw);
+            tw = (int32_t) max_dim;
+        } else {
+            tw = (int32_t) ((int64_t) tw * (int64_t) max_dim / th);
+            th = (int32_t) max_dim;
+        }
+        if (tw >= 4 && th >= 4 && g_imgdec.set_target_size(dec, tw, th) == 0) {
+            w = tw;
+            h = th;
+        }
+    }
+
+    // ANDROID_BITMAP_FORMAT_RGBA_8888 = 1; keep straight alpha (unpremultiplied).
+    if (g_imgdec.set_format(dec, 1) != 0) {
+        g_imgdec.del(dec);
+        return false;
+    }
+    g_imgdec.set_unpremul(dec, true);
+
+    size_t stride = (size_t) w * 4U;
+    size_t mip0_bytes = stride * (size_t) h;
+    size_t full_bytes = calc_full_mip_chain_bytes_rgba32((uint32_t) w, (uint32_t) h);
+    uint8_t *rgba = (uint8_t *) malloc(full_bytes);
+    if (rgba == NULL) {
+        g_imgdec.del(dec);
+        return false;
+    }
+
+    int rc = g_imgdec.decode_image(dec, rgba, stride, mip0_bytes);
+    g_imgdec.del(dec);
+    if (rc != 0) {
+        free(rgba);
+        return false;
+    }
+
+    // Flip mip 0 vertically in-place: AImageDecoder outputs top-left row 0,
+    // while Unity Texture2D raw data & GetPixels32 expect bottom-left row 0.
+    uint8_t *row_tmp = (uint8_t *) malloc(stride);
+    if (row_tmp == NULL) {
+        free(rgba);
+        return false;
+    }
+    for (int32_t y = 0; y < h / 2; y++) {
+        uint8_t *top = rgba + (size_t) y * stride;
+        uint8_t *bot = rgba + (size_t) (h - 1 - y) * stride;
+        memcpy(row_tmp, top, stride);
+        memcpy(top, bot, stride);
+        memcpy(bot, row_tmp, stride);
+    }
+    free(row_tmp);
+
+    memcpy(out_corners, rgba, 16);
+    generate_mipmaps_rgba32_inplace(rgba, (uint32_t) w, (uint32_t) h);
+    *out_rgba = rgba;
+    *out_rgba_len = full_bytes;
+    *out_w = (uint32_t) w;
+    *out_h = (uint32_t) h;
+    return true;
+}
+
+// Fast native uncompressed TGA (24bpp BGR / 32bpp BGRA) decoder.
+// Replaces GlobalVariables.LoadTGA's 16.7M virtual BinaryReader.ReadByte() loop (~50-100x faster).
+static bool decode_tga_file_to_rgba(const char *path,
+                                    uint8_t **out_rgba, size_t *out_rgba_len,
+                                    uint32_t *out_w, uint32_t *out_h,
+                                    uint32_t out_corners[4]) {
+    if (path == NULL || path[0] == '\0') return false;
+
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return false;
+
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || st.st_size < 18 || st.st_size > MAX_RAW_IMG_BYTES) {
+        fclose(f);
+        return false;
+    }
+
+    size_t fsize = (size_t) st.st_size;
+    uint8_t *raw = (uint8_t *) malloc(fsize);
+    if (raw == NULL) {
+        fclose(f);
+        return false;
+    }
+    size_t nread = fread(raw, 1, fsize, f);
+    fclose(f);
+    if (nread != fsize) {
+        free(raw);
+        return false;
+    }
+
+    uint8_t id_len   = raw[0];
+    uint8_t cm_type  = raw[1];
+    uint8_t img_type = raw[2];
+    uint16_t w = (uint16_t) raw[12] | ((uint16_t) raw[13] << 8);
+    uint16_t h = (uint16_t) raw[14] | ((uint16_t) raw[15] << 8);
+    uint8_t bpp  = raw[16];
+    uint8_t desc = raw[17];
+
+    // Only accelerate standard uncompressed true-color TGA (24/32bpp); fallback to orig otherwise.
+    if (cm_type != 0 || img_type != 2 || (bpp != 24 && bpp != 32) ||
+        w < 4 || h < 4 || w > MAX_DECODE_DIM || h > MAX_DECODE_DIM) {
+        free(raw);
+        return false;
+    }
+
+    size_t px_off = 18U + (size_t) id_len;
+    size_t bpp_bytes = (size_t) (bpp / 8);
+    size_t needed = (size_t) w * (size_t) h * bpp_bytes;
+    if (px_off + needed > fsize) {
+        free(raw);
+        return false;
+    }
+
+    size_t full_bytes = calc_full_mip_chain_bytes_rgba32((uint32_t) w, (uint32_t) h);
+    uint8_t *rgba = (uint8_t *) malloc(full_bytes);
+    if (rgba == NULL) {
+        free(raw);
+        return false;
+    }
+
+    bool top_origin = (desc & 0x20U) != 0;
+    const uint8_t *src_base = raw + px_off;
+    size_t src_stride = (size_t) w * bpp_bytes;
+    uint32_t *dst32 = (uint32_t *) rgba;
+
+    if (bpp == 32) {
+        for (uint32_t y = 0; y < h; y++) {
+            uint32_t sy = top_origin ? (h - 1U - y) : y;
+            const uint8_t *s = src_base + (size_t) sy * src_stride;
+            uint32_t *d = dst32 + (size_t) y * w;
+            for (uint32_t x = 0; x < w; x++) {
+                uint32_t b = s[0], g = s[1], r = s[2], a = s[3];
+                d[x] = r | (g << 8) | (b << 16) | (a << 24);
+                s += 4;
+            }
+        }
+    } else {
+        for (uint32_t y = 0; y < h; y++) {
+            uint32_t sy = top_origin ? (h - 1U - y) : y;
+            const uint8_t *s = src_base + (size_t) sy * src_stride;
+            uint32_t *d = dst32 + (size_t) y * w;
+            for (uint32_t x = 0; x < w; x++) {
+                uint32_t b = s[0], g = s[1], r = s[2];
+                d[x] = r | (g << 8) | (b << 16) | 0xFF000000U;
+                s += 3;
+            }
+        }
+    }
+
+    free(raw);
+    memcpy(out_corners, rgba, 16);
+    generate_mipmaps_rgba32_inplace(rgba, (uint32_t) w, (uint32_t) h);
+    *out_rgba = rgba;
+    *out_rgba_len = full_bytes;
+    *out_w = (uint32_t) w;
+    *out_h = (uint32_t) h;
+    return true;
+}
+
+// ── Bounded Multi-Thread Decode Pool + Decoupled Job Queue ──
+// Job queue holds up to DECODE_QUEUE_SLOTS lightweight path descriptors (no pixels),
+// while decoded RGBA buffers live in DECODE_CACHE_SLOTS capped at DECODE_CACHE_MAX_BYTES
+// (192 MB in garage for instant neighbor switching; 128 MB streaming backpressure in race
+// that drains back to 0 MB as UnityMain consumes each one_shot buffer).
+
+typedef enum {
+    DEC_EMPTY    = 0,
+    DEC_DECODING = 2,
+    DEC_READY    = 3,
+    DEC_FAILED   = 4
+} dec_state_t;
+
+typedef struct {
+    char     full_path[640];
+    bool     is_raw;
+    bool     is_tga;
+    bool     one_shot;
+    uint8_t  priority;   // 0=livery (garage-critical), 1=suit, 2=helmet
+    uint32_t max_dim;
+    int32_t  era;
+    off_t    file_size;
+    int64_t  mtime_sec;
+    int64_t  mtime_nsec;
+} dec_job_t;
+
+typedef struct {
+    dec_state_t state;
+    char        full_path[640];
+    bool        is_raw;
+    bool        is_tga;
+    bool        one_shot;
+    uint8_t     priority;
+    uint32_t    max_dim;
+    int32_t     era;
+    off_t       file_size;
+    int64_t     mtime_sec;
+    int64_t     mtime_nsec;
+    uint8_t    *rgba;
+    size_t      rgba_len;
+    uint32_t    width;
+    uint32_t    height;
+    uint32_t    corners[4];
+    uint64_t    last_use_seq;
+} dec_cache_entry_t;
+
+// ── Persistent GPU Texture2D Pool (UnityMain-only mutations, zero-lock O(1) hits) ──
+// Holds uploaded UnityEngine.Texture2D objects (HideFlags.DontUnloadUnusedAsset + GCHandle)
+// for the active era so Garage team switching & track loading return an existing GPU texture
+// in ~0.005ms (matching/beating stock Addressables) with zero duplicate VRAM vs race peak.
+typedef struct {
+    bool     valid;
+    void    *tex;
+    uint32_t gch;
+    char     full_path[640];
+    bool     is_raw;
+    bool     is_tga;
+    int32_t  era;        // 0=GroundEffect, 1=ActiveAero, -1=native TGA / era-agnostic
+    off_t    file_size;
+    int64_t  mtime_sec;
+    int64_t  mtime_nsec;
+    uint32_t width;
+    uint32_t height;
+    uint32_t corners[4];
+} gpu_pool_entry_t;
+
+static gpu_pool_entry_t g_gpu_pool[GPU_POOL_SLOTS];
+static atomic_int       g_gpu_pool_count = 0;
+static int32_t          g_gpu_active_era = -1;
+static int32_t          g_prewarmed_era = -1;
+
+static bool gpu_pool_contains(void *obj) {
+    if (obj == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
+        return false;
+    }
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        if (g_gpu_pool[i].valid && g_gpu_pool[i].tex == obj) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void gpu_pool_destroy_slot_on_unity_main(int i) {
+    gpu_pool_entry_t *e = &g_gpu_pool[i];
+    if (!e->valid) return;
+    void *tex = e->tex;
+    uint32_t gch = e->gch;
+    memset(e, 0, sizeof(*e));
+    atomic_fetch_sub(&g_gpu_pool_count, 1);
+    if (tex != NULL && g_obj_destroy_1_orig != NULL) {
+        g_obj_destroy_1_orig(tex, NULL);
+    }
+    if (gch != 0 && g_gchandle_free != NULL) {
+        g_gchandle_free(gch);
+    }
+}
+
+static void gpu_pool_clear_all_on_unity_main(void) {
+    int freed = 0;
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        if (g_gpu_pool[i].valid) {
+            gpu_pool_destroy_slot_on_unity_main(i);
+            freed++;
+        }
+    }
+    g_gpu_active_era = -1;
+    g_prewarmed_era = -1;
+    atomic_store(&g_gpu_pool_clear_pending, false);
+    if (freed > 0) {
+        NLOGI("livery: GPU texture pool cleared (%d textures freed)", freed);
+    }
+}
+
+static void gpu_pool_evict_other_era_on_unity_main(int32_t keep_era) {
+    if (keep_era < 0) return;
+    int freed = 0;
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        if (g_gpu_pool[i].valid && g_gpu_pool[i].era >= 0 && g_gpu_pool[i].era != keep_era) {
+            gpu_pool_destroy_slot_on_unity_main(i);
+            freed++;
+        }
+    }
+    g_gpu_active_era = keep_era;
+    if (freed > 0) {
+        NLOGI("livery: switched GPU pool to era=%d (evicted %d old-era textures)", keep_era, freed);
+    }
+}
+
+static void *gpu_pool_lookup_on_unity_main(const char *full_path, const struct stat *st) {
+    if (atomic_load(&g_gpu_pool_clear_pending)) {
+        gpu_pool_clear_all_on_unity_main();
+        return NULL;
+    }
+    if (full_path == NULL || st == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
+        return NULL;
+    }
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        gpu_pool_entry_t *e = &g_gpu_pool[i];
+        if (e->valid && strcmp(e->full_path, full_path) == 0) {
+            if (e->file_size == st->st_size &&
+                e->mtime_sec == (int64_t) st->st_mtim.tv_sec &&
+                e->mtime_nsec == (int64_t) st->st_mtim.tv_nsec) {
+                tex_corners_store(e->tex, e->corners);
+                if (!e->is_raw && !e->is_tga) {
+                    atomic_store(&g_any_custom_injected, true);
+                }
+                atomic_fetch_add(&g_stat_gpu_pool_hits, 1);
+                return e->tex;
+            }
+            // File modified on disk: evict stale entry
+            gpu_pool_destroy_slot_on_unity_main(i);
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static bool gpu_pool_has_path_stat(const char *full_path, const struct stat *st) {
+    if (full_path == NULL || st == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
+        return false;
+    }
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        gpu_pool_entry_t *e = &g_gpu_pool[i];
+        if (e->valid && strcmp(e->full_path, full_path) == 0 &&
+            e->file_size == st->st_size &&
+            e->mtime_sec == (int64_t) st->st_mtim.tv_sec &&
+            e->mtime_nsec == (int64_t) st->st_mtim.tv_nsec) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void gpu_pool_store_on_unity_main(void *tex, const char *full_path, const struct stat *st,
+                                         bool is_raw, bool is_tga, int32_t era,
+                                         uint32_t w, uint32_t h, const uint32_t corners[4]) {
+    if (tex == NULL || full_path == NULL || st == NULL || g_gchandle_new == NULL) return;
+    if (g_obj_destroy_1_stub == NULL || g_tex2d_apply_2_stub == NULL) return;
+
+    // Protect Texture2D from scene-change Resources.UnloadUnusedAssets()
+    if (g_obj_set_hideflags_mi != NULL) {
+        int32_t flags = 32; // HideFlags.DontUnloadUnusedAsset
+        void *args[1] = { &flags };
+        void *exc = NULL;
+        g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
+    }
+
+    int slot = -1;
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        if (g_gpu_pool[i].valid && strcmp(g_gpu_pool[i].full_path, full_path) == 0) {
+            gpu_pool_destroy_slot_on_unity_main(i);
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+            if (!g_gpu_pool[i].valid) { slot = i; break; }
+        }
+    }
+    if (slot < 0) return;
+
+    uint32_t gch = g_gchandle_new(tex, 0);
+    if (gch == 0) return;
+
+    gpu_pool_entry_t *e = &g_gpu_pool[slot];
+    memset(e, 0, sizeof(*e));
+    e->valid      = true;
+    e->tex        = tex;
+    e->gch        = gch;
+    snprintf(e->full_path, sizeof(e->full_path), "%s", full_path);
+    e->is_raw     = is_raw;
+    e->is_tga     = is_tga;
+    e->era        = era;
+    e->file_size  = st->st_size;
+    e->mtime_sec  = (int64_t) st->st_mtim.tv_sec;
+    e->mtime_nsec = (int64_t) st->st_mtim.tv_nsec;
+    e->width      = w;
+    e->height     = h;
+    memcpy(e->corners, corners, 16);
+    atomic_fetch_add(&g_gpu_pool_count, 1);
+}
+
+static pthread_mutex_t   g_dec_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t    g_dec_job_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t    g_dec_done_cv = PTHREAD_COND_INITIALIZER;
+static dec_cache_entry_t g_dec_cache[DECODE_CACHE_SLOTS];
+static dec_job_t         g_dec_queue[DECODE_QUEUE_SLOTS];
+static int               g_dec_q_head = 0;
+static int               g_dec_q_count = 0;
+static size_t            g_dec_cached_bytes = 0;
+static uint64_t          g_dec_use_seq = 1;
+static bool              g_dec_workers_started = false;
+static atomic_bool       g_race_batch_mode = false;
+static atomic_int        g_race_era_hint = -1; // -1=unknown, 0=teams 0..9, 1=teams 10..19
+
+static void dec_entry_free_buf_locked(dec_cache_entry_t *e) {
+    if (e->rgba != NULL) {
+        if (!e->is_raw && !e->is_tga) {
+            aliv_secure_zero(e->rgba, e->rgba_len);
+        }
+        free(e->rgba);
+        if (g_dec_cached_bytes >= e->rgba_len) {
+            g_dec_cached_bytes -= e->rgba_len;
+        } else {
+            g_dec_cached_bytes = 0;
+        }
+        e->rgba = NULL;
+        e->rgba_len = 0;
+    }
+}
+
+static void dec_cache_clear_all(void) {
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_q_head = 0;
+    g_dec_q_count = 0;
+    for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+        dec_cache_entry_t *e = &g_dec_cache[i];
+        if (e->state == DEC_READY || e->state == DEC_FAILED) {
+            dec_entry_free_buf_locked(e);
+            memset(e, 0, sizeof(*e));
+        } else if (e->state == DEC_DECODING) {
+            e->one_shot = true;
+            e->file_size = -1;
+        }
+    }
+    pthread_cond_broadcast(&g_dec_job_cv);
+    pthread_cond_broadcast(&g_dec_done_cv);
+    pthread_mutex_unlock(&g_dec_lock);
+}
+
+static bool dec_evict_lru_locked(size_t target_max_bytes) {
+    while (g_dec_cached_bytes > target_max_bytes) {
+        int victim = -1;
+        uint64_t oldest = UINT64_MAX;
+        for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+            dec_cache_entry_t *e = &g_dec_cache[i];
+            if ((e->state == DEC_READY || e->state == DEC_FAILED) && e->last_use_seq < oldest) {
+                oldest = e->last_use_seq;
+                victim = i;
+            }
+        }
+        if (victim < 0) return false;
+        dec_entry_free_buf_locked(&g_dec_cache[victim]);
+        memset(&g_dec_cache[victim], 0, sizeof(g_dec_cache[victim]));
+    }
+    return true;
+}
+
+static int dec_alloc_slot_locked(void) {
+    for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+        if (g_dec_cache[i].state == DEC_EMPTY) return i;
+    }
+    int victim = -1;
+    uint64_t oldest = UINT64_MAX;
+    for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+        dec_cache_entry_t *e = &g_dec_cache[i];
+        if ((e->state == DEC_READY || e->state == DEC_FAILED) && !e->one_shot && e->last_use_seq < oldest) {
+            oldest = e->last_use_seq;
+            victim = i;
+        }
+    }
+    if (victim < 0) {
+        for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+            dec_cache_entry_t *e = &g_dec_cache[i];
+            if ((e->state == DEC_READY || e->state == DEC_FAILED) && e->last_use_seq < oldest) {
+                oldest = e->last_use_seq;
+                victim = i;
+            }
+        }
+    }
+    if (victim >= 0) {
+        dec_entry_free_buf_locked(&g_dec_cache[victim]);
+        memset(&g_dec_cache[victim], 0, sizeof(g_dec_cache[victim]));
+    }
+    return victim;
+}
+
+static bool dec_queue_remove_locked(const char *full_path) {
+    for (int i = 0; i < g_dec_q_count; i++) {
+        int idx = (g_dec_q_head + i) % DECODE_QUEUE_SLOTS;
+        if (strcmp(g_dec_queue[idx].full_path, full_path) == 0) {
+            for (int j = i; j + 1 < g_dec_q_count; j++) {
+                int a = (g_dec_q_head + j) % DECODE_QUEUE_SLOTS;
+                int b = (g_dec_q_head + j + 1) % DECODE_QUEUE_SLOTS;
+                g_dec_queue[a] = g_dec_queue[b];
+            }
+            g_dec_q_count--;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool decode_file_on_thread(const char *full_path, bool is_raw, bool is_tga,
+                                  uint32_t max_dim,
+                                  uint8_t **out_rgba, size_t *out_rgba_len,
+                                  uint32_t *out_w, uint32_t *out_h,
+                                  uint32_t out_corners[4]) {
+    if (is_tga) {
+        return decode_tga_file_to_rgba(full_path, out_rgba, out_rgba_len, out_w, out_h, out_corners);
+    }
+
+    FILE *f = fopen(full_path, "rb");
+    if (f == NULL) return false;
+
+    struct stat st;
+    off_t max_bytes = is_raw ? (off_t) MAX_RAW_IMG_BYTES : (off_t) MAX_ALIV_FILE_BYTES;
+    if (fstat(fileno(f), &st) != 0 || st.st_size <= 0 || st.st_size > max_bytes) {
+        fclose(f);
+        return false;
+    }
+
+    size_t blob_len = (size_t) st.st_size;
+    uint8_t *blob = (uint8_t *) malloc(blob_len);
+    if (blob == NULL) {
+        fclose(f);
+        return false;
+    }
+    size_t nread = fread(blob, 1, blob_len, f);
+    fclose(f);
+    if (nread != blob_len) {
+        free(blob);
+        return false;
+    }
+
+    uint8_t *img_bytes = NULL;
+    size_t img_len = 0;
+    uint32_t hdr_w = 0, hdr_h = 0;
+    if (is_raw) {
+        img_bytes = blob;
+        img_len = blob_len;
+    } else {
+        bool ok_dec = aliv_decrypt_container(blob, blob_len, &img_bytes, &img_len, &hdr_w, &hdr_h);
+        free(blob);
+        if (!ok_dec || img_bytes == NULL || img_len == 0) {
+            return false;
+        }
+    }
+
+    bool ok = decode_image_buf_to_rgba(img_bytes, img_len, max_dim, out_rgba, out_rgba_len, out_w, out_h, out_corners);
+    if (!is_raw) aliv_secure_zero(img_bytes, img_len);
+    free(img_bytes);
+    return ok;
+}
+
+static void *decode_worker_main(void *arg) {
+    (void) arg;
+    // Run background image decoders at lower scheduling priority so UnityMain and
+    // UnityGfxDeviceWorker always retain big CPU cores and smooth 120fps framing.
+    setpriority(PRIO_PROCESS, 0, 10);
+    for (;;) {
+        pthread_mutex_lock(&g_dec_lock);
+        int slot = -1;
+        dec_job_t job;
+        memset(&job, 0, sizeof(job));
+        while (slot < 0) {
+            size_t cap = atomic_load(&g_race_batch_mode) ? RACE_CACHE_MAX_BYTES : DECODE_CACHE_MAX_BYTES;
+            if (g_dec_q_count > 0 && g_dec_cached_bytes < cap) {
+                int s = dec_alloc_slot_locked();
+                if (s >= 0) {
+                    job = g_dec_queue[g_dec_q_head];
+                    g_dec_q_head = (g_dec_q_head + 1) % DECODE_QUEUE_SLOTS;
+                    g_dec_q_count--;
+
+                    // Skip if already present in cache
+                    bool dup = false;
+                    for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+                        dec_cache_entry_t *ce = &g_dec_cache[i];
+                        if (ce->state != DEC_EMPTY && strcmp(ce->full_path, job.full_path) == 0 &&
+                            ce->file_size == job.file_size &&
+                            ce->mtime_sec == job.mtime_sec &&
+                            ce->mtime_nsec == job.mtime_nsec) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        slot = s;
+                        dec_cache_entry_t *e = &g_dec_cache[slot];
+                        memset(e, 0, sizeof(*e));
+                        snprintf(e->full_path, sizeof(e->full_path), "%s", job.full_path);
+                        e->is_raw = job.is_raw;
+                        e->is_tga = job.is_tga;
+                        e->one_shot = job.one_shot;
+                        e->priority = job.priority;
+                        e->max_dim = job.max_dim;
+                        e->era = job.era;
+                        e->file_size = job.file_size;
+                        e->mtime_sec = job.mtime_sec;
+                        e->mtime_nsec = job.mtime_nsec;
+                        e->state = DEC_DECODING;
+                        e->last_use_seq = g_dec_use_seq++;
+                        break;
+                    }
+                    continue;
+                }
+            }
+            pthread_cond_wait(&g_dec_job_cv, &g_dec_lock);
+        }
+        pthread_mutex_unlock(&g_dec_lock);
+
+        uint8_t *rgba = NULL;
+        size_t rgba_len = 0;
+        uint32_t w = 0, h = 0;
+        uint32_t corners[4] = {0, 0, 0, 0};
+        bool ok = decode_file_on_thread(job.full_path, job.is_raw, job.is_tga, job.max_dim,
+                                        &rgba, &rgba_len, &w, &h, corners);
+
+        pthread_mutex_lock(&g_dec_lock);
+        dec_cache_entry_t *e = &g_dec_cache[slot];
+        if (e->file_size != job.file_size || strcmp(e->full_path, job.full_path) != 0) {
+            if (rgba != NULL) {
+                if (!job.is_raw && !job.is_tga) aliv_secure_zero(rgba, rgba_len);
+                free(rgba);
+            }
+            memset(e, 0, sizeof(*e));
+        } else if (ok && rgba != NULL) {
+            size_t cap = atomic_load(&g_race_batch_mode) ? RACE_CACHE_MAX_BYTES : DECODE_CACHE_MAX_BYTES;
+            if (!e->one_shot && g_dec_cached_bytes + rgba_len > cap) {
+                dec_evict_lru_locked(cap > rgba_len ? cap - rgba_len : 0);
+            }
+            e->rgba = rgba;
+            e->rgba_len = rgba_len;
+            e->width = w;
+            e->height = h;
+            memcpy(e->corners, corners, 16);
+            e->state = DEC_READY;
+            e->last_use_seq = g_dec_use_seq++;
+            g_dec_cached_bytes += rgba_len;
+        } else {
+            if (rgba != NULL) {
+                if (!job.is_raw && !job.is_tga) aliv_secure_zero(rgba, rgba_len);
+                free(rgba);
+            }
+            e->state = DEC_FAILED;
+            e->last_use_seq = g_dec_use_seq++;
+        }
+        pthread_cond_broadcast(&g_dec_done_cv);
+        pthread_mutex_unlock(&g_dec_lock);
+    }
+    return NULL;
+}
+
+static void ensure_decode_workers_started(void) {
+    pthread_mutex_lock(&g_dec_lock);
+    if (!g_dec_workers_started) {
+        g_dec_workers_started = true;
+        for (int i = 0; i < DECODE_WORKERS; i++) {
+            pthread_t tid;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&tid, &attr, decode_worker_main, NULL) != 0) {
+                NLOGW("livery: failed to spawn decode worker %d", i);
+            }
+            pthread_attr_destroy(&attr);
+        }
+    }
+    pthread_mutex_unlock(&g_dec_lock);
+}
+
+static void prefetch_file_async(const char *full_path, bool is_raw, bool is_tga,
+                                uint32_t max_dim, int32_t era, uint8_t priority, bool one_shot) {
+    if (!is_tga && !has_aimagedecoder()) return;
+    if (full_path == NULL || full_path[0] == '\0') return;
+
+    struct stat st;
+    if (stat(full_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) return;
+
+    // Already resident in GPU pool: no need to re-decode
+    if (gpu_pool_has_path_stat(full_path, &st)) return;
+
+    ensure_decode_workers_started();
+
+    pthread_mutex_lock(&g_dec_lock);
+    for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+        dec_cache_entry_t *e = &g_dec_cache[i];
+        if (e->state != DEC_EMPTY && strcmp(e->full_path, full_path) == 0 &&
+            e->file_size == st.st_size &&
+            e->mtime_sec == (int64_t) st.st_mtim.tv_sec &&
+            e->mtime_nsec == (int64_t) st.st_mtim.tv_nsec) {
+            e->last_use_seq = g_dec_use_seq++;
+            pthread_mutex_unlock(&g_dec_lock);
+            return;
+        }
+    }
+    for (int i = 0; i < g_dec_q_count; i++) {
+        int idx = (g_dec_q_head + i) % DECODE_QUEUE_SLOTS;
+        if (strcmp(g_dec_queue[idx].full_path, full_path) == 0) {
+            pthread_mutex_unlock(&g_dec_lock);
+            return;
+        }
+    }
+    if (g_dec_q_count < DECODE_QUEUE_SLOTS) {
+        int tail = (g_dec_q_head + g_dec_q_count) % DECODE_QUEUE_SLOTS;
+        dec_job_t *j = &g_dec_queue[tail];
+        memset(j, 0, sizeof(*j));
+        snprintf(j->full_path, sizeof(j->full_path), "%s", full_path);
+        j->is_raw = is_raw;
+        j->is_tga = is_tga;
+        j->one_shot = one_shot;
+        j->priority = priority;
+        j->max_dim = max_dim;
+        j->era = era;
+        j->file_size = st.st_size;
+        j->mtime_sec = (int64_t) st.st_mtim.tv_sec;
+        j->mtime_nsec = (int64_t) st.st_mtim.tv_nsec;
+        g_dec_q_count++;
+        pthread_cond_signal(&g_dec_job_cv);
+    }
+    pthread_mutex_unlock(&g_dec_lock);
+}
+
+static void prefetch_slot_async(slot_kind_t kind, int32_t id, int32_t era, bool one_shot) {
+    livery_slot_t slot;
+    char dir[512];
+    if (!find_slot(kind, id, &slot, dir, sizeof(dir))) return;
+    char path[640];
+    snprintf(path, sizeof(path), "%s/%s", dir, slot.blob_rel);
+    // Suits match the game's 1024x1024 standard suit resolution (4x faster decode + 4x less VRAM)
+    uint32_t max_dim = (kind == SLOT_KIND_SUIT) ? 1024U : 0U;
+    uint8_t prio = (kind == SLOT_KIND_LIVERY) ? 0U : ((kind == SLOT_KIND_SUIT) ? 1U : 2U);
+    prefetch_file_async(path, slot.is_raw, false, max_dim, era, prio, one_shot);
+}
+
+static int count_era_active_slots(int32_t era) {
+    int32_t base = (era == 1) ? 10 : 0;
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < 10; i++) {
+        int32_t t = base + i;
+        if (g_trial_tbl.livery[t].active || g_equip_tbl.livery[t].active) n++;
+        if (g_trial_tbl.suit[t].active || g_equip_tbl.suit[t].active) n++;
+        if (g_trial_tbl.helmet[t * 2].active || g_equip_tbl.helmet[t * 2].active) n++;
+        if (g_trial_tbl.helmet[t * 2 + 1].active || g_equip_tbl.helmet[t * 2 + 1].active) n++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return n;
+}
+
+// Start low-priority CPU pre-decoding during the app's splash/intro window (~5-7s idle time
+// before main menu appears), so team 0 and adjacent liveries are already decoded before frame 1.
+static void boot_predecode_initial_era(void) {
+    if (!has_aimagedecoder()) return;
+    int32_t era = -1;
+    if (count_era_active_slots(0) > 0) era = 0;
+    else if (count_era_active_slots(1) > 0) era = 1;
+    if (era < 0) return;
+
+    int32_t base = (era == 1) ? 10 : 0;
+    // Focus team 0 FIRST so first main-menu frame hits RAM decode cache in ~5ms instead of 220ms
+    prefetch_slot_async(SLOT_KIND_LIVERY, base, era, true);
+    for (int step = 1; step <= 5; step++) {
+        prefetch_slot_async(SLOT_KIND_LIVERY, base + (step % 10), era, true);
+        if (step < 5) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, base + (10 - step), era, true);
+        }
+    }
+    for (int i = 0; i < 10; i++) {
+        prefetch_slot_async(SLOT_KIND_SUIT, base + i, era, true);
+    }
+    for (int i = 0; i < 10; i++) {
+        int32_t t = base + i;
+        prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
+        prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+    }
+    NLOGI("livery: boot pre-decode queued for era=%d on %d low-prio workers", era, DECODE_WORKERS);
+}
+
+// Pre-warm the entire active era into GPU VRAM:
+//   Priority 0: all 10 liveries (0.005ms instant Garage team switching!)
+//   Priority 1/2: all 10 suits (1024x1024) + 20 helmets (0.01ms instant track loading!)
+// Decoded on 3 low-priority background threads and paced gently on UnityMain so main menu stays 120fps.
+static void prewarm_era_all_on_unity_main(int32_t era, int32_t focus_team) {
+    if (!has_aimagedecoder()) return;
+    if (era != 0 && era != 1) era = 0;
+
+    if (g_gpu_active_era >= 0 && g_gpu_active_era != era) {
+        dec_cache_clear_all();
+        gpu_pool_evict_other_era_on_unity_main(era);
+        g_prewarmed_era = -1;
+    }
+    g_gpu_active_era = era;
+    if (g_prewarmed_era == era) return;
+    g_prewarmed_era = era;
+
+    int32_t base = (era == 1) ? 10 : 0;
+    int32_t rel = (focus_team >= base && focus_team < base + 10) ? (focus_team - base) : 0;
+
+    // 1. Liveries outward from focus_team (+1, -1, +2, -2, ...)
+    for (int step = 1; step <= 5; step++) {
+        prefetch_slot_async(SLOT_KIND_LIVERY, base + ((rel + step) % 10), era, true);
+        if (step < 5) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, base + ((rel + 10 - step) % 10), era, true);
+        }
+    }
+    prefetch_slot_async(SLOT_KIND_LIVERY, base + rel, era, true);
+
+    // 2. Suits (1024x1024)
+    for (int i = 0; i < 10; i++) {
+        prefetch_slot_async(SLOT_KIND_SUIT, base + ((rel + i) % 10), era, true);
+    }
+
+    // 3. Helmets (1024x1024)
+    for (int i = 0; i < 10; i++) {
+        int32_t t = base + ((rel + i) % 10);
+        prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
+        prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+    }
+
+    NLOGI("livery: pre-warming full era=%d (focus_team=%d) on %d low-prio workers", era, focus_team, DECODE_WORKERS);
+}
+
+static void prefetch_race_batch(bool include_helmets) {
+    if (!has_aimagedecoder()) return;
+    atomic_store(&g_race_batch_mode, true);
+    int32_t hint = atomic_load(&g_race_era_hint);
+    int32_t era = (hint == 1) ? 1 : 0;
+    int32_t t_start = (era == 1) ? 10 : 0;
+    if (include_helmets) {
+        for (int32_t t = t_start; t < t_start + 10; t++) {
+            prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
+            prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+        }
+    }
+    for (int32_t t = t_start; t < t_start + 10; t++) {
+        prefetch_slot_async(SLOT_KIND_LIVERY, t, era, true);
+        prefetch_slot_async(SLOT_KIND_SUIT, t, era, true);
+    }
+}
+
+// Acquire decoded RGBA full-mipmap buffer (from prefetch cache hit / in-flight join,
+// or synchronous fast decode). Caller receives ownership if `*out_owned` is true.
+static bool acquire_decoded_rgba(const char *full_path, bool is_raw, bool is_tga,
+                                 uint32_t max_dim, bool consume_one_shot,
+                                 uint8_t **out_rgba, size_t *out_rgba_len,
+                                 uint32_t *out_w, uint32_t *out_h,
+                                 uint32_t out_corners[4], bool *out_owned) {
+    *out_rgba = NULL;
+    *out_rgba_len = 0;
+    *out_owned = false;
+
+    if (!is_tga && !has_aimagedecoder()) return false;
+
+    struct stat st;
+    if (stat(full_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) return false;
+
+    pthread_mutex_lock(&g_dec_lock);
+    for (;;) {
+        int found = -1;
+        for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+            dec_cache_entry_t *e = &g_dec_cache[i];
+            if (e->state != DEC_EMPTY && strcmp(e->full_path, full_path) == 0 &&
+                e->file_size == st.st_size &&
+                e->mtime_sec == (int64_t) st.st_mtim.tv_sec &&
+                e->mtime_nsec == (int64_t) st.st_mtim.tv_nsec) {
+                found = i;
+                break;
+            }
+        }
+        if (found < 0) {
+            dec_queue_remove_locked(full_path);
+            break;
+        }
+
+        dec_cache_entry_t *e = &g_dec_cache[found];
+        if (e->state == DEC_DECODING) {
+            pthread_cond_wait(&g_dec_done_cv, &g_dec_lock);
+            continue;
+        }
+        if (e->state == DEC_READY && e->rgba != NULL) {
+            atomic_fetch_add(&g_stat_cache_hits, 1);
+            *out_w = e->width;
+            *out_h = e->height;
+            memcpy(out_corners, e->corners, 16);
+            // Always transfer ownership straight to caller -> immediately uploaded to GPU pool
+            // and freed, freeing CPU RAM and waking workers.
+            (void) consume_one_shot;
+            *out_rgba = e->rgba;
+            *out_rgba_len = e->rgba_len;
+            *out_owned = true;
+            if (g_dec_cached_bytes >= e->rgba_len) g_dec_cached_bytes -= e->rgba_len;
+            else g_dec_cached_bytes = 0;
+            e->rgba = NULL;
+            e->rgba_len = 0;
+            memset(e, 0, sizeof(*e));
+            pthread_cond_broadcast(&g_dec_job_cv);
+            pthread_mutex_unlock(&g_dec_lock);
+            return true;
+        }
+        memset(e, 0, sizeof(*e));
+        break;
+    }
+    pthread_mutex_unlock(&g_dec_lock);
+
+    uint8_t *rgba = NULL;
+    size_t rgba_len = 0;
+    uint32_t w = 0, h = 0;
+    if (!decode_file_on_thread(full_path, is_raw, is_tga, max_dim, &rgba, &rgba_len, &w, &h, out_corners)) {
+        return false;
+    }
+
+    *out_rgba = rgba;
+    *out_rgba_len = rgba_len;
+    *out_w = w;
+    *out_h = h;
+    *out_owned = true;
+    return true;
+}
+
+static void *upload_rgba_to_texture2d(const uint8_t *rgba, size_t rgba_len,
+                                      uint32_t width, uint32_t height,
+                                      const uint32_t corners[4],
+                                      bool defer_apply, bool make_non_readable) {
+    if (rgba == NULL || rgba_len == 0 || !ensure_unity_texture_api()) return NULL;
+    if (g_tex2d_ctor_fmt_mi == NULL || g_tex2d_load_raw_ptr_mi == NULL || g_tex2d_apply_2_mi == NULL) {
+        return NULL;
+    }
+
+    void *tex = g_object_new(g_tex2d_klass);
+    if (tex == NULL) return NULL;
+
+    int32_t iw = (int32_t) width;
+    int32_t ih = (int32_t) height;
+    int32_t fmt = 4; // UnityEngine.TextureFormat.RGBA32
+    uint8_t mip_chain = 1;
+    void *ctor_args[4] = { &iw, &ih, &fmt, &mip_chain };
+    void *exc = NULL;
+    g_runtime_invoke(g_tex2d_ctor_fmt_mi, tex, ctor_args, &exc);
+    if (exc != NULL) {
+        NLOGW("livery: Texture2D..ctor(w,h,RGBA32,mip) exception exc=%p", exc);
+        return NULL;
+    }
+
+    void *data_ptr = (void *) rgba;
+    int32_t data_size = (int32_t) rgba_len;
+    void *raw_args[2] = { &data_ptr, &data_size };
+    exc = NULL;
+    g_runtime_invoke(g_tex2d_load_raw_ptr_mi, tex, raw_args, &exc);
+    if (exc != NULL) {
+        NLOGW("livery: Texture2D.LoadRawTextureData(IntPtr,int) exception exc=%p", exc);
+        return NULL;
+    }
+
+    if (!defer_apply) {
+        // Mipmaps were already computed on the worker thread; updateMipmaps=0 avoids redundant CPU work on UnityMain!
+        uint8_t upd_mips = 0;
+        uint8_t non_read = make_non_readable ? 1 : 0;
+        void *apply_args[2] = { &upd_mips, &non_read };
+        exc = NULL;
+        g_runtime_invoke(g_tex2d_apply_2_mi, tex, apply_args, &exc);
+        if (exc != NULL) {
+            NLOGW("livery: Texture2D.Apply exception exc=%p", exc);
+            return NULL;
+        }
+    }
+
+    tex_corners_store(tex, corners);
+    return tex;
+}
+
+// Gently pace decoded RGBA -> GPU uploads on UnityMain so main menu stays silky 120fps:
+//   - Wait 400ms after first EventSystem.Update so initial scene fade-in/3D warmup is untouched.
+//   - Yield whenever the previous frame took >14ms (scene transition / heavy UI animation).
+//   - Always prioritize liveries (priority 0) before suits (1) and helmets (2).
+//   - Space uploads out (>=100ms / 10x cost for 2048px, >=50ms / 8x cost for 1024px) so
+//     Unity's GfxDeviceWorker command ring buffer never saturates or triggers a main-thread flush.
+static void gpu_pool_pump_one_ready_on_unity_main(void) {
+    if (atomic_load(&g_in_assign_materials) || atomic_load(&g_gpu_pool_clear_pending)) return;
+    if (!ensure_unity_texture_api() || g_tex2d_ctor_fmt_mi == NULL ||
+        g_tex2d_load_raw_ptr_mi == NULL || g_tex2d_apply_2_mi == NULL) {
+        return;
+    }
+
+    static int64_t s_first_update_ms = 0;
+    static int64_t s_prev_frame_ms = 0;
+    static int64_t s_next_upload_ms = 0;
+    static int64_t s_batch_start_ms = 0;
+    static int64_t s_batch_upload_ms = 0;
+    static int64_t s_batch_max_ms = 0;
+    static int     s_batch_count = 0;
+
+    int64_t now = monotonic_ms();
+    if (s_first_update_ms == 0) {
+        s_first_update_ms = now;
+        s_prev_frame_ms = now;
+        return;
+    }
+    int64_t frame_dt = now - s_prev_frame_ms;
+    s_prev_frame_ms = now;
+
+    // Wait 400ms after entering main menu, respect pacing interval, and yield on any slow frame.
+    if (now - s_first_update_ms < 400) return;
+    if (now < s_next_upload_ms) return;
+    if (frame_dt > 14) return;
+
+    char path[640] = {0};
+    bool is_raw = false, is_tga = false;
+    int32_t era = -1;
+    struct stat fake_st;
+    memset(&fake_st, 0, sizeof(fake_st));
+    uint8_t *rgba = NULL;
+    size_t rgba_len = 0;
+    uint32_t w = 0, h = 0;
+    uint32_t corners[4] = {0, 0, 0, 0};
+    bool any_remaining = false;
+
+    pthread_mutex_lock(&g_dec_lock);
+    int pick = -1;
+    uint8_t best_prio = 255;
+    uint64_t oldest = UINT64_MAX;
+    int active_decoding = 0;
+    int ready_cnt = 0;
+    for (int i = 0; i < DECODE_CACHE_SLOTS; i++) {
+        dec_cache_entry_t *e = &g_dec_cache[i];
+        if (e->state == DEC_DECODING) {
+            active_decoding++;
+        } else if (e->state == DEC_READY && e->rgba != NULL) {
+            ready_cnt++;
+            if (e->priority < best_prio || (e->priority == best_prio && e->last_use_seq < oldest)) {
+                best_prio = e->priority;
+                oldest = e->last_use_seq;
+                pick = i;
+            }
+        }
+    }
+    if (pick >= 0) {
+        dec_cache_entry_t *e = &g_dec_cache[pick];
+        snprintf(path, sizeof(path), "%s", e->full_path);
+        is_raw = e->is_raw;
+        is_tga = e->is_tga;
+        era = e->era;
+        fake_st.st_size = e->file_size;
+        fake_st.st_mtim.tv_sec = (time_t) e->mtime_sec;
+        fake_st.st_mtim.tv_nsec = (long) e->mtime_nsec;
+        rgba = e->rgba;
+        rgba_len = e->rgba_len;
+        w = e->width;
+        h = e->height;
+        memcpy(corners, e->corners, 16);
+        if (g_dec_cached_bytes >= e->rgba_len) g_dec_cached_bytes -= e->rgba_len;
+        else g_dec_cached_bytes = 0;
+        e->rgba = NULL;
+        e->rgba_len = 0;
+        memset(e, 0, sizeof(*e));
+        pthread_cond_broadcast(&g_dec_job_cv);
+        ready_cnt--;
+    }
+    any_remaining = (g_dec_q_count > 0 || active_decoding > 0 || ready_cnt > 0);
+    pthread_mutex_unlock(&g_dec_lock);
+
+    if (rgba == NULL) {
+        if (s_batch_count > 0 && !any_remaining) {
+            NLOGI("livery: paced GPU pre-warm complete (uploaded=%d total_ms=%" PRId64 " max_single_ms=%" PRId64 " wall_ms=%" PRId64 " pool=%d)",
+                  s_batch_count, s_batch_upload_ms, s_batch_max_ms, now - s_batch_start_ms,
+                  atomic_load(&g_gpu_pool_count));
+            s_batch_count = 0;
+            s_batch_upload_ms = 0;
+            s_batch_max_ms = 0;
+            s_batch_start_ms = 0;
+        }
+        return;
+    }
+
+    int64_t up_ms = 0;
+    if (!gpu_pool_has_path_stat(path, &fake_st) &&
+        (g_gpu_active_era < 0 || era < 0 || era == g_gpu_active_era)) {
+        int64_t t0 = monotonic_ms();
+        void *tex = upload_rgba_to_texture2d(rgba, rgba_len, w, h, corners,
+                                             false /*defer_apply*/, true /*non_readable*/);
+        if (tex != NULL) {
+            gpu_pool_store_on_unity_main(tex, path, &fake_st, is_raw, is_tga, era, w, h, corners);
+        }
+        if (!is_raw && !is_tga) aliv_secure_zero(rgba, rgba_len);
+        free(rgba);
+        up_ms = monotonic_ms() - t0;
+
+        if (s_batch_count == 0) s_batch_start_ms = t0;
+        s_batch_count++;
+        s_batch_upload_ms += up_ms;
+        if (up_ms > s_batch_max_ms) s_batch_max_ms = up_ms;
+    } else {
+        if (!is_raw && !is_tga) aliv_secure_zero(rgba, rgba_len);
+        free(rgba);
+    }
+
+    // Pace next upload so GPU worker ring buffer stays drained and frame rate stays rock-solid
+    int64_t min_gap = (w >= 2048 || h >= 2048) ? 100 : 50;
+    int64_t mult_gap = (w >= 2048 || h >= 2048) ? (up_ms * 10) : (up_ms * 8);
+    int64_t gap = (mult_gap > min_gap) ? mult_gap : min_gap;
+    if (gap > 250) gap = 250;
+    s_next_upload_ms = monotonic_ms() + gap;
+
+    if (s_batch_count > 0 && !any_remaining) {
+        NLOGI("livery: paced GPU pre-warm complete (uploaded=%d total_ms=%" PRId64 " max_single_ms=%" PRId64 " wall_ms=%" PRId64 " pool=%d)",
+              s_batch_count, s_batch_upload_ms, s_batch_max_ms, monotonic_ms() - s_batch_start_ms,
+              atomic_load(&g_gpu_pool_count));
+        s_batch_count = 0;
+        s_batch_upload_ms = 0;
+        s_batch_max_ms = 0;
+        s_batch_start_ms = 0;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // .aliv Decrypt & Local Raw Image -> UnityEngine.Texture2D Construction
 // ═══════════════════════════════════════════════════════════════════════════
 
-static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *slot) {
+static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *slot,
+                                  uint32_t max_dim, int32_t era) {
     if (media_dir == NULL || slot == NULL || !slot->active) return NULL;
 
     char full_path[800];
     snprintf(full_path, sizeof(full_path), "%s/%s", media_dir, slot->blob_rel);
 
+    struct stat st_fast;
+    if (stat(full_path, &st_fast) == 0 && S_ISREG(st_fast.st_mode) && st_fast.st_size > 0) {
+        // Tier 0 (0.005ms): Instant hit from persistent GPU Texture2D pool!
+        void *pooled = gpu_pool_lookup_on_unity_main(full_path, &st_fast);
+        if (pooled != NULL) {
+            return pooled;
+        }
+    }
+
+    // Tier 1: Fast native AImageDecoder + multi-thread prefetch + zero-copy LoadRawTextureData -> store in GPU pool
+    if (has_aimagedecoder() && ensure_unity_texture_api() &&
+        g_tex2d_ctor_fmt_mi != NULL && g_tex2d_load_raw_ptr_mi != NULL && g_tex2d_apply_2_mi != NULL) {
+        int64_t t0 = monotonic_ms();
+        uint8_t *rgba = NULL;
+        size_t rgba_len = 0;
+        uint32_t w = 0, h = 0;
+        uint32_t corners[4] = {0, 0, 0, 0};
+        bool owned = false;
+        bool in_race = atomic_load(&g_in_assign_materials);
+        int hits_before = atomic_load(&g_stat_cache_hits);
+        if (acquire_decoded_rgba(full_path, slot->is_raw, false, max_dim, true,
+                                 &rgba, &rgba_len, &w, &h, corners, &owned) && rgba != NULL) {
+            void *tex = upload_rgba_to_texture2d(rgba, rgba_len, w, h, corners,
+                                                 false /*defer_apply*/, true /*non_readable*/);
+            if (owned) {
+                if (!slot->is_raw) aliv_secure_zero(rgba, rgba_len);
+                free(rgba);
+            }
+            if (tex != NULL) {
+                if (!slot->is_raw) {
+                    atomic_store(&g_any_custom_injected, true);
+                }
+                if (stat(full_path, &st_fast) == 0) {
+                    gpu_pool_store_on_unity_main(tex, full_path, &st_fast, slot->is_raw, false, era, w, h, corners);
+                }
+                int64_t dt = monotonic_ms() - t0;
+                bool hit = atomic_load(&g_stat_cache_hits) > hits_before;
+                NLOGI("livery: fast-uploaded %ux%u id=%d in %" PRId64 "ms (dec_hit=%d race=%d pool=%d)",
+                      w, h, slot->id, dt, hit ? 1 : 0, in_race ? 1 : 0, atomic_load(&g_gpu_pool_count));
+                return tex;
+            }
+        }
+    }
+
+    // Fallback path (Android < 11 or unexpected decoder error): Unity ImageConversion.LoadImage
     FILE *f = fopen(full_path, "rb");
     if (f == NULL) {
         NLOGW("livery: missing blob file %s", full_path);
@@ -787,13 +2255,12 @@ static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *sl
     if (!slot->is_raw) aliv_secure_zero(img_bytes, img_len);
     free(img_bytes);
 
-    // markNonReadable = false，确保后续 AssignCorrectMaterials.GetPixels32() 可读。
+    // Fallback path does not populate g_tex_corners beforehand, so keep readable for GetPixel/GetPixels32.
     uint8_t mark_non_readable = 0;
     void *load_args[3] = { tex, byte_arr, &mark_non_readable };
     exc = NULL;
     void *ret_box = g_runtime_invoke(g_loadimage_3_mi, NULL, load_args, &exc);
 
-    // 仅对 .aliv 加密资源擦除托管 byte[] 内的 PNG 明文字节流。
     if (!slot->is_raw) {
         aliv_secure_zero((uint8_t *) byte_arr + IL2CPP_ARRAY_DATA_OFF, img_len);
     }
@@ -871,13 +2338,24 @@ static void *proxy_get_livery(void *self, int32_t team_id, void *mi) {
 static void *proxy_load_set_livery(int32_t which_car, int32_t *paint, int32_t *finish, void *mi) {
     livery_slot_t slot;
     char media_dir[512];
+    bool in_race = atomic_load(&g_in_assign_materials);
+    int32_t era = (which_car >= 10) ? 1 : 0;
+    if (!in_race) {
+        atomic_store(&g_race_era_hint, era);
+    }
     if (find_slot(SLOT_KIND_LIVERY, which_car, &slot, media_dir, sizeof(media_dir))) {
-        void *tex = load_slot_as_texture(media_dir, &slot);
+        void *tex = load_slot_as_texture(media_dir, &slot, 0U /*keep 2048*/, era);
         if (tex != NULL) {
             if (paint != NULL) *paint = slot.paint_metallic;
             if (finish != NULL) *finish = slot.finish_matte;
+            if (!in_race) {
+                prewarm_era_all_on_unity_main(era, which_car);
+            }
             return tex;
         }
+    }
+    if (!in_race) {
+        prewarm_era_all_on_unity_main(era, which_car);
     }
     return g_load_set_livery_orig(which_car, paint, finish, mi);
 }
@@ -885,8 +2363,9 @@ static void *proxy_load_set_livery(int32_t which_car, int32_t *paint, int32_t *f
 static void *proxy_load_custom_helmet(int32_t driver_id, void *mi) {
     livery_slot_t slot;
     char media_dir[512];
+    int32_t era = (driver_id >= 20) ? 1 : 0;
     if (find_slot(SLOT_KIND_HELMET, driver_id, &slot, media_dir, sizeof(media_dir))) {
-        void *tex = load_slot_as_texture(media_dir, &slot);
+        void *tex = load_slot_as_texture(media_dir, &slot, 1024U, era);
         if (tex != NULL) return tex;
     }
     return g_load_helmet_orig(driver_id, mi);
@@ -895,11 +2374,313 @@ static void *proxy_load_custom_helmet(int32_t driver_id, void *mi) {
 static void *proxy_load_custom_suit(int32_t team_id, void *mi) {
     livery_slot_t slot;
     char media_dir[512];
+    int32_t era = (team_id >= 10) ? 1 : 0;
     if (find_slot(SLOT_KIND_SUIT, team_id, &slot, media_dir, sizeof(media_dir))) {
-        void *tex = load_slot_as_texture(media_dir, &slot);
+        void *tex = load_slot_as_texture(media_dir, &slot, 1024U, era);
         if (tex != NULL) return tex;
     }
     return g_load_suit_orig(team_id, mi);
+}
+
+// ── Performance Acceleration Hooks (for both native-imported & mod liveries) ──
+
+static bool il2cpp_string_to_utf8(void *il2cpp_str, char *out, size_t out_cap) {
+    if (il2cpp_str == NULL || out == NULL || out_cap < 2) return false;
+    int32_t len = *(const int32_t *) ((const uint8_t *) il2cpp_str + IL2CPP_STRING_LEN_OFF);
+    if (len <= 0 || len > 1024) return false;
+    const uint16_t *chars = (const uint16_t *) ((const uint8_t *) il2cpp_str + IL2CPP_STRING_CHARS_OFF);
+    size_t pos = 0;
+    for (int32_t i = 0; i < len; i++) {
+        uint32_t cp = chars[i];
+        if (cp < 0x80) {
+            if (pos + 1 >= out_cap) return false;
+            out[pos++] = (char) cp;
+        } else if (cp < 0x800) {
+            if (pos + 2 >= out_cap) return false;
+            out[pos++] = (char) (0xC0 | (cp >> 6));
+            out[pos++] = (char) (0x80 | (cp & 0x3F));
+        } else {
+            if (pos + 3 >= out_cap) return false;
+            out[pos++] = (char) (0xE0 | (cp >> 12));
+            out[pos++] = (char) (0x80 | ((cp >> 6) & 0x3F));
+            out[pos++] = (char) (0x80 | (cp & 0x3F));
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+static bool query_tex_dims_fmt(void *tex, int32_t *out_w, int32_t *out_h, int32_t *out_fmt) {
+    if (tex == NULL || !ensure_unity_texture_api()) return false;
+    if (g_tex_get_width_mi == NULL || g_tex_get_height_mi == NULL || g_object_unbox == NULL) return false;
+    void *exc = NULL;
+    void *bw = g_runtime_invoke(g_tex_get_width_mi, tex, NULL, &exc);
+    if (exc != NULL || bw == NULL) return false;
+    void *bh = g_runtime_invoke(g_tex_get_height_mi, tex, NULL, &exc);
+    if (exc != NULL || bh == NULL) return false;
+    *out_w = *(const int32_t *) g_object_unbox(bw);
+    *out_h = *(const int32_t *) g_object_unbox(bh);
+    if (out_fmt != NULL) {
+        *out_fmt = -1;
+        if (g_tex2d_get_format_mi != NULL) {
+            void *bf = g_runtime_invoke(g_tex2d_get_format_mi, tex, NULL, &exc);
+            if (exc == NULL && bf != NULL) {
+                *out_fmt = *(const int32_t *) g_object_unbox(bf);
+            }
+        }
+    }
+    return true;
+}
+
+static bool read_tex_corners_4px(void *tex, uint32_t out_c4[4]) {
+    if (tex_corners_lookup(tex, out_c4)) return true;
+    if (!ensure_unity_texture_api() || g_tex2d_get_pixel_2_mi == NULL || g_object_unbox == NULL) return false;
+    typedef struct { float r, g, b, a; } unity_color_t;
+    for (int32_t x = 0; x < 4; x++) {
+        int32_t y = 0;
+        void *args[2] = { &x, &y };
+        void *exc = NULL;
+        void *box = g_runtime_invoke(g_tex2d_get_pixel_2_mi, tex, args, &exc);
+        if (exc != NULL || box == NULL) return false;
+        const unity_color_t *c = (const unity_color_t *) g_object_unbox(box);
+        uint32_t r = (uint32_t) lroundf(fminf(fmaxf(c->r, 0.0f), 1.0f) * 255.0f);
+        uint32_t g = (uint32_t) lroundf(fminf(fmaxf(c->g, 0.0f), 1.0f) * 255.0f);
+        uint32_t b = (uint32_t) lroundf(fminf(fmaxf(c->b, 0.0f), 1.0f) * 255.0f);
+        uint32_t a = (uint32_t) lroundf(fminf(fmaxf(c->a, 0.0f), 1.0f) * 255.0f);
+        out_c4[x] = (r & 0xFFU) | ((g & 0xFFU) << 8) | ((b & 0xFFU) << 16) | ((a & 0xFFU) << 24);
+    }
+    tex_corners_store(tex, out_c4);
+    return true;
+}
+
+static bool color32_approx(uint32_t c, uint8_t tr, uint8_t tg, uint8_t tb, uint8_t ta, int tol) {
+    int dr = (int) (c & 0xFFU) - (int) tr;
+    int dg = (int) ((c >> 8) & 0xFFU) - (int) tg;
+    int db = (int) ((c >> 16) & 0xFFU) - (int) tb;
+    int da = (int) ((c >> 24) & 0xFFU) - (int) ta;
+    return abs(dr) <= tol && abs(dg) <= tol && abs(db) <= tol && abs(da) <= tol;
+}
+
+// 1. Eliminate Unity Android single-threaded CPU ETC2 high-quality compression (~1.5-3s per team!)
+static void proxy_texture2d_compress(void *self, uint8_t high_quality, void *mi) {
+    if (self != NULL) {
+        int32_t w = 0, h = 0;
+        if (query_tex_dims_fmt(self, &w, &h, NULL) && w > 0 && h > 0) {
+            if (w <= 2048 && h <= 2048) {
+                atomic_fetch_add(&g_stat_compress_skipped, 1);
+                return;
+            }
+            // Oversized >2K textures (e.g. 4096^2): downgrade to fast ETC2 instead of slow highQuality=true
+            high_quality = 0;
+        }
+    }
+    g_tex2d_compress_orig(self, high_quality, mi);
+}
+
+// 2. Eliminate 16-64MB managed Color32[] allocation in AssignCorrectMaterials (only reads pixels[0..3])
+static void *proxy_texture2d_get_pixels32(void *self, void *mi) {
+    if (atomic_load(&g_in_assign_materials) && self != NULL &&
+        ensure_unity_texture_api() && g_color32_klass != NULL && g_array_new != NULL) {
+        uint32_t c4[4];
+        if (read_tex_corners_4px(self, c4)) {
+            void *arr = g_array_new(g_color32_klass, 4);
+            if (arr != NULL) {
+                memcpy((uint8_t *) arr + IL2CPP_ARRAY_DATA_OFF, c4, 16);
+                atomic_fetch_add(&g_stat_fast_pixels32, 1);
+                return arr;
+            }
+        }
+    }
+    return g_tex2d_get_pixels32_orig(self, mi);
+}
+
+// 3. Eliminate 16-64MB managed Color32[] allocation in Garage customLiverySetter.CheckCustomTeamColors
+static void proxy_check_custom_team_colors(void *self, void *tex, void *mi) {
+    if (self == NULL || tex == NULL) return;
+    uint32_t c4[4];
+    if (read_tex_corners_4px(tex, c4)) {
+        // Exact mirror of customLiverySetter.CheckCustomTeamColors (0x18EB1E8):
+        // if IsApproximately(px[0], White, 2) && IsApproximately(px[3], Black, 2) -> teamColors[0..1] = px[1..2]
+        if (color32_approx(c4[0], 255, 255, 255, 255, 2) &&
+            color32_approx(c4[3], 0, 0, 0, 255, 2)) {
+            void *team_colors = *(void **) ((uint8_t *) self + 0x58);
+            if (team_colors != NULL) {
+                uint32_t len = *(const uint32_t *) ((const uint8_t *) team_colors + 0x18);
+                if (len >= 2) {
+                    float *dst = (float *) ((uint8_t *) team_colors + IL2CPP_ARRAY_DATA_OFF);
+                    for (int k = 0; k < 2; k++) {
+                        uint32_t px = c4[k + 1];
+                        dst[k * 4 + 0] = (float) (px & 0xFFU) / 255.0f;
+                        dst[k * 4 + 1] = (float) ((px >> 8) & 0xFFU) / 255.0f;
+                        dst[k * 4 + 2] = (float) ((px >> 16) & 0xFFU) / 255.0f;
+                        dst[k * 4 + 3] = (float) ((px >> 24) & 0xFFU) / 255.0f;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    g_cls_check_colors_orig(self, tex, mi);
+}
+
+// 4. Wrap AssignCorrectMaterials: enable batch parallel prefetch + zero-copy GetPixels32 + timing log
+static void proxy_smm_assign_correct_materials(void *self, void *mi) {
+    int64_t t0 = monotonic_ms();
+    atomic_store(&g_stat_compress_skipped, 0);
+    atomic_store(&g_stat_fast_pixels32, 0);
+    atomic_store(&g_stat_fast_resize, 0);
+    atomic_store(&g_stat_fast_tga, 0);
+    atomic_store(&g_stat_cache_hits, 0);
+    atomic_store(&g_stat_gpu_pool_hits, 0);
+
+    prefetch_race_batch(false /*helmets already loaded by carModifier.Awake*/);
+    atomic_store(&g_in_assign_materials, true);
+    g_smm_assign_orig(self, mi);
+    atomic_store(&g_in_assign_materials, false);
+    atomic_store(&g_race_batch_mode, false);
+
+    int64_t elapsed = monotonic_ms() - t0;
+    NLOGI("livery: AssignCorrectMaterials done in %" PRId64 "ms (gpu_hits=%d dec_hits=%d compress_skip=%d fast_px32=%d fast_resize=%d fast_tga=%d pool=%d)",
+          elapsed,
+          atomic_load(&g_stat_gpu_pool_hits),
+          atomic_load(&g_stat_cache_hits),
+          atomic_load(&g_stat_compress_skipped),
+          atomic_load(&g_stat_fast_pixels32),
+          atomic_load(&g_stat_fast_resize),
+          atomic_load(&g_stat_fast_tga),
+          atomic_load(&g_gpu_pool_count));
+}
+
+// 5. Eliminate GPU-CPU ReadPixels pipeline stall in sharedMaterialsManager.ResizeTexture:
+//    - If src is already in our destroy-protected GPU pool and <= (w, h): return src directly (0.001ms)!
+//      Caller's subsequent Object.Destroy(src) is safely suppressed by proxy_object_destroy_1.
+//    - Otherwise fall back to GPU CopyTexture or original ResizeTexture.
+static void *proxy_smm_resize_texture(void *self, void *src, int32_t w, int32_t h, void *mi) {
+    if (src != NULL && ensure_unity_texture_api()) {
+        int32_t sw = 0, sh = 0, sfmt = -1;
+        if (query_tex_dims_fmt(src, &sw, &sh, &sfmt) && w > 0 && h > 0) {
+            if (gpu_pool_contains(src) && sw <= w && sh <= h) {
+                atomic_fetch_add(&g_stat_fast_resize, 1);
+                return src;
+            }
+            if (sfmt == 4 && g_tex2d_ctor_fmt_mi != NULL && g_tex2d_apply_2_mi != NULL &&
+                (g_graphics_copy_tex_2_mi != NULL || g_graphics_copy_tex_6_mi != NULL)) {
+                int32_t mip_shift = -1;
+                if (sw == w && sh == h) mip_shift = 0;
+                else if (sw == w * 2 && sh == h * 2) mip_shift = 1;
+                else if (sw == w * 4 && sh == h * 4) mip_shift = 2;
+
+                if (mip_shift == 0 && g_graphics_copy_tex_2_mi != NULL) {
+                    void *dst = g_object_new(g_tex2d_klass);
+                    if (dst != NULL) {
+                        int32_t fmt = 4;
+                        uint8_t mip = 1;
+                        void *ctor_args[4] = { &w, &h, &fmt, &mip };
+                        void *exc = NULL;
+                        g_runtime_invoke(g_tex2d_ctor_fmt_mi, dst, ctor_args, &exc);
+                        if (exc == NULL) {
+                            uint8_t upd_mips = 0, non_read = 1;
+                            void *apply_args[2] = { &upd_mips, &non_read };
+                            g_runtime_invoke(g_tex2d_apply_2_mi, dst, apply_args, &exc);
+                            if (exc == NULL) {
+                                void *copy_args[2] = { src, dst };
+                                g_runtime_invoke(g_graphics_copy_tex_2_mi, NULL, copy_args, &exc);
+                                if (exc == NULL) {
+                                    atomic_fetch_add(&g_stat_fast_resize, 1);
+                                    return dst;
+                                }
+                            }
+                        }
+                    }
+                } else if (mip_shift > 0 && g_graphics_copy_tex_6_mi != NULL) {
+                    void *dst = g_object_new(g_tex2d_klass);
+                    if (dst != NULL) {
+                        int32_t fmt = 4;
+                        uint8_t mip = 1;
+                        void *ctor_args[4] = { &w, &h, &fmt, &mip };
+                        void *exc = NULL;
+                        g_runtime_invoke(g_tex2d_ctor_fmt_mi, dst, ctor_args, &exc);
+                        if (exc == NULL) {
+                            uint8_t upd_mips = 0, non_read = 1;
+                            void *apply_args[2] = { &upd_mips, &non_read };
+                            g_runtime_invoke(g_tex2d_apply_2_mi, dst, apply_args, &exc);
+                            if (exc == NULL) {
+                                bool ok = true;
+                                int32_t cw = w, ch = h, dm = 0;
+                                int32_t elem = 0;
+                                for (;;) {
+                                    int32_t sm = dm + mip_shift;
+                                    void *cargs[6] = { src, &elem, &sm, dst, &elem, &dm };
+                                    g_runtime_invoke(g_graphics_copy_tex_6_mi, NULL, cargs, &exc);
+                                    if (exc != NULL) { ok = false; break; }
+                                    if (cw <= 1 && ch <= 1) break;
+                                    cw = (cw > 1) ? (cw >> 1) : 1;
+                                    ch = (ch > 1) ? (ch >> 1) : 1;
+                                    dm++;
+                                }
+                                if (ok) {
+                                    atomic_fetch_add(&g_stat_fast_resize, 1);
+                                    return dst;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return g_smm_resize_orig(self, src, w, h, mi);
+}
+
+// 6. Accelerate game-native TGA custom liveries/suits/helmets (~50-100x faster + GPU pool reuse!)
+static void *proxy_gv_load_tga_path(void *path_str, void *mi) {
+    char path[640];
+    if (il2cpp_string_to_utf8(path_str, path, sizeof(path)) &&
+        ensure_unity_texture_api() &&
+        g_tex2d_ctor_fmt_mi != NULL && g_tex2d_load_raw_ptr_mi != NULL && g_tex2d_apply_2_mi != NULL) {
+        struct stat st_tga;
+        if (stat(path, &st_tga) == 0 && S_ISREG(st_tga.st_mode) && st_tga.st_size > 0) {
+            void *pooled = gpu_pool_lookup_on_unity_main(path, &st_tga);
+            if (pooled != NULL) {
+                atomic_fetch_add(&g_stat_fast_tga, 1);
+                return pooled;
+            }
+        }
+        uint8_t *rgba = NULL;
+        size_t rgba_len = 0;
+        uint32_t w = 0, h = 0;
+        uint32_t corners[4] = {0, 0, 0, 0};
+        bool owned = false;
+        if (acquire_decoded_rgba(path, true /*is_raw*/, true /*is_tga*/, 0U, true,
+                                 &rgba, &rgba_len, &w, &h, corners, &owned) && rgba != NULL) {
+            void *tex = upload_rgba_to_texture2d(rgba, rgba_len, w, h, corners, false /*defer_apply*/, true /*non_readable*/);
+            if (owned) free(rgba);
+            if (tex != NULL) {
+                if (stat(path, &st_tga) == 0) {
+                    gpu_pool_store_on_unity_main(tex, path, &st_tga, true, true, -1, w, h, corners);
+                }
+                atomic_fetch_add(&g_stat_fast_tga, 1);
+                return tex;
+            }
+        }
+    }
+    return g_gv_load_tga_orig(path_str, mi);
+}
+
+// 7. Protect pooled GPU Texture2D instances from transient Unity Destroy() calls (team switch / scene unload)
+static void proxy_object_destroy_1(void *obj, void *mi) {
+    if (gpu_pool_contains(obj)) {
+        return;
+    }
+    g_obj_destroy_1_orig(obj, mi);
+}
+
+// 8. Suppress redundant Apply(true, true) on already-uploaded non-readable pooled GPU textures
+static void proxy_tex2d_apply_2(void *self, uint8_t upd_mips, uint8_t non_read, void *mi) {
+    if (gpu_pool_contains(self)) {
+        return;
+    }
+    g_tex2d_apply_2_orig(self, upd_mips, non_read, mi);
 }
 
 static uint8_t proxy_player_prefs_has_key(void *key_str, void *mi) {
@@ -1809,6 +3590,7 @@ static int refresh_car_modifiers(void) {
 }
 
 static void refresh_live_scene_liveries_on_unity_main(void) {
+    gpu_pool_clear_all_on_unity_main();
     if (!ensure_unity_scene_api()) return;
     int n_cls = refresh_custom_livery_setters();
     int n_du  = refresh_drivers_updaters();
@@ -1827,11 +3609,17 @@ static void proxy_event_system_update(void *self, void *mi) {
     static bool s_in_refresh = false;
     if (s_in_refresh) return;
 
+    if (atomic_load(&g_gpu_pool_clear_pending)) {
+        gpu_pool_clear_all_on_unity_main();
+    }
+
     if (atomic_exchange(&g_focus_check_pending, false)) {
         pthread_mutex_lock(&g_lock);
         bool changed = sync_configs_locked();
         pthread_mutex_unlock(&g_lock);
         if (changed) {
+            dec_cache_clear_all();
+            atomic_store(&g_gpu_pool_clear_pending, true);
             atomic_store(&g_refresh_pending, true);
         }
     }
@@ -1840,7 +3628,11 @@ static void proxy_event_system_update(void *self, void *mi) {
         s_in_refresh = true;
         refresh_live_scene_liveries_on_unity_main();
         s_in_refresh = false;
+        return;
     }
+
+    // Time-sliced pre-upload: upload at most 1 already-decoded RGBA buffer into GPU VRAM per frame
+    gpu_pool_pump_one_ready_on_unity_main();
 }
 
 static void proxy_input_mgr_focus(void *self, uint8_t is_focused, void *mi) {
@@ -1900,6 +3692,8 @@ void livery_reload_configs(void) {
     bool changed = sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
     if (changed) {
+        dec_cache_clear_all();
+        atomic_store(&g_gpu_pool_clear_pending, true);
         atomic_store(&g_refresh_pending, true);
     }
 }
@@ -1909,7 +3703,15 @@ void livery_notify_live_update(void) {
     g_force_reload = true;
     sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
+    dec_cache_clear_all();
+    atomic_store(&g_gpu_pool_clear_pending, true);
     atomic_store(&g_refresh_pending, true);
+}
+
+void livery_notify_race_scene_loading(void) {
+    if (!g_hooks_installed) return;
+    // Queue any not-yet-resident textures for the active era (already-pooled ones are skipped in O(1))
+    prefetch_race_batch(true /*helmets first, then liveries+suits*/);
 }
 
 bool livery_install_hooks(const livery_hook_config_t *cfg) {
@@ -1925,6 +3727,8 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
         bool changed = sync_configs_locked();
         pthread_mutex_unlock(&g_lock);
         if (changed) {
+            dec_cache_clear_all();
+            atomic_store(&g_gpu_pool_clear_pending, true);
             atomic_store(&g_refresh_pending, true);
         }
         return true;
@@ -1974,12 +3778,45 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
                 (void *) proxy_car_modifier_on_destroy, (void **) &g_car_mod_destroy_orig,
                 &g_car_mod_destroy_stub, "livery.carModDestroy");
 
+    // Performance acceleration + persistent GPU pool hooks
+    install_one(base, cfg->texture2d_compress_offset,
+                (void *) proxy_texture2d_compress, (void **) &g_tex2d_compress_orig,
+                &g_tex2d_compress_stub, "livery.Tex2DCompress");
+    install_one(base, cfg->texture2d_get_pixels32_offset,
+                (void *) proxy_texture2d_get_pixels32, (void **) &g_tex2d_get_pixels32_orig,
+                &g_tex2d_get_pixels32_stub, "livery.Tex2DGetPixels32");
+    install_one(base, cfg->custom_livery_setter_check_team_colors_offset,
+                (void *) proxy_check_custom_team_colors, (void **) &g_cls_check_colors_orig,
+                &g_cls_check_colors_stub, "livery.CheckTeamColors");
+    install_one(base, cfg->smm_assign_correct_materials_offset,
+                (void *) proxy_smm_assign_correct_materials, (void **) &g_smm_assign_orig,
+                &g_smm_assign_stub, "livery.AssignCorrectMaterials");
+    install_one(base, cfg->smm_resize_texture_offset,
+                (void *) proxy_smm_resize_texture, (void **) &g_smm_resize_orig,
+                &g_smm_resize_stub, "livery.ResizeTexture");
+    install_one(base, cfg->global_vars_load_tga_path_offset,
+                (void *) proxy_gv_load_tga_path, (void **) &g_gv_load_tga_orig,
+                &g_gv_load_tga_stub, "livery.LoadTGA");
+    install_one(base, cfg->unity_object_destroy_1_offset,
+                (void *) proxy_object_destroy_1, (void **) &g_obj_destroy_1_orig,
+                &g_obj_destroy_1_stub, "livery.ObjDestroy1");
+    install_one(base, cfg->unity_texture2d_apply_2_offset,
+                (void *) proxy_tex2d_apply_2, (void **) &g_tex2d_apply_2_orig,
+                &g_tex2d_apply_2_stub, "livery.Tex2DApply2");
+
     g_hooks_installed = true;
     g_force_reload = true;
     sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
 
-    NLOGI("livery: hooks installed (base=0x%" PRIxPTR ", mediaDir=%s, live=%d)",
-          base, g_media_dir, g_event_sys_update_stub != NULL ? 1 : 0);
+    NLOGI("livery: hooks installed (base=0x%" PRIxPTR ", mediaDir=%s, live=%d, accel=%d, gpupool=%d, imgdec=%d)",
+          base, g_media_dir,
+          g_event_sys_update_stub != NULL ? 1 : 0,
+          (g_tex2d_compress_stub != NULL && g_smm_assign_stub != NULL && g_gv_load_tga_stub != NULL) ? 1 : 0,
+          (g_obj_destroy_1_stub != NULL && g_tex2d_apply_2_stub != NULL) ? 1 : 0,
+          has_aimagedecoder() ? 1 : 0);
+
+    // Kick off low-priority CPU pre-decoding during splash/intro animation (idle window before main menu)
+    boot_predecode_initial_era();
     return g_load_set_livery_stub != NULL && g_load_helmet_stub != NULL && g_load_suit_stub != NULL;
 }

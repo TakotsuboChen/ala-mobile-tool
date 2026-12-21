@@ -1,77 +1,75 @@
 package tools.alamobile.mod.offsets
 
 /**
- * IL2CPP method/field offsets for Ala Mobile 8.1.0 Beta 2 (versionCode 200153).
+ * IL2CPP method/field offsets for Ala Mobile 8.1.0 Release (versionCode 200155).
  *
- * Extracted using Il2CppDumper on Ala Mobile 8.1.0 Beta 2 arm64-v8a libil2cpp.so.
+ * Extracted using Il2CppDumper on Ala Mobile 8.1.0 Release arm64-v8a libil2cpp.so.
  *
  * Method offsets are the *RVA* values from Il2CppDumper (relative virtual
  * addresses in libil2cpp.so). `dl_iterate_phdr` returns the ELF base address,
  * which corresponds to RVA 0, so we must use RVA here, not the file offset.
  *
- * Migration from 8.1.0 (200151) to 8.1.0 Beta 2 (200153):
- * - Kept `PADDOCK_VERSION_CODE = 200151` so Beta 2 laps stay in the existing `8.1.0` season.
- * - `carModifier.drsAlertPlayedThisZone` shifted `0x4AC -> 0x4E4` (updated in `drs_hook.c`).
- * - Removed `GameDatabase.RegisterTrackDLC` & `Application.CanStreamedLevelBeLoaded`
- *   (Beta 2 removed `CanStreamedLevelBeLoaded` and fixed the DLC restart race natively via
- *   `loaderHandler.IsBuiltInScene`).
- * - `BILLING_MANAGER_*` method RVAs re-resolved for `200153` (TypeDefIndex `1000`); the
- *   200151 addresses would crash if hooked, so they are never reused.
+ * Migration from 8.1.0 Beta 2 (200153) to 8.1.0 Release (200155):
+ * - Kept `PADDOCK_VERSION_CODE = 200151` so 8.1.0 Release laps stay in the existing `8.1.0` season.
+ * - All 21 core class field layouts are 100% identical to 200153; all 59 method RVAs re-resolved.
+ * - Added 6 livery-acceleration RVAs (`Texture2D.Compress`, `Texture2D.GetPixels32`,
+ *   `customLiverySetter.CheckCustomTeamColors`, `sharedMaterialsManager.AssignCorrectMaterials`,
+ *   `sharedMaterialsManager.ResizeTexture`, `GlobalVariables.LoadTGA`).
  */
 object OffsetTable {
 
     // ── 版本标识（非 RVA）──
     // 当前适配的游戏 versionCode。VersionGate 是版本门禁的单一事实源，
-    // 此处是围场上传/版本榜过滤键的引用副本（PaddockUploader version_code，Beta 2 仍沿用 8.1.0 赛季）。
+    // 此处是围场上传/版本榜过滤键的引用副本（PaddockUploader version_code，8.1.0 正式版沿用 8.1.0 赛季）。
     const val PADDOCK_VERSION_CODE: Int = 200151
 
-    // ── IRDSCarControllInput (TypeDefIndex: 361) ────────────────────────────
-    const val IRDS_CAR_CONTROLL_INPUT_SET_THROTTLE: Long = 0x1AF155CL
-    const val IRDS_CAR_CONTROLL_INPUT_SET_BRAKE: Long = 0x1AF1540L
-    const val IRDS_CAR_CONTROLL_INPUT_SET_CLUTCH: Long = 0x1AF1594L
-    const val IRDS_CAR_CONTROLL_INPUT_SHIFT_UP: Long = 0x1AF3358L
-    const val IRDS_CAR_CONTROLL_INPUT_SHIFT_DOWN: Long = 0x1AF33ACL
+    // ── IRDSCarControllInput ────────────────────────────────────────────────
+    const val IRDS_CAR_CONTROLL_INPUT_SET_THROTTLE: Long = 0x1AF22D4L
+    const val IRDS_CAR_CONTROLL_INPUT_SET_BRAKE: Long = 0x1AF22B8L
+    const val IRDS_CAR_CONTROLL_INPUT_SET_CLUTCH: Long = 0x1AF230CL
+    const val IRDS_CAR_CONTROLL_INPUT_SHIFT_UP: Long = 0x1AF40D0L
+    const val IRDS_CAR_CONTROLL_INPUT_SHIFT_DOWN: Long = 0x1AF4124L
     // IRDSCarControllInput.drsToggle —— 玩家按键/屏幕按钮的 DRS 输入入口（仅作导航参考）
-    const val IRDS_CAR_CONTROLL_INPUT_DRS_TOGGLE: Long = 0x1AF3414L
-    const val IRDS_CAR_CONTROLL_INPUT_FIXED_UPDATE: Long = 0x1AF2C70L
+    const val IRDS_CAR_CONTROLL_INPUT_DRS_TOGGLE: Long = 0x1AF418CL
+    const val IRDS_CAR_CONTROLL_INPUT_FIXED_UPDATE: Long = 0x1AF39E8L
 
     // ── 自动 DRS / 主动空力（carModifier）──────────────────────────────────
-    const val CAR_MODIFIER_ON_DRS_STATE_CHANGED: Long = 0x17B9C54L
-    const val CAR_MODIFIER_MANUAL_DRS_USAGE: Long = 0x17C2340L
+    const val CAR_MODIFIER_ON_DRS_STATE_CHANGED: Long = 0x17BA0F8L
+    const val CAR_MODIFIER_MANUAL_DRS_USAGE: Long = 0x17C2888L
 
     // ── 自锁式超车按键（overtake_hook）─────────────────────────────────────
-    const val ODOMETER_HANDLER_TOUCH_PRESS_OTK: Long = 0x1A8239CL
-    const val ODOMETER_HANDLER_TOUCH_RELEASE_OTK: Long = 0x1A823B8L
-    const val HYBRID_COMPONENT_DISABLE_OTK: Long = 0x1AA6FE8L
+    const val ODOMETER_HANDLER_TOUCH_PRESS_OTK: Long = 0x1A82E6CL
+    const val ODOMETER_HANDLER_TOUCH_RELEASE_OTK: Long = 0x1A82E88L
+    const val HYBRID_COMPONENT_DISABLE_OTK: Long = 0x1AA7AB0L
 
     // ── 禁止删除下一圈成绩（next_lap_hook）─────────────────────────────────
-    const val ODOMETER_HANDLER_INVALIDATE_LAP: Long = 0x1A8411CL
+    const val ODOMETER_HANDLER_INVALIDATE_LAP: Long = 0x1A84BECL
 
     // ── 解除最大转向角度限制（steer_limit_hook）─────────────────────────────
-    const val IRDS_WHEEL_SET_MAX_STEERING_ANGLE: Long = 0x17930E4L
+    const val IRDS_WHEEL_SET_MAX_STEERING_ANGLE: Long = 0x1793588L
     const val IRDS_WHEEL_MAX_STEERING_ANGLE: Long = 0x90L
     const val IRDS_WHEEL_MAX_STEERING_ANGLE_OLD: Long = 0x94L
 
-    // IRDSCarControllInput instance fields (TypeDefIndex: 361)
+    // IRDSCarControllInput instance fields
     const val IRDS_CAR_CONTROLL_INPUT_THROTTLE_FIELD: Long = 0x174L // _inputTorque
     const val IRDS_CAR_CONTROLL_INPUT_BRAKE_FIELD: Long = 0x178L    // _brake
     const val IRDS_CAR_CONTROLL_INPUT_ACTUAL_THROTTLE_FIELD: Long = 0x16CL // actualInputTorque
     const val IRDS_CAR_CONTROLL_INPUT_ACTUAL_BRAKE_FIELD: Long = 0x170L    // actualBrake
     const val IRDS_CAR_CONTROLL_INPUT_CLUTCH_FIELD: Long = 0xD0L    // inputClutch
 
-    // IRDSDrivetrain (TypeDefIndex: 370)
-    const val IRDS_DRIVETRAIN_SET_GEAR: Long = 0x1AF937CL
-    const val IRDS_DRIVETRAIN_SHIFT_UP: Long = 0x1AFB614L
-    const val IRDS_DRIVETRAIN_SHIFT_DOWN: Long = 0x1AFB798L
-    const val IRDS_DRIVETRAIN_FIXED_UPDATE: Long = 0x1AFA220L
-    const val IRDS_DRIVETRAIN_DO_GEAR_SHIFTING: Long = 0x1AFAB8CL
+    // IRDSDrivetrain
+    const val IRDS_DRIVETRAIN_SET_GEAR: Long = 0x1AFA0F4L
+    const val IRDS_DRIVETRAIN_SHIFT_UP: Long = 0x1AFC38CL
+    const val IRDS_DRIVETRAIN_SHIFT_DOWN: Long = 0x1AFC510L
+    const val IRDS_DRIVETRAIN_FIXED_UPDATE: Long = 0x1AFAF98L
+    const val IRDS_DRIVETRAIN_DO_GEAR_SHIFTING: Long = 0x1AFB904L
 
     // TC / ABS control methods (IRDSCarControllInput)
-    const val IRDS_CAR_CONTROLL_INPUT_TRACTION_FILTER: Long = 0x1AF3430L
-    const val IRDS_CAR_CONTROLL_INPUT_HANDLE_ABS: Long = 0x1AF39A4L
+    const val IRDS_CAR_CONTROLL_INPUT_TRACTION_FILTER: Long = 0x1AF41A8L
+    const val IRDS_CAR_CONTROLL_INPUT_HANDLE_ABS: Long = 0x1AF471CL
 
-    // ABS actual intervention signal: str s0, [x19, #0x3EC] inside IRDSWheel::RoadForce (0x1795794 + 0x480)
-    const val IRDS_WHEEL_ROADFORCE_ABS_WRITE: Long = 0x1795C14L
+    // ABS actual intervention signal: str s0, [x19, #0x3EC] inside IRDSWheel::RoadForce (0x1795C38 + 0x480)
+    const val IRDS_WHEEL_ROADFORCE_ABS_WRITE: Long = 0x17960B8L
 
     // IRDSDrivetrain instance fields
     const val IRDS_DRIVETRAIN_CURRENT_GEAR_FIELD: Long = 0xC0L
@@ -79,17 +77,17 @@ object OffsetTable {
     const val IRDS_DRIVETRAIN_THROTTLE_INPUT_FIELD: Long = 0xB8L
     const val IRDS_DRIVETRAIN_AUTOMATIC_FIELD: Long = 0xBCL
 
-    // IRDSPlayerControls (TypeDefIndex: 377)
-    const val IRDS_PLAYER_CONTROLS_UPDATE: Long = 0x1AFF6BCL
+    // IRDSPlayerControls
+    const val IRDS_PLAYER_CONTROLS_UPDATE: Long = 0x1B00434L
 
-    // BillingManager (TypeDefIndex: 1000) — 8.1.0 Beta 2 (200153) RVAs from dump.cs.
-    const val BILLING_MANAGER_AWAKE: Long = 0x18E0E20L
-    const val BILLING_MANAGER_INITIALIZE_BILLING: Long = 0x18E0FB0L
-    const val BILLING_MANAGER_ON_OWNED_NONE: Long = 0x18E24BCL
-    const val BILLING_MANAGER_ON_PURCHASE_FAILED: Long = 0x18E2430L
-    const val BILLING_MANAGER_SET_UNLOCKED: Long = 0x18E25D0L
-    const val BILLING_MANAGER_GET_INSTANCE: Long = 0x18E0AE8L
-    const val BILLING_MANAGER_ON_ALREADY_OWNED: Long = 0x18E2344L
+    // BillingManager — 8.1.0 Release (200155) RVAs from dump.cs.
+    const val BILLING_MANAGER_AWAKE: Long = 0x18E14DCL
+    const val BILLING_MANAGER_INITIALIZE_BILLING: Long = 0x18E166CL
+    const val BILLING_MANAGER_ON_OWNED_NONE: Long = 0x18E2B78L
+    const val BILLING_MANAGER_ON_PURCHASE_FAILED: Long = 0x18E2AECL
+    const val BILLING_MANAGER_SET_UNLOCKED: Long = 0x18E2C8CL
+    const val BILLING_MANAGER_GET_INSTANCE: Long = 0x18E11A4L
+    const val BILLING_MANAGER_ON_ALREADY_OWNED: Long = 0x18E2A00L
 
     // BillingManager instance fields
     const val BILLING_MANAGER_IS_UNLOCKED_FIELD: Long = 0x20L
@@ -97,51 +95,62 @@ object OffsetTable {
     const val BILLING_MANAGER_HAS_COMPLETED_OWNERSHIP_CHECK_FIELD: Long = 0x22L
 
     // Music / Main Menu (handleMusicVolume)
-    const val HANDLE_MUSIC_VOLUME_UPDATE: Long = 0x1AE140CL
-    const val HANDLE_MUSIC_VOLUME_START: Long = 0x1AE13B4L
+    const val HANDLE_MUSIC_VOLUME_UPDATE: Long = 0x1AE1ED4L
+    const val HANDLE_MUSIC_VOLUME_START: Long = 0x1AE1E7CL
     // TweenVolume.set_volume(float) — 主菜单音乐淡入淡出
-    const val AUDIO_SOURCE_SET_VOLUME: Long = 0x188A624L
+    const val AUDIO_SOURCE_SET_VOLUME: Long = 0x188AC9CL
 
-    // IntroLogoManager (TypeDefIndex: 353)
-    const val INTRO_LOGO_MANAGER_START: Long = 0x1AED298L
+    // IntroLogoManager
+    const val INTRO_LOGO_MANAGER_START: Long = 0x1AEDD60L
     // IntroLogoManager.Fade(float from, float to, float duration) — 切主场景黑幕淡出信号
-    const val INTRO_LOGO_MANAGER_FADE: Long = 0x1AED388L
+    const val INTRO_LOGO_MANAGER_FADE: Long = 0x1AEDE50L
     // UnityEngine.AudioSource.set_volume(float) — 静音开场 introSound
-    const val AUDIO_SOURCE_SET_VOLUME_REAL: Long = 0x3312434L
+    const val AUDIO_SOURCE_SET_VOLUME_REAL: Long = 0x3313DB4L
 
     // ── 计时赛有效圈速监听（lap_hook）──────────────────────────────────────
-    const val IRDS_LEVEL_LOAD_VARIABLES_AWAKE: Long = 0x1A1A4E4L
-    const val ODOMETER_HANDLER_HANDLE_SECTORS_TIMES: Long = 0x1A82A90L
+    const val IRDS_LEVEL_LOAD_VARIABLES_AWAKE: Long = 0x1A1AB94L
+    const val ODOMETER_HANDLER_HANDLE_SECTORS_TIMES: Long = 0x1A83560L
 
     // ── 隐藏游戏原生踏板按钮（hide_pedals_hook）─────────────────────────────
-    const val IRDS_UI_MOBILE_CONTROLS_GET_INSTANCE: Long = 0x179FEA8L
-    const val UNITY_GAME_OBJECT_SET_ACTIVE: Long = 0x3364E78L
-    const val UNITY_GAME_OBJECT_GET_ACTIVE_SELF: Long = 0x3364EBCL
-    const val UNITY_GAME_OBJECT_GET_TRANSFORM: Long = 0x3364D3CL
-    const val UNITY_COMPONENT_GET_GAME_OBJECT: Long = 0x3361A34L
-    const val UNITY_TRANSFORM_GET_CHILD: Long = 0x3374D3CL
-    const val UNITY_TRANSFORM_GET_CHILD_COUNT: Long = 0x33746D4L
-    const val UNITY_OBJECT_GET_NAME: Long = 0x3369068L
+    const val IRDS_UI_MOBILE_CONTROLS_GET_INSTANCE: Long = 0x17A034CL
+    const val UNITY_GAME_OBJECT_SET_ACTIVE: Long = 0x33667F8L
+    const val UNITY_GAME_OBJECT_GET_ACTIVE_SELF: Long = 0x336683CL
+    const val UNITY_GAME_OBJECT_GET_TRANSFORM: Long = 0x33666BCL
+    const val UNITY_COMPONENT_GET_GAME_OBJECT: Long = 0x33633B4L
+    const val UNITY_TRANSFORM_GET_CHILD: Long = 0x33766BCL
+    const val UNITY_TRANSFORM_GET_CHILD_COUNT: Long = 0x3376054L
+    const val UNITY_OBJECT_GET_NAME: Long = 0x336A9E8L
 
     // ── 强制全局 120 FPS（fps_unlock_hook）─────────────────────────────────
     // UnityEngine.Application::set_targetFrameRate(int) — ICall thunk (尾部 br x1)
-    const val APPLICATION_SET_TARGET_FRAME_RATE: Long = 0x3318370L
+    const val APPLICATION_SET_TARGET_FRAME_RATE: Long = 0x3319CF0L
 
-    // ── 涂装系统注入与导出防护（livery_hook）────────────────────────────────
+    // ── 涂装系统注入、导出防护与加载加速（livery_hook）───────────────────────
     // 覆盖车身涂装（GetLivery + loadSetLivery）、车手头盔/赛车服（loadCustomHelmet/Suit + PlayerPrefs），
     // 以及自定义/试用涂装活跃时拦截 importExportCustomLiveries.ExportLivery 防止原图导出。
-    const val CUSTOMIZED_LIVERIES_GET_LIVERY: Long = 0x18E8BACL
-    const val SAVE_LOAD_MANAGER_LOAD_SET_LIVERY: Long = 0x1912AECL
-    const val SAVE_LOAD_MANAGER_LOAD_CUSTOM_HELMET: Long = 0x1912CFCL
-    const val SAVE_LOAD_MANAGER_LOAD_CUSTOM_SUIT: Long = 0x1912DD4L
-    const val UNITY_PLAYER_PREFS_GET_INT1: Long = 0x335EC04L
-    const val UNITY_PLAYER_PREFS_GET_INT2: Long = 0x335EBC0L
-    const val UNITY_PLAYER_PREFS_HAS_KEY: Long = 0x335EEA8L
-    const val IMPORT_EXPORT_CUSTOM_LIVERIES_EXPORT_LIVERY: Long = 0x1AE9290L
+    const val CUSTOMIZED_LIVERIES_GET_LIVERY: Long = 0x18E9268L
+    const val SAVE_LOAD_MANAGER_LOAD_SET_LIVERY: Long = 0x191319CL
+    const val SAVE_LOAD_MANAGER_LOAD_CUSTOM_HELMET: Long = 0x19133ACL
+    const val SAVE_LOAD_MANAGER_LOAD_CUSTOM_SUIT: Long = 0x1913484L
+    const val UNITY_PLAYER_PREFS_GET_INT1: Long = 0x3360584L
+    const val UNITY_PLAYER_PREFS_GET_INT2: Long = 0x3360540L
+    const val UNITY_PLAYER_PREFS_HAS_KEY: Long = 0x3360828L
+    const val IMPORT_EXPORT_CUSTOM_LIVERIES_EXPORT_LIVERY: Long = 0x1AE9D58L
 
     // 实时涂装切换场景刷新 hooks（UnityMain 调度 + 切前台重检 + 车手头盔原型快照）
-    const val EVENT_SYSTEM_UPDATE: Long = 0x3597C94L
-    const val INPUT_MANAGER_BASE_ON_APPLICATION_FOCUS: Long = 0x2CA4A18L
-    const val CAR_MODIFIER_START: Long = 0x17BD59CL
-    const val CAR_MODIFIER_ON_DESTROY: Long = 0x17C5E3CL
+    const val EVENT_SYSTEM_UPDATE: Long = 0x3599614L
+    const val INPUT_MANAGER_BASE_ON_APPLICATION_FOCUS: Long = 0x2CA6398L
+    const val CAR_MODIFIER_START: Long = 0x17BDA40L
+    const val CAR_MODIFIER_ON_DESTROY: Long = 0x17C62D4L
+
+    // 自定义涂装加载加速 hooks（常驻 GPU 纹理池 + 消除 CPU 软件 ETC2 Compress(true)、全图 GetPixels32 分配、
+    // 冗余 ResizeTexture GPU ReadPixels 同步以及原版 TGA 逐字节虚函数循环）
+    const val UNITY_TEXTURE2D_COMPRESS: Long = 0x3349F18L
+    const val UNITY_TEXTURE2D_GET_PIXELS32: Long = 0x334AFF4L
+    const val CUSTOM_LIVERY_SETTER_CHECK_TEAM_COLORS: Long = 0x18EB1E8L
+    const val SHARED_MATERIALS_MANAGER_ASSIGN_CORRECT_MATERIALS: Long = 0x1AAA918L
+    const val SHARED_MATERIALS_MANAGER_RESIZE_TEXTURE: Long = 0x1AABAECL
+    const val GLOBAL_VARIABLES_LOAD_TGA_PATH: Long = 0x18F2078L
+    const val UNITY_OBJECT_DESTROY_1: Long = 0x336B524L
+    const val UNITY_TEXTURE2D_APPLY_2: Long = 0x334C3B0L
 }

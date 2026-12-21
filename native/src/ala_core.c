@@ -788,7 +788,7 @@ Java_tools_alamobile_mod_NativeBridge_queryKerbHaptic(JNIEnv *env, jclass clazz,
     (*env)->SetFloatArrayRegion(env, outRate, 0, 1, &rbuf);
 }
 
-// 涂装注入与导出防护 hooks 安装（游戏进程早期安装，覆盖主菜单与赛道加载）。
+// 涂装注入、导出防护与加载加速 hooks 安装（游戏进程早期安装，覆盖主菜单与赛道加载）。
 JNIEXPORT jboolean JNICALL
 Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
                                                    jlong get_livery, jlong load_set_livery,
@@ -797,6 +797,10 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
                                                    jlong pp_has_key, jlong export_livery,
                                                    jlong event_system_update, jlong input_mgr_focus,
                                                    jlong car_modifier_start, jlong car_modifier_on_destroy,
+                                                   jlong tex2d_compress, jlong tex2d_get_pixels32,
+                                                   jlong cls_check_team_colors, jlong smm_assign_materials,
+                                                   jlong smm_resize_texture, jlong gv_load_tga_path,
+                                                   jlong obj_destroy_1, jlong tex2d_apply_2,
                                                    jstring media_dir) {
     (void) clazz;
     const char *dir = (media_dir != NULL) ? (*env)->GetStringUTFChars(env, media_dir, NULL) : NULL;
@@ -813,6 +817,14 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
         .input_mgr_focus_offset = (uintptr_t) input_mgr_focus,
         .car_modifier_start_offset = (uintptr_t) car_modifier_start,
         .car_modifier_on_destroy_offset = (uintptr_t) car_modifier_on_destroy,
+        .texture2d_compress_offset = (uintptr_t) tex2d_compress,
+        .texture2d_get_pixels32_offset = (uintptr_t) tex2d_get_pixels32,
+        .custom_livery_setter_check_team_colors_offset = (uintptr_t) cls_check_team_colors,
+        .smm_assign_correct_materials_offset = (uintptr_t) smm_assign_materials,
+        .smm_resize_texture_offset = (uintptr_t) smm_resize_texture,
+        .global_vars_load_tga_path_offset = (uintptr_t) gv_load_tga_path,
+        .unity_object_destroy_1_offset = (uintptr_t) obj_destroy_1,
+        .unity_texture2d_apply_2_offset = (uintptr_t) tex2d_apply_2,
         .media_dir = dir,
     };
     jboolean ok = livery_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;

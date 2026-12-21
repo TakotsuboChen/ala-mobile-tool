@@ -27,10 +27,8 @@ static const uint8_t g_mask_b[32] = {
 
 void aliv_secure_zero(void *ptr, size_t len) {
     if (ptr == NULL || len == 0) return;
-    volatile uint8_t *p = (volatile uint8_t *) ptr;
-    while (len--) {
-        *p++ = 0;
-    }
+    memset(ptr, 0, len);
+    __asm__ __volatile__("" : : "r"(ptr) : "memory");
 }
 
 static inline uint32_t rotr32(uint32_t x, uint32_t n) {

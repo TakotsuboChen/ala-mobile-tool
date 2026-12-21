@@ -677,7 +677,7 @@ class AlaMobileModule : XposedModule() {
                 logX(Log.ERROR, TAG, "Early unlock hooks failed: ${e.message}")
             }
         } else if (enableUnlock) {
-            logX(Log.WARN, TAG, "billing offsets unset for 200153, skipping early unlock hooks")
+            logX(Log.WARN, TAG, "billing offsets unset for 200155, skipping early unlock hooks")
         } else {
             logX(Log.INFO, TAG, "enableUnlock=false, skipping early unlock hooks")
         }
@@ -1084,7 +1084,7 @@ class AlaMobileModule : XposedModule() {
                         val unlocked = NativeBridge.forceUnlockNow()
                         logX(Log.INFO, TAG, "15s delay: forceUnlockNow returned $unlocked")
                     } else if (enableUnlock) {
-                        logX(Log.WARN, TAG, "15s delay: billing offsets unset for 200153, skipping forceUnlockNow")
+                        logX(Log.WARN, TAG, "15s delay: billing offsets unset for 200155, skipping forceUnlockNow")
                     } else {
                         logX(Log.INFO, TAG, "15s delay: enableUnlock=false, skipping forceUnlockNow")
                     }
