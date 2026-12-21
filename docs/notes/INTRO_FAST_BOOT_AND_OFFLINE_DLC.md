@@ -1,6 +1,6 @@
-# INTRO_FAST_BOOT_AND_OFFLINE_DLC — 8.1.0 Fix 4 离线全量 DLC 与极速零卡顿开屏转场
+# INTRO_FAST_BOOT_AND_OFFLINE_DLC — 8.1.0 Fix 4/5 离线全量 DLC 与极速零卡顿开屏转场
 
-> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 4` + `Ala Mobile Tool 1.0.6 Beta 4 (106240)`） · 最后编纂：2026-12-20
+> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 5` + `Ala Mobile Tool 1.0.6 Beta 5 (106250)`） · 最后编纂：2026-12-21
 > 一句话结论：通过 `scripts/coex_bake_offline_dlc.py` 自动化离线内置全量 CDN DLC、原地等长修补 7 处 `libil2cpp.so`（0 字节漂移）、关闭 `boot.config` 开机 SD 卡权限弹窗（省 `2.23s`）与 Unity 原生开屏，并由模块侧硬件直出 `IntroVideoOverlay`（`SurfaceView` Z 序高于 `UnityPlayer` + 单层全屏 `160ms` 淡黑 + `150ms` 车库缓冲刷新 + `220ms` 淡出）与全内存 `AudioTrack(MODE_STATIC)` V10 声浪协同，实现冷启 `4.81s → 1.66s`（`-65.5%`）、0s 并行加载下开屏音画零卡顿及丝滑进车库转场。
 > **相关文档**：[`docs/design/BUILTIN_NPATCH_DESIGN.md`](../design/BUILTIN_NPATCH_DESIGN.md)、[`docs/notes/DLC_GUARD_NOTES.md`](DLC_GUARD_NOTES.md)、[`.claude/skills/coex-apk-builder/SKILL.md`](../../.claude/skills/coex-apk-builder/SKILL.md)
 
@@ -26,9 +26,13 @@
 5. **全内存 `AudioTrack(MODE_STATIC)` V10 声浪 + `MEIZU_20` 扬声器 51ms 哑音硬件实证** `[V]`：
    - `f1_v10_sound.mp3` 替换为短版 V10 声浪并统一重采样至 `48000 Hz`（对齐 Unity OpenSL ES / HAL 原生时钟）；`IntroSoundPlayer` 使用 `MediaExtractor` + `MediaCodec` 预解码为完整 PCM 并装入全内存 `AudioTrack(MODE_STATIC)`（`USAGE_MEDIA` + `CONTENT_TYPE_UNKNOWN`），进入主界面立即 `stop()` 并由 `MusicPlayer`（改为异步 `prepareAsync()`）即时接管主界面背景音乐。
    - **扬声器 ~0.33s 处一声极短哑音实证为 Flyme 硬件 PA 切换（非软件 bug）**：系统录屏（抓 `AudioFlinger` PCM 流）100% 干净零卡顿；系统 HAL logcat 实证 Flyme 游戏助手在开屏瞬间触发 `[SUPER_STEREO_SOUND] updateGameMode=true` → `PAL: handleCirrusSpDelta: mute speaker before delta change`（`speaker_delta_music` → `speaker_delta_movie`），将 Cirrus SmartPA 硬件音量寄存器静音 **`51ms`**。
-6. **26ms 早期 Hook 竞态与 `ForceUpdateGate` 即时唤醒** `[V]`：
-   - 冷启压缩至 `1.66s` 后，`IntroLogoManager.Start()` 提前到 `+1660~1797ms`，原本 `200ms × 2` 轮询 `ForceUpdateGate` 的 `AlaMobileModule` 仅余 `26ms` 安全余量，偶发错过 `Start()` 导致无 V10、无 Logo 动画。
-   - 改为 `ForceUpdateGate.addVerdictListener` 通过主线程 `postAtFrontOfQueue` 零延迟唤醒，将 `initIntro` 提至最早安装，并在 `onPackageReady` 同步提前纯只读预载 `IntroSoundPlayer`/`IntroVideoOverlay`（不触发播放、不装 hook），辅以 `250ms` 弱网兜底启动 `IntroVideoOverlay.start()`。
+6. **公网更新检查竞态根治：`ForceUpdateGate` 本地秒放行 + `isIl2CppLoaded` 20ms 轮询 + 早期禁调 Unity ICall（2026-12-21 实机定案）** `[V]`：
+   - Fix 4/5 提速后，`IntroLogoManager.Start()` 提前至 `~630ms`（vivo `V2405A` 实测），此前仅去掉 `200ms` 轮询仍不足以抵御公网 `api.github.com` 耗时（`pid=16716` 公网 `430ms` 仅险胜 `83ms`，`pid=21251` 公网 `752ms` 彻底漏掉 `Start()`，旧 `250ms` 兜底只救视频漏了 V10 声浪）。
+   - **最终架构**：本地三关（游戏版本 / 内置 NPatch / 已知过期缓存）+ 本地登录态（~40ms）全部同步/本地秒放行；公网模块更新检查改纯后台异步（查出过期立即写缓存、弹循环 Toast 并经 `revokeActiveFeatures()` + `OverlayManager.dismissAll()` 实时停用悬浮窗/音视频/上传链与全部 native 运行时开关）。
+   - **两条引擎级红线（`MEIZU_20` 实机闪退实证）**：
+     - ① 门控提速至 `~80–120ms` 后早于 Unity `dlopen("libil2cpp.so")`，必须先经轻量 `NativeBridge.isIl2CppLoadedSafe()`（20ms 轮询 `dl_iterate_phdr`）等 `libil2cpp.so` 真正映射进内存后再装 5 组早期 hook 并激活音视频/兜底，同时杜绝无前台 `UnityPlayerActivity` 的后台空壳进程偷放 V10 或反复刷配置读取；
+     - ② `fps_unlock_install_hooks` **严禁**在早期安装期主动调用 `apply_target_fps()`（此时 `libil2cpp.so` 刚映射但 Unity/IL2CPP 尚未初始化完成，在主线程直接调用 `Application.set_targetFrameRate(120)` ICall 会令进程瞬间静默闪退，`MEIZU_20` `pid=9707/10441` 实证）；早期仅装纯 inline hook，首次补设延后至 `runDelayedMainInit`（Unity 已就绪）经 `g_fps_applied_once == 0` 安全触发。
+   - **兜底校准**：极端异常兜底延时放宽至 `2000ms`（避免抢跑正常 `+1.0~1.2s` 触发的 `Start()`）并联动幂等 `IntroSoundPlayer.startFallbackIfIdle()`（`hasStartedOnce` 防双播）；GMS 诊断日志每进程仅记一次，重入兜底放宽至 `200ms` 消除刷屏。
 7. **早挂悬浮窗图标与动态触发主 Hook** `[V]`：
    - `AlaMobileModule` 将悬浮窗图标挂载提前至开屏期（~2s，失败每 250ms 重试），`IntroVideoOverlay` 严格插在 `ala_tool_toggle` 之下确保不遮挡图标；主功能 native hooks 由固定 `15s` 延时改为「收到主界面信号即触发，最晚 `5s` 兜底」。
 
@@ -63,9 +67,11 @@
 - `+2392ms → +2443ms`: `PAL: handleCirrusSpDelta: mute speaker before delta change`（`speaker_delta_music` → `speaker_delta_movie`，硬件寄存器静音耗时 **`51ms`**）
 - 同一时刻 `AudioFlinger` 录屏轨波形连续无断帧，证明 `AudioTrack(MODE_STATIC)` PCM 流 100% 干净。
 
-### 2.4 26ms 竞态日志实证 `[V]`
+### 2.4 公网更新检查竞态与 `fps_unlock` 早期 ICall 闪退实证（2026-12-21）`[V]`
 
-- 优化前某次启动实测：`initIntro` 完成于 `+1771ms`，`IntroLogoManager.Start()` 触发于 `+1797ms`（仅差 `26ms`），一旦 `ForceUpdateGate` 200ms 轮询多睡一拍便永久漏掉一次性 `Start()` 回调。改为事件回调唤醒后连续多轮冷启 100% 命中。
+- **vivo `V2405A`（Android 16）用户日志对照**：`pid=16716` 公网 `UpdateCheck` 耗时 `430ms` → `initIntro` 装于 `+551ms` vs `Start()` `+634ms`（险胜 `83ms`）；`pid=21251` 公网耗时 `752ms` → `initIntro` 拖至 `+849ms` 彻底漏掉 `Start()`（无 `Start() detected` 日志，旧 `250ms` 兜底只播视频未播 V10）。
+- **`MEIZU_20` 早期 ICall 闪退实证**：门控提速后 `pid=10441` 在 `UnityPlayerActivity` `surfaceCreated` 后 `16ms` 即在主线程执行 `fps_unlock_install_hooks → apply_target_fps()`，进程在 `28ms` 内无 tombstone 静默暴毙；随后系统拉起无前台 Activity 的 `pid=10548`（全报 `libil2cpp.so base not found`）却由旧 `250ms` 兜底在后台播响 V10。
+- **修复后 `MEIZU_20` 最终 2 轮连续冷启实证**：`pid=16029` / `pid=16513` 均 0 闪退、0 `base not found`、0 兜底抢跑，`initIntro` 分别领先 `IntroLogoManager.Start()` **`+1,063ms`** / **`+995ms`**，原版 `introSound` 100% 静音，V10 与视频精准同步起播，`fps_unlock: applied targetFrameRate(120)` 在主初始化期安全补设。
 
 ---
 
@@ -78,10 +84,11 @@
 | `app/src/main/kotlin/tools/alamobile/mod/IntroSoundPlayer.kt` | `MediaExtractor`+`MediaCodec` 预解码 + 全内存 `AudioTrack(MODE_STATIC)`；`stop()` 在主界面到达时立刻终止 |
 | `app/src/main/kotlin/tools/alamobile/mod/MusicPlayer.kt` | 改为异步 `prepareAsync()` 消除切主界面瞬间主线程阻塞 |
 | `native/src/intro_hook.c` / `.h` & `OffsetTable.kt` | 新增 `INTRO_LOGO_MANAGER_FADE = 0x1AED388L`；`hook_intro_fade` 拦截 `to > 0.5f` 置位 `g_intro_fading_out = 1` 并改写为 `Fade(0->0, 0.20s)`；`native/src/ala_core.c` 暴露 `intro_is_fading_out` |
-| `app/src/main/kotlin/tools/alamobile/mod/update/ForceUpdateGate.kt` | 新增 `addVerdictListener`（主线程 `postAtFrontOfQueue` 立即唤醒等待方） |
-| `app/src/main/kotlin/tools/alamobile/mod/AlaMobileModule.kt` & `OverlayManager.kt` | `initIntro` 置首、`ForceUpdateGate` 事件监听唤醒、预载开屏媒体、早挂悬浮窗（250ms 重试）、主 hooks 按主界面信号或 5s 兜底触发；`ala_tool_toggle` tag 供 Z 序定位 |
-| `VersionGate.kt` & `ModConfig.kt` 等 | `SUPPORTED_COEX_FIX = 4`；全量移除 `enableFixDlcStuck` 与 `native/src/dlc_guard_hook.c/.h` |
-| 产物（`安装包/`） | `Ala Mobile Pro 8.1.0 Fix 4.apk`（`783M`，SHA-256 `32ffc0fe...901d3ed`，`Takotsubo.jks` `b3720382...3a57`）+ `Ala Mobile Tool 1.0.6 Beta 4.apk`（`106240`，SHA-256 `3ef173de...109`，0 `xposed`/`npatch` zip 条目） |
+| `app/src/main/kotlin/tools/alamobile/mod/update/ForceUpdateGate.kt` | 本地三关同步秒放行、`loginVerdictDone` 初始 `false` 防 `BillingHook` 抢跑、公网更新检查纯后台异步 + 过期实时 `revokeActiveFeatures()`；`addVerdictListener` 瞬时唤醒 |
+| `app/src/main/kotlin/tools/alamobile/mod/AlaMobileModule.kt` & `OverlayManager.kt` & `ConfigReceiver.kt` | `isIl2CppLoadedSafe()` 20ms 轮询等 `libil2cpp.so` 映射后装 5 组早期 hook 并激活音视频/早挂悬浮窗；`2000ms` 极端兜底同步联动 `IntroSoundPlayer.startFallbackIfIdle()`；`OverlayManager.dismissAll()` 与 `ConfigReceiver` 门控拦截；GMS 诊断每进程仅打 1 次 |
+| `native/src/ala_core.c` & `native/src/fps_unlock_hook.c` | 新增轻量 `isIl2CppLoaded` JNI；`fps_unlock_install_hooks` 移除早期 `apply_target_fps()`，改为 `g_fps_applied_once` 在主初始化期由 `fps_unlock_set_active` 安全补设 |
+| `VersionGate.kt` & `ModConfig.kt` 等 | `SUPPORTED_VERSION_CODE = 200155` / `SUPPORTED_COEX_FIX = 5`；全量移除 `enableFixDlcStuck` 与 `native/src/dlc_guard_hook.c/.h` |
+| 产物（`安装包/`） | `Ala Mobile Pro 8.1.0 Fix 5.apk`（`783M`，SHA-256 `d8280173...03fb8be`，`Takotsubo.jks` `b3720382...3a57`）+ `Ala Mobile Tool 1.0.6 Beta 5.apk`（`106250`，SHA-256 `782571e3...d9e6e1`，0 `xposed`/`npatch` zip 条目） |
 
 ---
 
@@ -95,6 +102,9 @@
 - **`[X]` 收到 `isInMainMenu()` 立刻淡出 `fullBlackFader`（不等待缓冲刷新）**：`handleMusicVolume.Start()` 触发时 `Garage_Baked` 首帧尚未上屏，黑屏淡出瞬间会短暂蹦回 `level0` 旧加载界面。必须先等 `150ms` 再淡出。不要再试。
 - **`[X]` 在 `AudioTrack(MODE_STATIC)` 前填充 `120ms` 静音前导试图绕过外放一顿**：Flyme Cirrus HAL `51ms` 静音发生在开播后 `+335ms` 处且属硬件 PA 场景切换，静音前导时机错位且治标不治本；已回退为 `0ms`。不要再试。
 - **`[X]` 配置纯白冷启时把 `unity.splash-enable` 改为 `false`**：会撤掉无图纯白遮罩 `com.unity3d.player.a.f`，暴露底层未首帧渲染的黑色 `SurfaceView`。必须保持 `unity.splash-enable=true` 配合 `#ffffffff` 底色。不要再试。
+- **`[X]` 每次冷启阻塞等待公网 `api.github.com` 更新检查返回后再装早期 hook**：Fix 4/5 提速后 `IntroLogoManager.Start()` 提前至 `~630ms`，只要公网延迟 >550ms（vivo `V2405A` 实测 `752ms`）必漏 `Start()` 导致原版开屏音未静音、V10 声浪丢失。必须改纯后台异步检查 + 命中过期实时停用。不要再试。
+- **`[X]` 在 `fps_unlock_install_hooks` 早期安装期直接主动调用 `apply_target_fps()`（Unity ICall）**：本地门控提速后 `libil2cpp.so` 刚映射进内存时 Unity/IL2CPP 尚未初始化完成，此时在主线程直接调用 `Application.set_targetFrameRate(120)` 会当场引发进程静默闪退（`MEIZU_20` `pid=9707/10441` 实证）。早期只准装纯 inline hook，首次补设必须延后至引擎就绪后的主初始化期。不要再试。
+- **`[X]` 不检测 `libil2cpp.so` 是否已加载就在 `250ms` 触发兜底开屏音画**：① 正常冷启时 `initIntro` 领先 `Start()` ~1.1s，`250ms` 兜底会抢跑 `Start()` 0.9s；② 崩溃后系统拉起无前台 Activity、从未加载 `libil2cpp.so` 的空壳后台进程时，会在桌面后台偷放 V10 引擎声。必须等 `isIl2CppLoadedSafe()` 为真后再启用兜底并将延时放宽至 `2000ms`。不要再试。
 
 ---
 
