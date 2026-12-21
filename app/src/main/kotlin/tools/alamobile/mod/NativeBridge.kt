@@ -533,6 +533,19 @@ object NativeBridge {
     @JvmStatic
     external fun setV10Sound(enabled: Boolean)
 
+    @JvmStatic
+    external fun isIl2CppLoaded(): Boolean
+
+    @JvmStatic
+    fun isIl2CppLoadedSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            isIl2CppLoaded()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     // 查询开场动画是否已开始（one-shot：返回并清零）
     @JvmStatic
     external fun isIntroStarted(): Boolean

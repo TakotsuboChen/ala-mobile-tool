@@ -301,17 +301,18 @@ class AlaMobileModule : XposedModule() {
             val gatePoll = object : Runnable {
                 override fun run() {
                     try {
-                        if (!tools.alamobile.mod.update.ForceUpdateGate.isVerdictDone) {
+                        val gate = tools.alamobile.mod.update.ForceUpdateGate
+                        if (!gate.isVerdictDone || !gate.isLoginVerdictDone) {
                             val gateCtx = getAppContext()
-                            if (gateCtx != null) {
-                                tools.alamobile.mod.update.ForceUpdateGate.evaluate(
+                            if (gateCtx != null && !gate.isVerdictDone) {
+                                gate.evaluate(
                                     gateCtx, instanceFwName, instanceFwCode, instanceFwProps
                                 )
                             }
-                            Handler(Looper.getMainLooper()).postDelayed(this, 200)
+                            Handler(Looper.getMainLooper()).postDelayed(this, 100)
                             return
                         }
-                        if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+                        if (gate.isActive) {
                             logX(Log.WARN, TAG, "ForceUpdateGate active: skipping BillingHook.install")
                             return
                         }
@@ -388,6 +389,9 @@ class AlaMobileModule : XposedModule() {
     @Volatile
     private var deferredDone = false
 
+    @Volatile
+    private var gmsDiagLogged = false
+
     private fun scheduleDeferredRetry(param: PackageReadyParam) {
         val mainHandler = Handler(Looper.getMainLooper())
         val fired = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -403,14 +407,16 @@ class AlaMobileModule : XposedModule() {
             }
         }
         tools.alamobile.mod.update.ForceUpdateGate.addVerdictListener(wakeup)
-        // 30ms 短兜底（正常由 ForceUpdateGate 判定完成瞬间 postAtFrontOfQueue 0ms 唤醒）
-        mainHandler.postDelayed(wakeup, 30L)
+        // 200ms 兜底（正常由 ForceUpdateGate 判定完成瞬间 postAtFrontOfQueue 0ms 唤醒，避免 30ms 空转刷屏）
+        mainHandler.postDelayed(wakeup, 200L)
     }
 
     private fun doPackageReadyDeferred(param: PackageReadyParam) {
         if (deferredDone) return
         var context = getAppContext()
-        logX(Log.INFO, TAG, "Deferred context: $context")
+        if (!gmsDiagLogged) {
+            logX(Log.INFO, TAG, "Deferred context: $context")
+        }
         if (context == null) {
             Thread.sleep(500)
             context = getAppContext()
@@ -430,8 +436,9 @@ class AlaMobileModule : XposedModule() {
         // 只设日志目录、不装 hook，不违反"判定前零 Hook"红线。幂等，重复调用无害。
         initGameLogger()
 
-        // 诊断：检查设备 GMS 状态（onPackageReady 时 context 才可用）
-        if (context != null) {
+        // 诊断：检查设备 GMS 状态（每进程只执行一次，避免门控重入刷屏）
+        if (context != null && !gmsDiagLogged) {
+            gmsDiagLogged = true
             try {
                 val pm = context.packageManager
                 try {
@@ -625,8 +632,68 @@ class AlaMobileModule : XposedModule() {
         }
         deferredDone = true
 
-        // ★ 最高优先级：第一个装 initIntro（IntroLogoManager.Start() 是游戏冷启最早触发的 C# 方法，
-        //   ~1.7s 即触发；优先安装把安全余量拉满至 ~500ms+，彻底消灭偶发漏 hook）。
+        // 预先确保 libala-core.so 就绪，再以 20ms 轻量轮询等待 Unity dlopen("libil2cpp.so")。
+        // 1) 本地门控只需 ~50ms 即可放行，此时 Unity 可能尚未 dlopen libil2cpp.so；
+        //    等它映射进地址空间的 0~20ms 内立刻安装 5 组纯 inline hook，既零 base-not-found，
+        //    又永久领先 IntroLogoManager.Start() 300~500ms+。
+        // 2) 若系统拉起无前台 UnityActivity 的后台空壳进程（永不加载 libil2cpp.so），
+        //    轮询自然不触发，杜绝后台偷放 V10 声浪或反复刷配置读取。
+        try {
+            if (!NativeBridge.isAvailable) {
+                NativeBridge.forceLoad(getAppContext())
+            }
+        } catch (e: Throwable) {
+            logX(Log.ERROR, TAG, "Early forceLoad failed: ${e.message}")
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        var il2cppWaitAttempts = 0
+        val waitIl2CppAndInstall = object : Runnable {
+            override fun run() {
+                if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+                    logX(Log.WARN, TAG, "ForceUpdateGate active while waiting libil2cpp.so, aborting early hooks")
+                    return
+                }
+                if (!NativeBridge.isAvailable) {
+                    try { NativeBridge.forceLoad(getAppContext()) } catch (_: Throwable) {}
+                }
+                if (NativeBridge.isAvailable && NativeBridge.isIl2CppLoadedSafe()) {
+                    if (il2cppWaitAttempts > 0) {
+                        logX(Log.INFO, TAG, "libil2cpp.so ready after ${il2cppWaitAttempts * 20}ms wait")
+                    }
+                    installEarlyHooksAndStart(
+                        param = param,
+                        settings = settings,
+                        enableUnlock = enableUnlock,
+                        enableV10Sound = enableV10Sound,
+                        enableMusicReplaceEarly = enableMusicReplaceEarly,
+                        enableForce120Fps = enableForce120Fps,
+                        mainHandler = mainHandler,
+                    )
+                    return
+                }
+                il2cppWaitAttempts++
+                if (il2cppWaitAttempts < 250) { // 250 * 20ms = 5s 上限
+                    mainHandler.postDelayed(this, 20L)
+                } else {
+                    logX(Log.WARN, TAG, "libil2cpp.so not loaded after 5s (non-Unity/background process?), skipping early hooks & intro")
+                }
+            }
+        }
+        waitIl2CppAndInstall.run()
+    }
+
+    private fun installEarlyHooksAndStart(
+        param: PackageReadyParam,
+        settings: ModConfig.Settings?,
+        enableUnlock: Boolean,
+        enableV10Sound: Boolean,
+        enableMusicReplaceEarly: Boolean,
+        enableForce120Fps: Boolean,
+        mainHandler: Handler,
+    ) {
+        // ★ 最高优先级：第一个装 initIntro（IntroLogoManager.Start() 是游戏冷启最早触发的 C# 方法；
+        //   libil2cpp.so 刚加载完毕立刻安装，安全余量拉满至 ~300–500ms+，彻底消灭偶发漏 hook）。
         logX(Log.INFO, TAG, "NPatch early intro path: forceLoad + initIntro (deferred, v10=$enableV10Sound)")
         try {
             if (!NativeBridge.isAvailable) {
@@ -682,10 +749,8 @@ class AlaMobileModule : XposedModule() {
             logX(Log.INFO, TAG, "enableUnlock=false, skipping early unlock hooks")
         }
 
-        // 强制全局 120 FPS：同走早期路径。
-        // ⚠️ 不能放 15s 块 —— 首次启动那次 30 fps 早在那之前就设完了。详见
-        // 上方 `enableForce120Fps` 派生处的注释。hook 装好后会主动补设一次，
-        // 因此即使本块仍晚于游戏首次设置，最终值也会被纠正为 120。
+        // 强制全局 120 FPS：早期仅安全安装 inline hook（不在 Unity 初始化前主动调 ICall，
+        // 主菜单首次补设由 runDelayedMainInit 的 setForce120FpsSafe 完成）。
         try {
             if (!NativeBridge.isAvailable) {
                 NativeBridge.forceLoad(getAppContext())
@@ -740,8 +805,7 @@ class AlaMobileModule : XposedModule() {
             logX(Log.ERROR, TAG, "Early music hooks failed: ${e.message}")
         }
 
-        // IntroVideoOverlay、IntroSoundPlayer 与 MusicPlayer 均在早期无条件初始化：
-        // 开场 ~1.7s 触发、主菜单 ~7s 进入，全部预先把素材读入内存待命。
+        // IntroVideoOverlay、IntroSoundPlayer 与 MusicPlayer 均在 libil2cpp.so 就绪后正式激活：
         val earlyCtx = getAppContext()
         if (earlyCtx != null) {
             try {
@@ -757,17 +821,20 @@ class AlaMobileModule : XposedModule() {
             } catch (e: Throwable) {
                 logX(Log.ERROR, TAG, "IntroSoundPlayer early init failed: ${e.message}")
             }
-            // 弱网兜底：若公网版本门控耗时极长导致 initIntro 晚于 IntroLogoManager.Start() 安装，
-            // 且 250ms 后游戏仍在开屏加载界（未进主菜单、未开始 Fade），主动补播硬件开屏视频防白屏无 Logo。
-            Handler(Looper.getMainLooper()).postDelayed({
+            // 极端异常兜底：本地门控提速后 initIntro 通常领先 IntroLogoManager.Start() ~1s+，
+            // 故等待 2000ms 避免抢跑；若 2s 后仍未收到 Start()（且未进主菜单、未开始 Fade），
+            // 再同步补播硬件开屏视频与 V10 声浪。
+            mainHandler.postDelayed({
                 try {
+                    if (tools.alamobile.mod.update.ForceUpdateGate.isActive) return@postDelayed
                     val inMenu = NativeBridge.isAvailable && NativeBridge.isInMainMenu()
                     val fading = NativeBridge.isIntroFadingOutSafe()
                     if (!inMenu && !fading) {
                         IntroVideoOverlay.start()
+                        IntroSoundPlayer.startFallbackIfIdle()
                     }
                 } catch (_: Throwable) {}
-            }, 250L)
+            }, 2000L)
             try {
                 MusicPlayer.init(earlyCtx)
                 MusicPlayer.setEnabled(enableMusicReplaceEarly)
@@ -776,8 +843,6 @@ class AlaMobileModule : XposedModule() {
                 logX(Log.ERROR, TAG, "MusicPlayer early init failed: ${e.message}")
             }
         }
-
-        val mainHandler = Handler(Looper.getMainLooper())
 
         // 悬浮窗早挂载（~2s 一进开屏加载界面即弹出，不再等旧版 15s 延迟）：
         // 若慢机型 Activity 尚未进入 mActivities（showOverlays 返回 false），

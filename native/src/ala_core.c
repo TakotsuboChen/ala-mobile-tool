@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <link.h>
 #include <jni.h>
 
 #include "native_log.h"
@@ -860,4 +861,23 @@ Java_tools_alamobile_mod_NativeBridge_notifyLiveryLiveUpdate(JNIEnv *env, jclass
     (void) env;
     (void) clazz;
     livery_notify_live_update();
+}
+
+static int find_il2cpp_phdr_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void) size;
+    if (info->dlpi_name != NULL && strstr(info->dlpi_name, "libil2cpp.so") != NULL) {
+        *(int *) data = 1;
+        return 1;
+    }
+    return 0;
+}
+
+// 轻量检测 Unity libil2cpp.so 是否已映射进当前进程地址空间（零副作用、微秒级）。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_isIl2CppLoaded(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    int found = 0;
+    dl_iterate_phdr(find_il2cpp_phdr_cb, &found);
+    return found ? JNI_TRUE : JNI_FALSE;
 }

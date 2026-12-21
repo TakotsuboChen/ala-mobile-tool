@@ -63,6 +63,7 @@ static inline int force_120_enabled(void) {
 static void *g_set_fps_stub = NULL;
 static void *g_set_fps_orig = NULL;
 static int g_hooks_installed = 0;
+static int g_fps_applied_once = 0;
 
 // 游戏的三档硬编码立即数（odometerHandler.setGameAndGraphicsVariables）：
 //   _graphicsFramerate == 0 → mov w0, #0x1e (30)
@@ -95,6 +96,7 @@ static void proxy_set_target_frame_rate(int value, void *method_info) {
     // 不违反「透传 hook 保持静默」红线。
     if (out != value) {
         LOGI("fps_unlock: targetFrameRate %d -> %d", value, out);
+        g_fps_applied_once = 1;
     }
 
     ((t) g_set_fps_orig)(out, method_info);
@@ -148,22 +150,14 @@ bool fps_unlock_install_hooks(const fps_unlock_hook_config_t *config) {
          " (force_120=%d target=%d)", target, g_force_120_active, FPS_TARGET);
 
     g_hooks_installed = 1;
+    g_fps_applied_once = 0;
 
-    // ── 安装后补设一次（修复「刚进主界面锁 30」）──
-    //
-    // set_targetFrameRate 的实际调用点只有一个：odometerHandler.Start()
-    // → setGameAndGraphicsVariables()。**主菜单场景没有 odometerHandler**，
-    // 所以：
-    //   • 首次进主界面：游戏在 hook 装上之前已经设过一次 30 ⇒ 漏掉；
-    //   • 退出赛道回菜单：odometerHandler 随赛道场景销毁，没人重置 ⇒ 保持 120。
-    // 实机现象正是「刚启动锁 30，玩过再回主菜单才是 120」（用户实测，
-    // 且**原生设 60 时同样如此** ⇒ 本来就是游戏行为，不是本 hook 引入的）。
-    //
-    // 修法 = 安装完成后主动补调一次，把已错的 30 纠正过来。
-    // 只在开关开启时补设 —— 关掉时逐字节等于原版。
-    if (g_force_120_active) {
-        apply_target_fps();
-    }
+    // ⚠️ 绝不在早期安装期主动调用 apply_target_fps()（2026-12-21 MEIZU_20 实机闪退根因）：
+    //    本地门控加速后，libil2cpp.so 刚映射进内存时 Unity / IL2CPP 尚未完成初始化，
+    //    此时在主线程直接调用 UnityEngine.Application.set_targetFrameRate(120) ICall
+    //    会当场引发引擎致命崩溃。早期仅安全安装 inline hook 拦截游戏自己的调用；
+    //    进主界面 / 5s 兜底由 runDelayedMainInit 调用 setForce120Fps(true) 时，
+    //    再通过 g_fps_applied_once == 0 安全补设一次，既零闪退又彻底修复刚进主界面锁 30。
 
     return true;
 }
@@ -179,10 +173,11 @@ void fps_unlock_uninstall_hooks(void) {
     }
     g_force_120_active = 0;
     g_hooks_installed = 0;
+    g_fps_applied_once = 0;
 }
 
 // 补设一次目标帧率（走 hook 后的入口，因而也经过 proxy 的开关判定）。
-// 调用前提：g_hooks_installed 且 g_config.set_target_frame_rate_offset 有效。
+// 调用前提：g_hooks_installed 且 g_config.set_target_frame_rate_offset 有效，且 Unity 已完成初始化。
 // 传 NULL 作 method_info 安全 —— 反汇编实证 0x3257b78 的
 // `ldr x1, [x20, #0xba0]` 会立刻用 ICall 缓存指针覆盖 x1。
 static void apply_target_fps(void) {
@@ -195,6 +190,7 @@ static void apply_target_fps(void) {
     }
     typedef void (*set_fps_t)(int, void *);
     ((set_fps_t)(base + g_config.set_target_frame_rate_offset))(FPS_TARGET, NULL);
+    g_fps_applied_once = 1;
     LOGI("fps_unlock: applied targetFrameRate(%d)", FPS_TARGET);
 }
 
@@ -203,11 +199,10 @@ void fps_unlock_set_active(int active) {
     g_force_120_active = (active != 0) ? 1 : 0;
     LOGI("fps_unlock set_active %d", g_force_120_active);
 
-    // 运行中**打开**开关时立即补设一次：此刻游戏已经按 30/60 在跑，
-    // 而 set_targetFrameRate 的唯一调用点是进赛道（odometerHandler.Start），
-    // 不补设就得等下一次进赛道才生效。关掉时不需要补设 —— 游戏会在下一次
-    // 进赛道时按用户自己的档位重新设置。
-    if (g_force_120_active && !was) {
+    // 两种时机安全补设一次目标帧率：
+    // 1) 运行中从关切开（!was）；
+    // 2) 早期仅装 hook 未主动调用，主初始化（Unity 已就绪）首次同步开关（!g_fps_applied_once）。
+    if (g_force_120_active && (!was || !g_fps_applied_once)) {
         apply_target_fps();
     }
 }

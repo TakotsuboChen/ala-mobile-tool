@@ -52,6 +52,14 @@ class IntroSoundPlayer private constructor(private val context: Context) {
         }
 
         /**
+         * 兜底触发 V10 引擎声浪播放（幂等：仅在本轮冷启尚未播过、开关开启且未进入主菜单/淡黑时生效）。
+         * 与 [IntroVideoOverlay.start] 配对使用，防止极端慢机错过 `IntroLogoManager.Start()` 时有画无声。
+         */
+        fun startFallbackIfIdle() {
+            instance?.triggerFallbackStart()
+        }
+
+        /**
          * 立即停止开屏音频（如游戏已进入主菜单，需要无缝交接给主菜单音乐）。
          */
         fun stop() {
@@ -87,6 +95,9 @@ class IntroSoundPlayer private constructor(private val context: Context) {
 
     @Volatile
     private var isPlaying = false
+
+    @Volatile
+    private var hasStartedOnce = false
 
     @Volatile
     private var destroyed = false
@@ -132,7 +143,7 @@ class IntroSoundPlayer private constructor(private val context: Context) {
                 mp3Bytes = bytes
                 staticTrack = track
                 prepDone = true
-                shouldPlayNow = pendingPlay && enabled && !isPlaying
+                shouldPlayNow = pendingPlay && enabled && !isPlaying && !hasStartedOnce
             }
             Logger.i(
                 TAG,
@@ -368,7 +379,7 @@ class IntroSoundPlayer private constructor(private val context: Context) {
             if (introStarted) {
                 // 无论 V10 开关是否开启，开屏动画都由硬件直出层零卡顿接管播放
                 IntroVideoOverlay.start()
-                if (enabled && !isPlaying) {
+                if (enabled && !isPlaying && !hasStartedOnce) {
                     synchronized(lock) { pendingPlay = true }
                     startSoundIfAllowed()
                 }
@@ -381,8 +392,27 @@ class IntroSoundPlayer private constructor(private val context: Context) {
         }
     }
 
+    private fun triggerFallbackStart() {
+        val runFallback = Runnable {
+            if (destroyed || !enabled || isPlaying || hasStartedOnce) return@Runnable
+            if (NativeBridge.isAvailable &&
+                (NativeBridge.isInMainMenu() || NativeBridge.isIntroFadingOutSafe())
+            ) {
+                return@Runnable
+            }
+            Logger.i(TAG, "IntroSoundPlayer: fallback start triggered (missed IntroLogoManager.Start)")
+            synchronized(lock) { pendingPlay = true }
+            startSoundIfAllowed()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runFallback.run()
+        } else {
+            handler.post(runFallback)
+        }
+    }
+
     private fun startSoundIfAllowed() {
-        if (destroyed || !enabled || isPlaying) return
+        if (destroyed || !enabled || isPlaying || hasStartedOnce) return
         if (NativeBridge.isAvailable && NativeBridge.isInMainMenu()) {
             synchronized(lock) { pendingPlay = false }
             return
@@ -406,6 +436,7 @@ class IntroSoundPlayer private constructor(private val context: Context) {
             try {
                 track.play()
                 isPlaying = true
+                hasStartedOnce = true
                 Logger.i(TAG, "IntroSoundPlayer: started playing V10 engine sound (AudioTrack-STATIC)")
                 return
             } catch (e: Throwable) {
@@ -437,6 +468,7 @@ class IntroSoundPlayer private constructor(private val context: Context) {
             }
             synchronized(lock) { fallbackPlayer = mp }
             isPlaying = true
+            hasStartedOnce = true
             Logger.i(TAG, "IntroSoundPlayer: started playing V10 engine sound (MediaPlayer-MEM fallback)")
         } catch (e: Throwable) {
             Logger.e(TAG, "IntroSoundPlayer: fallback start failed", e)

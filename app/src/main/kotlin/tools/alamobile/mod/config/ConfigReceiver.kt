@@ -42,6 +42,10 @@ class ConfigReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (tools.alamobile.mod.update.ForceUpdateGate.isActive) {
+            Logger.w(TAG, "ConfigReceiver: ForceUpdateGate active, ignoring ${intent.action}")
+            return
+        }
         if (intent.action == ACTION_LIVERY_UPDATE) {
             Logger.i(TAG, "ConfigReceiver: received $ACTION_LIVERY_UPDATE in ${context.packageName}")
             if (tools.alamobile.mod.NativeBridge.isAvailable) {

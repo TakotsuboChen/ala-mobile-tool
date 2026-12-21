@@ -52,12 +52,28 @@ class OverlayManager(context: Context) {
         private var latestConfigJson: String? = null
 
         fun notifyConfigChanged(json: String?) {
+            if (tools.alamobile.mod.update.ForceUpdateGate.isActive) return
             if (json != null) latestConfigJson = json
             Logger.i("AlaMobileTool", "notifyConfigChanged: instance=${instance != null} json=${json != null}")
             instance?.let { mgr ->
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (tools.alamobile.mod.update.ForceUpdateGate.isActive) return@post
                     mgr.rebuildFromConfigChange()
                 }
+            }
+        }
+
+        /** 门控后台命中模块过期时立即撤除全部悬浮窗并释放持续振感。 */
+        fun dismissAll() {
+            val mgr = instance ?: return
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    mgr.refreshRoot()
+                    mgr.overlaysVisible = false
+                    mgr.editMode = false
+                    mgr.removeExisting()
+                    Logger.i("AlaMobileTool", "OverlayManager: dismissed all overlays (gate revoke)")
+                } catch (_: Throwable) {}
             }
         }
     }

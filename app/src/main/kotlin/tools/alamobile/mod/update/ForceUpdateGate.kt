@@ -147,13 +147,13 @@ object ForceUpdateGate {
         }
     }
 
-    /** 登录门控判定完成（Provider 查询出结果，无论登录与否）。 */
-    private val loginVerdictDone = AtomicBoolean(true)
+    /** 登录门控判定完成（本地 Provider/信箱查询出结果，或前序本地门控已终局拦截）。 */
+    private val loginVerdictDone = AtomicBoolean(false)
 
     /**
-     * 判定完成信号：游戏版本已确认**且**模块判定已出结果（激活或确认无需激活、
-     * 或后台检查超时/失败 fail-open 放行）后置位。hook 安装路径在 isActive==false
-     * 时轮询此标志，杜绝「版本未确认/后台检查未出结果就装 hook」的抢跑窗口。
+     * 判定完成信号：纯本地同步门控（游戏版本 + 内置 NPatch + 模块已知过期缓存）完成，
+     * 或登录门控出结果后置位。公网模块更新检查改在纯后台异步执行，不再阻塞开屏 hook 窗口；
+     * 若后台命中过期则立即写缓存、弹提示并调用 [revokeActiveFeatures] 停用已激活功能。
      */
     private val verdictDone = AtomicBoolean(false)
 
@@ -208,7 +208,9 @@ object ForceUpdateGate {
         if (pkg != GAME_PKG_COEX) {
             gameVersionVerified.set(true)
             notLoggedIn.set(true)  // 登录门控同样只在游戏进程评估
+            loginVerdictDone.set(true)
             verdictDone.set(true)
+            notifyVerdictListeners()
             return
         }
 
@@ -235,12 +237,16 @@ object ForceUpdateGate {
                         "kind=$mismatchKind, toast loop started"
                 )
                 startToastLoop(context)
+                loginVerdictDone.set(true)
                 verdictDone.set(true)
+                notifyVerdictListeners()
                 return
             }
         }
         if (gameMismatch.get()) {
+            loginVerdictDone.set(true)
             verdictDone.set(true)
+            notifyVerdictListeners()
             return
         }
 
@@ -248,7 +254,9 @@ object ForceUpdateGate {
         //     且携带 PROP_BUILTIN_EXTERNAL 标记。非配套包一律拦截 + 提示更新共存版。
         if (!npatchChecked.compareAndSet(false, true)) {
             if (npatchMismatch.get()) {
+                loginVerdictDone.set(true)
                 verdictDone.set(true)
+                notifyVerdictListeners()
                 return
             }
         } else {
@@ -271,7 +279,9 @@ object ForceUpdateGate {
                             "toast loop started"
                     )
                     startToastLoop(context)
+                    loginVerdictDone.set(true)
                     verdictDone.set(true)
+                    notifyVerdictListeners()
                     return
                 }
                 tools.alamobile.mod.util.NPatchVerdict.Pass -> {
@@ -283,21 +293,27 @@ object ForceUpdateGate {
             }
         }
 
-        // ② 模块落后门控：缓存秒判 + 后台网络检查（fail-open）。缓存未命中时
-        //    丢后台线程跑网络检查；登录门控（③）由 15s 主路径经 [evaluateLoginGate]
-        //    在后台检查出结果后评估——不在此处串联，避免网络在途时抢跑激活登录门控。
+        // ② 模块落后门控：本地缓存同步秒判 + 公网更新检查纯后台异步。
+        //    2026-12-21 修复：Fix 5 提速后 IntroLogoManager.Start() 在 ~630ms 即触发，
+        //    阻塞等公网 api.github.com（430–1500ms）会导致 initIntro 必漏 Start() 从而掉 V10。
+        //    因此本地三关（游戏版本 / NPatch / 已知过期缓存）全部通过后立即置 verdictDone=true
+        //    进入本地登录门控；公网检查在后台静默执行，若查出过期立即写缓存、弹提示并实时停用功能。
         val current = tools.alamobile.mod.BuildConfig.VERSION_CODE
         if (!moduleOutdated.get()) {
             val cached = UpdatePreferences.getLatestKnownVersionCode(context)
             if (cached > current) {
                 activateModuleOutdated(context)
-                verdictDone.set(true)  // 秒判完成，放行所有守门路径
                 return
             }
         }
         if (moduleOutdated.get()) {
+            loginVerdictDone.set(true)
             verdictDone.set(true)
+            notifyVerdictListeners()
             return
+        }
+        if (verdictDone.compareAndSet(false, true)) {
+            notifyVerdictListeners()
         }
         if (!bgCheckStarted.compareAndSet(false, true)) return
         startBackgroundCheck(context)
@@ -453,12 +469,14 @@ object ForceUpdateGate {
     }
 
     /**
-     * 模块过期后台网络检查（fail-open）：缓存未命中时由 [evaluate] 调用。
-     * 检查回来激活 → 登录门控已随 [activateModuleOutdated] 退出竞争（更新优先于登录）。
+     * 模块过期后台网络检查（纯后台异步，不阻塞开屏启动）：
+     * 若查出最新 Release versionCode > current，立即写缓存（下次冷启本地 0ms 零 hook 拦截）、
+     * 弹循环提示，并实时停用本次启动已生效的悬浮窗/音视频/native 功能开关。
+     * 注意：不修改未过期时的 [verdictDone]/[loginVerdictDone]，避免干扰本地登录门控状态。
      */
     private fun startBackgroundCheck(context: Context) {
         val current = tools.alamobile.mod.BuildConfig.VERSION_CODE
-        Thread {
+        Thread({
             try {
                 // runBlocking 在专用后台线程：包 15s 超时，网络检查失败/超时 fail-open 不激活。
                 val result = runBlocking {
@@ -472,7 +490,7 @@ object ForceUpdateGate {
                         if (latest > current && !moduleOutdated.get()) {
                             AlaMobileModule.logX(
                                 android.util.Log.INFO, TAG,
-                                "background check: latest=$latest > current=$current, activating"
+                                "background check: latest=$latest > current=$current, activating & revoking features"
                             )
                             activateModuleOutdated(context)
                         }
@@ -483,25 +501,64 @@ object ForceUpdateGate {
                     android.util.Log.WARN, TAG,
                     "background check failed (fail-open): ${e.message}"
                 )
-            } finally {
-                // 无论激活与否、成功失败，判定已完成——放行所有守门路径并瞬时唤醒等待方
-                verdictDone.set(true)
-                notifyVerdictListeners()
             }
-        }.start()
+        }, "AlaUpdateGateCheck").apply {
+            isDaemon = true
+            start()
+        }
     }
 
-    /** 模块过期激活：立标记 + 起 toast 循环。幂等。 */
+    /** 模块过期激活：立标记 + 实时停用已激活功能 + 起 toast 循环。幂等。 */
     private fun activateModuleOutdated(context: Context) {
         if (!moduleOutdated.compareAndSet(false, true)) return
         // 更新优先于登录：模块过期命中后登录门控退出竞争（isActive 已含
         // moduleOutdated，hook 反正全禁，Toast 只显示更新文案不叠加）。
         notLoggedIn.set(true)
+        loginVerdictDone.set(true)
+        verdictDone.set(true)
         AlaMobileModule.logX(
             android.util.Log.WARN, TAG,
-            "ACTIVATED (module outdated): all Java/Native hooks disabled"
+            "ACTIVATED (module outdated): all Java/Native hooks disabled, revoking active features"
         )
+        notifyVerdictListeners()
+        revokeActiveFeatures()
         startToastLoop(context)
+    }
+
+    /**
+     * 后台公网检查命中模块过期时的即时收口：撤除已挂悬浮窗、停止音视频与围场上传、
+     * 并将全部 native 运行时功能开关切回关闭/游戏默认态。
+     */
+    private fun revokeActiveFeatures() {
+        Handler(Looper.getMainLooper()).post {
+            try { tools.alamobile.mod.overlay.OverlayManager.dismissAll() } catch (_: Throwable) {}
+            try {
+                tools.alamobile.mod.IntroSoundPlayer.setEnabled(false)
+                tools.alamobile.mod.IntroSoundPlayer.stop()
+            } catch (_: Throwable) {}
+            try { tools.alamobile.mod.MusicPlayer.setEnabled(false) } catch (_: Throwable) {}
+            try { tools.alamobile.mod.PaddockUploader.stop() } catch (_: Throwable) {}
+            if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                try { tools.alamobile.mod.NativeBridge.setDRSActiveSafe(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setOvertakeLatchSafe(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setProtectNextLapSafe(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setUnlockSteerAngleSafe(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setForce120FpsSafe(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setTcAbs(true, true) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setTcParams(1.0f, 0f, 0f) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setAbsParams(1.0f, -1.0f, 1.0f) } catch (_: Throwable) {}
+                try {
+                    tools.alamobile.mod.NativeBridge.setSlipFeedbackParams(
+                        false,
+                        tools.alamobile.mod.config.ModConfig.SLIP_FEEDBACK_FULL_Z
+                    )
+                } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setKerbHapticEnabled(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setHidePedalsEnabled(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setMusicReplace(false) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setV10Sound(false) } catch (_: Throwable) {}
+            }
+        }
     }
 
     /** 起 Toast 循环（单实例）：每轮按当前命中组合动态取文案——模块过期可能
