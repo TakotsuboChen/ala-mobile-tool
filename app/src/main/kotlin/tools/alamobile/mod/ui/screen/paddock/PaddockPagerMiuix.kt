@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -46,9 +47,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -85,12 +89,15 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Next
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-import androidx.compose.material.icons.rounded.ChevronRight
 
 /**
  * 围场页：未登录只显示"通行证核验"（登录/注册并排）；
@@ -295,12 +302,18 @@ private fun PaddockContent(
                         }
                     }
                 }
-                // 指引箭头：垂直居中，与「计时赛排行榜」等二级页卡片同款
-                // （ArrowPreference 的 endAction 图标 + onSurfaceVariantActions 着色）。
+                // 指引箭头：垂直居中，与 ArrowPreference 内置的 ArrowPreferenceEndAction 完全同款
+                // （miuix 0.9.5 使用 MiuixIcons.Symbol.Next + unbounded 12x32 盒子，
+                // 避免 24x24 Material ChevronRight 被 10x16 容器压成极小图标）。
                 if (uiState.userId.isNotEmpty()) {
+                    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                     Image(
-                        modifier = Modifier.size(width = 10.dp, height = 16.dp),
-                        imageVector = Icons.Rounded.ChevronRight,
+                        modifier = Modifier
+                            .size(width = 10.dp, height = 16.dp)
+                            .wrapContentSize(unbounded = true)
+                            .size(width = 12.dp, height = 32.dp)
+                            .then(if (isRtl) Modifier.graphicsLayer { scaleX = -1f } else Modifier),
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Next, weight = SymbolWeights.Light),
                         contentDescription = null,
                         colorFilter = ColorFilter.tint(colorScheme.onSurfaceVariantActions),
                     )
