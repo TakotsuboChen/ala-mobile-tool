@@ -188,6 +188,7 @@
 | [`notes/BUILD_PERFORMANCE.md`](notes/BUILD_PERFORMANCE.md) | 活跃 | **构建性能优化**：`buildConfigField` 时间戳摧毁增量链（52s→1s）、R8 的 50~73s 是单线程全程序分析物理下限、dev/staging 变体分层、`build/` 误删 31GB 的风险与修复 |
 | [`notes/MIUIX_095_UPGRADE.md`](notes/MIUIX_095_UPGRADE.md) | 活跃 | **MIUIX 0.9.5-rc06 / miuix-nav 升级笔记**：工具链全量对齐（Gradle 9.9.3/AGP 9.5.3/Kotlin 2.5.0/compileSdk 37.2/JVM 21）、`GlassTopAppBar` + 标准 `GlassNavigationBar` 定案、`Route` `@Serializable` 崩溃、顶栏穿透修复与已否决的 iOS 液态玻璃方案 |
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
+| [`notes/CUSTOM_VIEW_INTEGRATION.md`](notes/CUSTOM_VIEW_INTEGRATION.md) | 活跃 | View v6.2.0 的视角调校、Logic Scope 接入、配置同步与待验证场景 |
 
 ### 设计契约（`design/`）
 
