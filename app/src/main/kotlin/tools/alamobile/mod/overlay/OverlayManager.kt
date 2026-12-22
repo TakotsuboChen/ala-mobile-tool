@@ -2,12 +2,16 @@ package tools.alamobile.mod.overlay
 
 import tools.alamobile.mod.util.Logger
 import android.app.Activity
+import android.app.Application
+import android.os.Bundle
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Point
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.Window
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -15,6 +19,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import tools.alamobile.mod.NativeBridge
 import tools.alamobile.mod.config.ModConfig
+import tools.alamobile.mod.camera.GameCameraOverlay
+import tools.alamobile.mod.camera.guardCamera
 
 /**
  * Adds pedal and gear-shift overlay views on top of the Unity activity.
@@ -44,6 +50,15 @@ class OverlayManager(context: Context) {
         // 第一个 ClassLoader 的 instance 非空，重建生效，不会重复。
         @Volatile
         private var instance: OverlayManager? = null
+
+        // Main native initialization can finish before the upstream early overlay attaches.
+        // Both paths run on the main thread and share the already-created manager.
+        private var viewHooksReady = false
+
+        fun onViewHooksReady() {
+            viewHooksReady = true
+            instance?.takeIf { it.toggleButton?.parent != null }?.enableCameraOverlay()
+        }
 
         // 最近一次广播带来的最新配置 JSON。ConfigReceiver 收到广播后写入，
         // rebuild 优先用它解析（比 readFromTargetProcess 读 daemon 更及时——
@@ -83,6 +98,8 @@ class OverlayManager(context: Context) {
     // rebuildFromConfigChange 在广播到达时触发（不在 Activity 生命周期同步点），
     // 必须重新获取 root，否则 addView/removeView 作用在旧 view 上无效。
     private var root: ViewGroup? = null
+    private var cameraOverlay: GameCameraOverlay? = null
+    private var cameraHooksReady = false
     private var pedalView: PedalOverlayView? = null
     private var brakeView: PedalOverlayView? = null
     private var gearView: GearShiftView? = null
@@ -115,6 +132,16 @@ class OverlayManager(context: Context) {
 
     private var overlaysVisible = false
     private var editMode = false
+    private var backWindow: Window? = null
+    private var backCallback: CameraBackCallback? = null
+
+    private class CameraBackCallback(
+        val wrapped: Window.Callback,
+        var cameraBack: ((KeyEvent) -> Boolean)?,
+    ) : Window.Callback by wrapped {
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+            cameraBack?.invoke(event) == true || wrapped.dispatchKeyEvent(event)
+    }
 
     init {
         refreshRoot()
@@ -127,9 +154,14 @@ class OverlayManager(context: Context) {
      * addView/removeView 作用在旧 view 上无效。rebuildFromConfigChange
      * 在广播到达时触发（不在 Activity 生命周期同步点），必须先刷新 root。
      */
-    private fun refreshRoot() {
-        val activity = findCurrentActivity()
-        root = activity?.window?.decorView?.findViewById(android.R.id.content)
+    private fun refreshRoot(activity: Activity? = findCurrentActivity()) {
+        val next = activity?.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)
+        if (next !== root) {
+            cameraOverlay?.close()
+            cameraOverlay = null
+            detachCameraBack()
+            root = next
+        }
     }
 
     /**
@@ -156,6 +188,50 @@ class OverlayManager(context: Context) {
         applyOverlayVisibility()
         // 重建后 editView 是新实例，若在编辑模式要重新设 VISIBLE + 重播淡入。
         if (editMode) updateEditModeVisibility()
+        attachCameraOverlay()
+    }
+
+    fun enableCameraOverlay() {
+        if (cameraHooksReady) return
+        cameraHooksReady = true
+        val hostClass = findCurrentActivity()?.javaClass
+        (appContext as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (hostClass != null && activity.javaClass != hostClass) return
+                refreshRoot(activity)
+                attachCameraOverlay()
+            }
+
+            override fun onActivityDestroyed(activity: Activity) {
+                if (activity.window?.decorView?.findViewById<ViewGroup>(android.R.id.content) === root) {
+                    cameraOverlay?.close()
+                    detachCameraBack()
+                    root = null
+                }
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        })
+        attachCameraOverlay()
+    }
+
+    private fun attachCameraOverlay() {
+        val parent = root ?: return
+        if (!cameraHooksReady || cameraOverlay != null ||
+            tools.alamobile.mod.update.ForceUpdateGate.isActive) return
+        guardCamera("attach custom camera overlay") {
+            cameraOverlay = GameCameraOverlay(parent) { closed ->
+                if (cameraOverlay === closed) {
+                    cameraOverlay = null
+                    detachCameraBack()
+                }
+            }
+            attachCameraBack()
+        }
     }
 
     fun showOverlays(): Boolean {
@@ -173,6 +249,8 @@ class OverlayManager(context: Context) {
         // Toggle button is always visible; overlays are hidden until toggled on.
         addToggleButton()
         addGamingOverlays()
+        if (viewHooksReady) enableCameraOverlay()
+        attachCameraOverlay()
 
         // 应用工具按钮记忆位置（settings.toolButtonPosition 来自本地
         // externalFilesDir 的 KEY_TOOL_POSITION；未拖过时 = 默认位置）。
@@ -269,6 +347,29 @@ class OverlayManager(context: Context) {
             editMode = false
             updateEditModeVisibility()
         }
+    }
+
+    /**
+     * Handle only View's Back key; all driving touch events pass through.
+     */
+    private fun attachCameraBack() {
+        val window = findCurrentActivity()?.window ?: return
+        if (window === backWindow && window.callback === backCallback) return
+        detachCameraBack()
+        val callback = window.callback ?: return
+        val wrapper = CameraBackCallback(callback) { cameraOverlay?.consumeInlineBack(it) == true }
+        window.callback = wrapper
+        backWindow = window
+        backCallback = wrapper
+    }
+
+    private fun detachCameraBack() {
+        val wrapper = backCallback ?: return
+        val window = backWindow
+        wrapper.cameraBack = null
+        if (window != null && window.callback === wrapper) window.callback = wrapper.wrapped
+        backCallback = null
+        backWindow = null
     }
 
     /**
@@ -822,6 +923,8 @@ class OverlayManager(context: Context) {
 
     private fun removeExisting() {
         val parent = root ?: return
+        cameraOverlay?.close()
+        cameraOverlay = null
         parent.findViewWithTag<View>("ala_tool_toggle")?.let { parent.removeView(it) }
         parent.findViewWithTag<View>("pedal_overlay")?.let { parent.removeView(it) }
         parent.findViewWithTag<View>("brake_overlay")?.let { parent.removeView(it) }
@@ -847,6 +950,7 @@ class OverlayManager(context: Context) {
         gearEditView = null
         dimView = null
         hintView = null
+        detachCameraBack()
     }
 
     private fun findCurrentActivity(): Activity? {

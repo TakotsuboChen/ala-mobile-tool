@@ -1,6 +1,8 @@
 package tools.alamobile.mod.config
 
 import tools.alamobile.mod.util.Logger
+import tools.alamobile.mod.camera.CameraSettingsEndpoint
+import tools.alamobile.mod.camera.SETTINGS_PROTOCOL
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -33,9 +35,11 @@ class ConfigProvider : ContentProvider() {
         private const val AUTH_FILE_NAME = "paddock_auth.json"
 
         fun uri(): Uri = Uri.parse("content://$AUTHORITY")
+        internal fun cameraUri(): Uri = uri().buildUpon().appendPath("camera").build()
     }
 
     private lateinit var providerContext: Context
+    private val cameraSettings by lazy { CameraSettingsEndpoint(providerContext) }
 
     override fun onCreate(): Boolean {
         providerContext = context ?: return false
@@ -56,6 +60,7 @@ class ConfigProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method.startsWith(SETTINGS_PROTOCOL)) return cameraSettings.call(method, extras, callingPackage)
         when (method) {
             READ_METHOD -> {
                 // 读模块进程 filesDir 下的配置文件原始 JSON 字符串，交给游戏进程用

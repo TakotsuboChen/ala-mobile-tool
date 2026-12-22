@@ -1,7 +1,13 @@
 package tools.alamobile.mod.ui.theme
 
+import android.graphics.Color
+import android.os.Build
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 
@@ -31,5 +37,17 @@ fun isInDarkTheme(): Boolean {
         1 -> false
         2 -> true
         else -> isSystemInDarkTheme()
+    }
+}
+
+@Composable
+internal fun ToolSystemBars(activity: ComponentActivity, dark: Boolean) {
+    DisposableEffect(activity, dark) {
+        val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+        activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activity.window.isNavigationBarContrastEnforced = false
+        }
+        onDispose { }
     }
 }

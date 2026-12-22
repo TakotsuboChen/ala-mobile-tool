@@ -1,0 +1,6 @@
+<resources>
+    <style name="CameraWindowMotion">
+        <item name="android:windowEnterAnimation">@anim/camera_enter</item>
+        <item name="android:windowExitAnimation">@anim/camera_exit</item>
+    </style>
+</resources>
