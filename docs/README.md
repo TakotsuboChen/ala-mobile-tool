@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-12-21
+> 状态：**活跃** · 最后编纂：2026-12-22
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -166,7 +166,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质及运行期重载机制 |
+| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质、运行期重载及车队车手名录/配色机制 |
 | [`TRACK_IDENTIFICATION.md`](TRACK_IDENTIFICATION.md) | 活跃 | **20 条**官方赛道权威表（8.1.0：Built-in 0–15 + Addressables DLC 16–19），`TECHNICAL_ANALYSIS` §4 的数据源 |
 
 ### 工程笔记（`notes/`）
@@ -198,7 +198,7 @@
 | [`design/TC_LEVEL_DESIGN.md`](design/TC_LEVEL_DESIGN.md) | 活跃 | TC 档位调节设计 |
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
 | [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨 `8.1.0 Fix 4`）：零清单直载 `AlaMobileModule`（已清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器不可见）、`InstanceMode` 实例隔离、`:npatch_splash` 1s 自退出、离线全量 DLC + 极速纯白冷启、`Takotsubo.jks` 原签名覆盖 |
-| [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 本地直读编辑 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 审核历史快照保留旧预览图与车手差值 / 下载同步 `driver_name` / 我的下载防跳位与全部更新 / `.aliv` 内存解密 + C `liblivery-png.so`） |
+| [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 四态涂装编辑默认不修改与原厂分离 / 本地 `.aloc` 直读防 Android 16+ FUSE 白模 / 1950–2026 现实涂装车队车手英文名·型号引擎·国籍·F1 官方色自动注入与存量免重下回填 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 审核历史快照 / `.aliv` 内存解密 + C `liblivery-png.so`） |
 | [`design/LIVERY_CDN_RESEARCH.md`](design/LIVERY_CDN_RESEARCH.md) | 活跃 | **涂装市场低成本存储与 CDN 分发研究**（Cloudflare R2 + EdgeOne 上线 `publishing` ~23–25 VIP 预热与熔断 + 平时 `6` 个三网跨大区核心 L2 锚点纯完整 `GET` 双轨保活 + `3 GiB` 有界 `?proxy=1` 热备、`liveries19` & `liveries29` 实测） |
 
 ### 归档（`archive/`）
