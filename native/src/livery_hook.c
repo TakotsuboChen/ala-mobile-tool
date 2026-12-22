@@ -7,6 +7,8 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <link.h>
 #include <math.h>
@@ -18,6 +20,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MAX_TEAMS               32
 #define MAX_DRIVERS             64
@@ -577,8 +580,10 @@ static bool is_safe_local_img_rel(const char *rel) {
     const char *fname = rel + prefix_len;
     if (fname[0] == '\0' || strchr(fname, '/') != NULL) return false;
     size_t flen = strlen(fname);
-    if (flen < 5) return false;
-    return strcmp(fname + flen - 4, ".png") == 0 || strcmp(fname + flen - 4, ".jpg") == 0;
+    if (flen >= 6 && strcmp(fname + flen - 5, ".aloc") == 0) return true;
+    if (flen >= 5 && (strcmp(fname + flen - 4, ".png") == 0 ||
+                      strcmp(fname + flen - 4, ".jpg") == 0)) return true;
+    return false;
 }
 
 static void parse_table_from_file(const char *path, livery_table_t *tbl, bool allow_raw) {
@@ -1521,7 +1526,11 @@ static bool decode_file_on_thread(const char *full_path, bool is_raw, bool is_tg
     }
 
     FILE *f = fopen(full_path, "rb");
-    if (f == NULL) return false;
+    if (f == NULL) {
+        int err = errno;
+        NLOGW("livery: decode open failed %s (errno=%d: %s)", full_path, err, strerror(err));
+        return false;
+    }
 
     struct stat st;
     off_t max_bytes = is_raw ? (off_t) MAX_RAW_IMG_BYTES : (off_t) MAX_ALIV_FILE_BYTES;
@@ -2180,7 +2189,8 @@ static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *sl
     // Fallback path (Android < 11 or unexpected decoder error): Unity ImageConversion.LoadImage
     FILE *f = fopen(full_path, "rb");
     if (f == NULL) {
-        NLOGW("livery: missing blob file %s", full_path);
+        int err = errno;
+        NLOGW("livery: open blob failed %s (errno=%d: %s)", full_path, err, strerror(err));
         return NULL;
     }
 
@@ -2284,6 +2294,39 @@ static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *sl
 // PlayerPrefs Key Matching ("helmet<id>" / "suit<id>")
 // ═══════════════════════════════════════════════════════════════════════════
 
+// Verify that a slot's backing file can actually be opened for reading by the game process
+// (catches FUSE EACCES on legacy .jpg/.png files or missing blobs) before telling Unity to
+// switch to custom livery/suit/helmet mode — prevents blank-white models and SetLivery exceptions.
+static bool slot_blob_is_readable(const char *media_dir, const livery_slot_t *slot) {
+    if (media_dir == NULL || slot == NULL || !slot->active) return false;
+    char full_path[800];
+    snprintf(full_path, sizeof(full_path), "%s/%s", media_dir, slot->blob_rel);
+
+    struct stat st;
+    if (stat(full_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+        gpu_pool_has_path_stat(full_path, &st)) {
+        return true;
+    }
+
+    int fd = open(full_path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return true;
+    }
+
+    int err = errno;
+    static char s_last_warn_path[256] = {0};
+    static int64_t s_last_warn_ms = 0;
+    int64_t now = monotonic_ms();
+    if (strcmp(s_last_warn_path, slot->blob_rel) != 0 || now - s_last_warn_ms >= 3000) {
+        snprintf(s_last_warn_path, sizeof(s_last_warn_path), "%s", slot->blob_rel);
+        s_last_warn_ms = now;
+        NLOGW("livery: slot id=%d unreadable (%s, errno=%d: %s), falling back to stock",
+              slot->id, full_path, err, strerror(err));
+    }
+    return false;
+}
+
 static bool match_player_prefs_slot(void *il2cpp_str) {
     if (il2cpp_str == NULL) return false;
     int32_t len = *(int32_t *) ((uint8_t *) il2cpp_str + IL2CPP_STRING_LEN_OFF);
@@ -2304,7 +2347,10 @@ static bool match_player_prefs_slot(void *il2cpp_str) {
             if (!isdigit((unsigned char) *p)) return false;
         }
         int32_t driver_id = (int32_t) strtol(num, NULL, 10);
-        return find_slot(SLOT_KIND_HELMET, driver_id, NULL, NULL, 0);
+        livery_slot_t slot;
+        char media_dir[512];
+        return find_slot(SLOT_KIND_HELMET, driver_id, &slot, media_dir, sizeof(media_dir)) &&
+               slot_blob_is_readable(media_dir, &slot);
     }
 
     if (strncmp(ascii, "suit", 4) == 0 && ascii[4] != '\0') {
@@ -2313,7 +2359,10 @@ static bool match_player_prefs_slot(void *il2cpp_str) {
             if (!isdigit((unsigned char) *p)) return false;
         }
         int32_t team_id = (int32_t) strtol(num, NULL, 10);
-        return find_slot(SLOT_KIND_SUIT, team_id, NULL, NULL, 0);
+        livery_slot_t slot;
+        char media_dir[512];
+        return find_slot(SLOT_KIND_SUIT, team_id, &slot, media_dir, sizeof(media_dir)) &&
+               slot_blob_is_readable(media_dir, &slot);
     }
 
     return false;
@@ -2325,7 +2374,9 @@ static bool match_player_prefs_slot(void *il2cpp_str) {
 
 static void *proxy_get_livery(void *self, int32_t team_id, void *mi) {
     livery_slot_t slot;
-    if (find_slot(SLOT_KIND_LIVERY, team_id, &slot, NULL, 0) &&
+    char media_dir[512];
+    if (find_slot(SLOT_KIND_LIVERY, team_id, &slot, media_dir, sizeof(media_dir)) &&
+        slot_blob_is_readable(media_dir, &slot) &&
         ensure_il2cpp_exports() && g_string_new != NULL) {
         char buf[32];
         snprintf(buf, sizeof(buf), "ala_%d_%d_custom", slot.paint_metallic, slot.finish_matte);
@@ -3187,7 +3238,10 @@ static void mat_set_texture(void *mat, uint32_t prop_str_gch, void *tex) {
 }
 
 static bool is_driver_helmet_custom(int32_t driver_id) {
-    if (find_slot(SLOT_KIND_HELMET, driver_id, NULL, NULL, 0)) {
+    livery_slot_t slot;
+    char media_dir[512];
+    if (find_slot(SLOT_KIND_HELMET, driver_id, &slot, media_dir, sizeof(media_dir)) &&
+        slot_blob_is_readable(media_dir, &slot)) {
         return true;
     }
     if (g_pp_has_key_orig == NULL || g_pp_get_int1_orig == NULL || g_string_new == NULL) {

@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import tools.alamobile.mod.config.ConfigReceiver
 import tools.alamobile.mod.config.CrossPkgMailbox
+import tools.alamobile.mod.util.AllFilesPermission
 import tools.alamobile.mod.util.Logger
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -864,14 +865,8 @@ object LiveryStore {
         val isJpg = rawBytes.size >= 3 &&
             rawBytes[0] == 0xFF.toByte() && rawBytes[1] == 0xD8.toByte() && rawBytes[2] == 0xFF.toByte()
 
-        val finalBytes: ByteArray
-        val ext: String
-        if (isPng) {
-            finalBytes = rawBytes
-            ext = "png"
-        } else if (isJpg) {
-            finalBytes = rawBytes
-            ext = "jpg"
+        val finalBytes: ByteArray = if (isPng || isJpg) {
+            rawBytes
         } else {
             val decoded = try {
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
@@ -888,7 +883,7 @@ object LiveryStore {
                 null
             } ?: return "无法解析所选图片"
 
-            finalBytes = try {
+            try {
                 ByteArrayOutputStream().use { baos ->
                     if (!decoded.compress(Bitmap.CompressFormat.PNG, 100, baos)) {
                         return "无法解析所选图片"
@@ -898,7 +893,6 @@ object LiveryStore {
             } finally {
                 decoded.recycle()
             }
-            ext = "png"
         }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -955,7 +949,11 @@ object LiveryStore {
             return "保存本地缩略图失败"
         }
 
-        val relPath = "liveries/local/${era}_${teamId}_${slotType}_$stamp.$ext"
+        // 必须使用非媒体扩展名（.aloc）：Android 16+/17 MediaProvider 开启 isOwnedPhotosEnabled 后，
+        // 即使在游戏自有 Android/media/<game_pkg>/ 目录下，由模块进程创建的 .jpg/.png 也会被判定为
+        // MEDIA_TYPE_IMAGE 且 owner_package_name != 游戏包名，游戏无 READ_MEDIA_IMAGES 时 fopen 直接 EACCES。
+        // native 侧 AImageDecoder / ImageConversion.LoadImage 均按内存魔数解码，不依赖后缀，且可避免系统相册扫出副本。
+        val relPath = "liveries/local/${era}_${teamId}_${slotType}_$stamp.aloc"
         var writeOk = true
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             if (!CrossPkgMailbox.writeBytes(pkg, relPath, finalBytes)) {
@@ -1005,6 +1003,49 @@ object LiveryStore {
             }
         }
         return null
+    }
+
+    /**
+     * 将旧版已装配的本地图片（`liveries/local/` 下的 `.png` / `.jpg`）原地迁移为非媒体后缀 `.aloc`，
+     * 避免 Android 16+/17 MediaProvider FUSE 照片隔离拦截游戏进程读取导致白模。
+     * 采用“先新建 .aloc 副本 → 落盘并广播 active_equipped.json → 再清理旧媒体后缀”的顺序，
+     * 既防数据丢失，又避免 FUSE rename 沿用旧 MediaStore 记录。
+     */
+    fun migrateLegacyLocalExtensions(context: Context) {
+        if (!AllFilesPermission.isGranted()) return
+        synchronized(lock) {
+            val map = loadEquippedMap(context).toMutableMap()
+            if (map.isEmpty()) return
+            var migrated = 0
+            val oldRelPathsToClean = mutableListOf<String>()
+            for ((key, rec) in map.entries.toList()) {
+                if (!rec.isLocal) continue
+                val oldRel = rec.blobRelPath
+                if (!oldRel.startsWith("liveries/local/")) continue
+                if (!oldRel.endsWith(".png") && !oldRel.endsWith(".jpg")) continue
+                val newRel = oldRel.substring(0, oldRel.length - 4) + ".aloc"
+                var allOk = true
+                for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                    val hasNew = CrossPkgMailbox.fileLength(pkg, newRel) > 0L
+                    if (!hasNew && !CrossPkgMailbox.copyLocal(pkg, oldRel, newRel)) {
+                        allOk = false
+                    }
+                }
+                if (allOk) {
+                    map[key] = rec.copy(blobRelPath = newRel)
+                    oldRelPathsToClean += oldRel
+                    migrated++
+                }
+            }
+            if (migrated > 0 && saveEquippedMapLocked(context, map)) {
+                for (oldRel in oldRelPathsToClean) {
+                    for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                        CrossPkgMailbox.clear(pkg, oldRel)
+                    }
+                }
+                Logger.i(TAG, "Migrated $migrated legacy local livery file(s) to .aloc")
+            }
+        }
     }
 
     // ── 当前装配槽位（已下载市场涂装或本地图片）──

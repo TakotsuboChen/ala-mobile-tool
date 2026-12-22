@@ -45,6 +45,11 @@ class App : Application() {
                 } catch (e: Throwable) {
                     Logger.w(TAG, "syncMailboxAsync: flushToMailbox failed: ${e.message}")
                 }
+                try {
+                    tools.alamobile.mod.livery.LiveryStore.migrateLegacyLocalExtensions(appCtx)
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "syncMailboxAsync: migrateLegacyLocalExtensions failed: ${e.message}")
+                }
             }
         }
     }
