@@ -51,7 +51,7 @@
 ## 2. 依据（游戏原生链与架构实证）
 
 - **游戏原生加载链 `[V]`**：基于 `v8.1.0` `dump.cs` 与 `libil2cpp.so` 反汇编确认：车贴走 `CustomizedLiveries.GetLivery(teamId)` + `SaveLoadManager.loadSetLivery(teamId, out paint, out finish)`；头盔走 `PlayerPrefs("helmet" + driverId)` + `SaveLoadManager.loadCustomHelmet(driverId)`；赛车服走 `PlayerPrefs("suit" + teamId)` + `SaveLoadManager.loadCustomSuit(teamId)`（见 `OffsetTable.kt` 与 `CAR_IDENTIFICATION.md`）。`AssignCorrectMaterials` 会对车贴调用 `Texture2D.GetPixels32()`，故 `ImageConversion.LoadImage` 传入 `markNonReadable = false`。
-- **端到端防提取与双轨注入 `[V]`**：云端涂装全链路以 `AES-256-GCM` 密文容器 `ALIV1` 落盘（`.aliv`），`livery_hook.c` 仅在内存中解密并调用 IL2CPP `Texture2D..ctor(2,2)` + `ImageConversion.LoadImage` 构建纹理后即擦除明文字节；同时拦截 `importExportCustomLiveries.ExportLivery` 防止游戏内导出相册。本地自选图写入 `liveries/local/`，仅允许在 `active_equipped.json` 加载（`trial_override.json` 恒设 `allow_raw = false`）。
+- **端到端防提取与双轨注入 `[V]`**：云端涂装全链路以 `AES-256-GCM` 密文容器 `ALIV1` 落盘（`.aliv`），`livery_hook.c` 仅在内存中解密并经 `AImageDecoder` + `LoadRawTextureData`（回退 `ImageConversion.LoadImage`）构建纹理后即擦除明文字节；同时拦截 `importExportCustomLiveries.ExportLivery` 防止游戏内导出相册。本地自选图以非媒体扩展名 **`.aloc`** 写入 `liveries/local/`（避免 Android 16+/17 `MediaProvider` `isOwnedPhotosEnabled` 对 `.jpg`/`.png` 媒体后缀跨包 FUSE 返回 `EACCES` 并防止系统相册扫出副本；仅允许 `active_equipped.json` 加载，`trial_override.json` 恒设 `allow_raw = false`），并在 `proxy_get_livery` / `match_player_prefs_slot` / `is_driver_helmet_custom` 声明自定义槽位前经 `slot_blob_is_readable()`（GPU 池命中直过，否则 `open(O_RDONLY)` 实测可读）防白模兜底。
 - **跨进程即时切换与 `UnityMain` 运行期场景刷新 `[V]`**：`LiveryStore` 在 `saveEquippedMapLocked`、`installTrialOverride` 及有活跃试用时的 `clearTrialOverride` 后发送 `tools.alamobile.mod.LIVERY_UPDATE` 定向广播，游戏侧 `ConfigReceiver` 经 `NativeBridge.notifyLiveryLiveUpdate()` 触发重同步与 `UnityMain` 刷新；后台切回前台由 `Rewired.InputManager_Base.OnApplicationFocus`（`0x2C70F88`）复检文件指纹（含 `st_ino`）并交 `EventSystem.Update`（`0x3563C48`）按需调度刷新车库/发车格/赛中 7 类组件（详见 [`TECHNICAL_ANALYSIS.md`](../TECHNICAL_ANALYSIS.md) §6），禁止在 `UnityMain` 高频轮询 FUSE `stat()`。
 
 ---
@@ -85,6 +85,7 @@
 - **`[X]` 不比对 `st_ino` 或在 `UnityMain` 每帧轮询 FUSE `stat()`**：原子替换写若碰巧秒级同 `mtime`+同长度会漏刷新，加 `st_ino` 并配合 `ACTION_LIVERY_UPDATE` 广播 + 单次切前台焦点复检即可兼顾零漏检与零卡顿。
 - **`[X]` 在 `isApprovedHistory == true` 时拿更新后的 `liveItems` 当 `old_preview_url` 对比，或审核通过合并时直接删除旧 `preview_key`**：会导致有 `flag_overrides` 的新增槽位（如 `2026 美国特涂` `01a28f71`）与自己撞车误标「替换 | 长按进行对比」且长按无画面变化，或无 `flag_overrides` 的替换槽位（如 `2026 常规涂装` `01a28f70`）误标「新增」并永久丢失历史对比能力。正确做法：仅删大体积旧 `.aliv` `blob_key`，永久保留旧 `256×256` `preview_key` 并固化快照（详见 §5）。
 - **`[X]` 在 `LiveryDownloadsScreen` 更新完单卡后立即按 `hasUpdate` 重排列表**：`LazyListState` 会锚定 `firstVisibleItemKey` 跟随刚更新完的卡片瞬间滚到列表底部；须冻结 `displayOrder`（仅首次加载与下拉刷新重排）。
+- **`[X]` 在 `Android/media/<game_pkg>/liveries/local/` 下以 `.jpg` / `.png` 媒体后缀落盘本地涂装且 `proxy_get_livery` 不校验文件可读性**（2026-12-22 OnePlus PKG110 / Android 17 / ColorOS V17 实证）：AOSP Android 16+ `MediaProvider.shouldBypassFuseRestrictions()` 引入 `isOwnedPhotosEnabled` 照片隔离，模块进程创建的媒体后缀文件即使落在游戏自有 `Android/media/<game_pkg>/` 下，也会因 `MEDIA_TYPE_IMAGE` + `owner_package_name != 游戏包名` 且游戏无 `READ_MEDIA_IMAGES` 被 FUSE 直接返回 `EACCES`；未做可读校验的 `proxy_get_livery` 提前返回 `"ala_*_custom"` 后 `loadSetLivery` 拿不到纹理直接导致全白模与 `SetLivery` 托管异常。现已统一改用非媒体后缀 `.aloc` + `App.syncMailboxAsync` 启动/恢复自动 `copyLocal` 迁移旧图 + `slot_blob_is_readable()` 防白模兜底。
 
 ---
 
@@ -102,3 +103,5 @@
   - **「涂装编辑」与下载车手名同步**：`/v1/liveries/packs/:id/download` 及本地 `DownloadedSlotRecord`/`EquippedSlotRecord` 补齐 `driver_id`/`driver_name`；`LiveryEditScreen.kt`（底栏「涂装编辑」）槽位卡片与弹窗标题改为 `slotDisplayLabel(slotType, driverName)`，缺车手名时按 `packId` 自动 `fetchPackDetail` → `syncPackDriverMeta` 补写本地缓存免重下。
   - **「我的下载」与历史文案**：`LiveryDownloadsScreen.kt` 冻结 `displayOrder` 防重排闪现、补充卡片过渡动画与顶部蓝色满宽「全部更新」；审核/问题历史卡片及详情统一为 `上传者/反馈者 → 提交时间 → 审核人/处理人 → 审核时间/处理时间 → 简介/问题描述/审核备注`；入群欢迎语更新且收到 `"我知道了"` 后直接引用用户该条 `msgID` 回复 `"新人提醒已消除。"`；账号设置 `AccountSettingsScreen.kt` 修正 `daysText` 拼接多余空格。
   - **待验证 `[?]`**：`MEIZU_20` 新装 APK 上目视复核「我的下载」全部更新动画、`LiveryEditScreen` 车手头盔标题、`01a28f70` 四头盔长按对比与 `旧车手 → 新车手`、`01a28f71` 两新增两移除、群内新人欢迎语及 `"新人提醒已消除。"`。
+- **`2026-12-22` 本地涂装 `.aloc` 非媒体后缀与防白模兜底（`1.0.7 Alpha 1 / 107110`） `[V]`**：
+  - 针对 Android 17（OnePlus PKG110 / ColorOS V17）本地选图变全白模问题，已定位为 AOSP Android 16+ `MediaProvider` `isOwnedPhotosEnabled` FUSE 拦截跨包创建的 `.jpg`/`.png` 媒体文件（返回 `EACCES`）。`LiveryStore.equipLocalSlot` 改为落盘 `.aloc`，`App.syncMailboxAsync` 接入 `migrateLegacyLocalExtensions()` 原地新建 `.aloc` 迁移存量，`livery_hook.c` 放行 `.aloc`（兼容旧后缀）、`fopen` 补打 `errno` 并加 `slot_blob_is_readable()` 防白模兜底。`MEIZU_20` 实机验收通过（`1_10_livery_*.aloc` `125ms` 极速解码刷新零报错）；待 Android 17 反馈用户复测确认 `[?]`。
