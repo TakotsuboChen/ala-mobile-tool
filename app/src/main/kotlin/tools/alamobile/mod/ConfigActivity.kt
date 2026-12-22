@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
@@ -43,6 +44,7 @@ import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.theme.LocalDisplayCutoutFixEnabled
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
@@ -138,6 +140,10 @@ class ConfigActivity : ComponentActivity() {
                     LocalEnableFloatingBottomBar provides uiState.enableFloatingBottomBar,
                     LocalEnableFloatingBottomBarBlur provides uiState.enableFloatingBottomBarBlur,
                     LocalEnableNavigationBadge provides uiState.enableNavigationBadge,
+                    // 禁用 miuix 0.9.5 新增的 ProvideDisplayCutoutFix：其在横屏小窗下会从
+                    // WindowManager.currentWindowMetrics 捞出物理横屏挖孔并强行注入小窗 View 树，
+                    // 导致顶栏/内容/底栏整体右移（Flyme 实证 +42dp）。恢复系统原生 WindowInsets。
+                    LocalDisplayCutoutFixEnabled provides false,
                 ) {
                     MiuixTheme(colors = if (darkMode) darkColorScheme() else lightColorScheme()) {
                         PermissionGateScreen()
@@ -167,6 +173,8 @@ class ConfigActivity : ComponentActivity() {
                 LocalEnableFloatingBottomBar provides uiState.enableFloatingBottomBar,
                 LocalEnableFloatingBottomBarBlur provides uiState.enableFloatingBottomBarBlur,
                 LocalEnableNavigationBadge provides uiState.enableNavigationBadge,
+                // 同上：全局禁用 ProvideDisplayCutoutFix，恢复与 v1.0.5 (miuix 0.9.3) 一致的系统原生挖孔派发。
+                LocalDisplayCutoutFixEnabled provides false,
                 tools.alamobile.mod.ui.LocalUiMode provides uiState.uiMode,
                 // 业务配置 VM 提到 Activity 层共享（2026-10-06）：NavEntry 粒度的
                 // ViewModelStoreOwner 会让各页面各拿一份实例，导致跨页状态覆盖 +
@@ -190,10 +198,19 @@ class ConfigActivity : ComponentActivity() {
                         NavSwipeDirection.LeftToRight
                     }
 
+                    // 对齐 miuix 示例（commit 08376108）：多窗/小窗模式不使用物理屏幕大圆角裁切转场。
+                    // 读取 LocalConfiguration.current 确保模式切换时能触发重组。
+                    LocalConfiguration.current
+                    val navCornerRadius = if (this@ConfigActivity.isInMultiWindowMode) {
+                        0.dp
+                    } else {
+                        rememberNavSystemCornerRadius()
+                    }
+
                     val navDisplay = @Composable {
                         NavDisplay(
                             backStack = navigator.backStack,
-                            effects = NavDisplayEffects(cornerClipRadius = rememberNavSystemCornerRadius()),
+                            effects = NavDisplayEffects(cornerClipRadius = navCornerRadius),
                             onBack = { navigator.pop() },
                         ) {
                             entry<Route.Main>(swipeDismiss = swipeDismiss) { mainScreenEntry() }
