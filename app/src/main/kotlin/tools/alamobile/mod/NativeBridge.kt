@@ -929,6 +929,15 @@ object NativeBridge {
         gvLoadTgaPath: Long,
         objDestroy1: Long,
         tex2dApply2: Long,
+        getResolvedTeam: Long,
+        setTeamColors: Long,
+        carsMenuChangeCar: Long,
+        carsMenuRefreshCarName: Long,
+        carsMenuShowDrivers: Long,
+        nameDisplayerShowNameNow: Long,
+        prerunRetrieveNames: Long,
+        driverFaceInitDriver: Long,
+        faceEditorSuitStart: Long,
         mediaDir: String
     ): Boolean
 
@@ -967,6 +976,15 @@ object NativeBridge {
                 gvLoadTgaPath = OffsetTable.GLOBAL_VARIABLES_LOAD_TGA_PATH,
                 objDestroy1 = OffsetTable.UNITY_OBJECT_DESTROY_1,
                 tex2dApply2 = OffsetTable.UNITY_TEXTURE2D_APPLY_2,
+                getResolvedTeam = OffsetTable.ANAGRAPHIC_GET_RESOLVED_TEAM,
+                setTeamColors = OffsetTable.LIVERY_COLOR_MANAGER_SET_TEAM_COLORS,
+                carsMenuChangeCar = OffsetTable.CARS_MENU_HANDLER_CHANGE_CAR,
+                carsMenuRefreshCarName = OffsetTable.CARS_MENU_HANDLER_REFRESH_CAR_NAME,
+                carsMenuShowDrivers = OffsetTable.CARS_MENU_HANDLER_SHOW_DRIVERS_IN_SELECTION,
+                nameDisplayerShowNameNow = OffsetTable.NAME_DISPLAYER_SHOW_NAME_NOW,
+                prerunRetrieveNames = OffsetTable.PRERUN_HANDLER_RETRIEVE_CAR_AND_DRIVER_NAME,
+                driverFaceInitDriver = OffsetTable.DRIVER_FACE_CUSTOMIZATION_INITIALIZE_DRIVER,
+                faceEditorSuitStart = OffsetTable.FACE_EDITOR_SUIT_LOADER_START,
                 mediaDir = mediaDir
             )
         } catch (e: Throwable) {

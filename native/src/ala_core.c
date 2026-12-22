@@ -803,6 +803,11 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
                                                    jlong cls_check_team_colors, jlong smm_assign_materials,
                                                    jlong smm_resize_texture, jlong gv_load_tga_path,
                                                    jlong obj_destroy_1, jlong tex2d_apply_2,
+                                                   jlong get_resolved_team, jlong set_team_colors,
+                                                   jlong cars_menu_change_car, jlong cars_menu_refresh_car_name,
+                                                   jlong cars_menu_show_drivers,
+                                                   jlong name_displayer_show_name_now, jlong prerun_retrieve_names,
+                                                   jlong driver_face_init_driver, jlong face_editor_suit_start,
                                                    jstring media_dir) {
     (void) clazz;
     const char *dir = (media_dir != NULL) ? (*env)->GetStringUTFChars(env, media_dir, NULL) : NULL;
@@ -827,6 +832,15 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
         .global_vars_load_tga_path_offset = (uintptr_t) gv_load_tga_path,
         .unity_object_destroy_1_offset = (uintptr_t) obj_destroy_1,
         .unity_texture2d_apply_2_offset = (uintptr_t) tex2d_apply_2,
+        .anagraphic_get_resolved_team_offset = (uintptr_t) get_resolved_team,
+        .livery_color_mgr_set_team_colors_offset = (uintptr_t) set_team_colors,
+        .cars_menu_change_car_offset = (uintptr_t) cars_menu_change_car,
+        .cars_menu_refresh_car_name_offset = (uintptr_t) cars_menu_refresh_car_name,
+        .cars_menu_show_drivers_offset = (uintptr_t) cars_menu_show_drivers,
+        .name_displayer_show_name_now_offset = (uintptr_t) name_displayer_show_name_now,
+        .prerun_retrieve_names_offset = (uintptr_t) prerun_retrieve_names,
+        .driver_face_init_driver_offset = (uintptr_t) driver_face_init_driver,
+        .face_editor_suit_start_offset = (uintptr_t) face_editor_suit_start,
         .media_dir = dir,
     };
     jboolean ok = livery_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;

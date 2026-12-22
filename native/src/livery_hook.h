@@ -38,6 +38,15 @@ typedef struct {
     uintptr_t global_vars_load_tga_path_offset;
     uintptr_t unity_object_destroy_1_offset;
     uintptr_t unity_texture2d_apply_2_offset;
+    uintptr_t anagraphic_get_resolved_team_offset;
+    uintptr_t livery_color_mgr_set_team_colors_offset;
+    uintptr_t cars_menu_change_car_offset;
+    uintptr_t cars_menu_refresh_car_name_offset;
+    uintptr_t cars_menu_show_drivers_offset;
+    uintptr_t name_displayer_show_name_now_offset;
+    uintptr_t prerun_retrieve_names_offset;
+    uintptr_t driver_face_init_driver_offset;
+    uintptr_t face_editor_suit_start_offset;
     const char *media_dir;
 } livery_hook_config_t;
 

@@ -90,6 +90,7 @@ object LiveryStore {
 
     private const val MAILBOX_ACTIVE_JSON = "liveries/active_equipped.json"
     private const val MAILBOX_TRIAL_JSON = "liveries/trial_override.json"
+    private const val MAILBOX_ACTIVE_SCHEMA_VERSION = 4
 
     private val lock = Any()
     private val _badges = MutableStateFlow(LiveryBadgeCounts())
@@ -698,7 +699,7 @@ object LiveryStore {
         for (it in record.items) {
             val key = LiveryConstants.slotKey(it.era, it.teamId, it.slotType)
             val cur = equipped[key]
-            if (cur != null && !cur.isLocal && (cur.itemId == it.itemId || (cur.packId == record.packId && cur.slotType == it.slotType && cur.teamId == it.teamId))) {
+            if (cur != null && !cur.isLocal && !cur.isStockOverride && (cur.itemId == it.itemId || (cur.packId == record.packId && cur.slotType == it.slotType && cur.teamId == it.teamId))) {
                 equipped[key] = EquippedSlotRecord(
                     era = it.era,
                     teamId = it.teamId,
@@ -714,6 +715,10 @@ object LiveryStore {
                     previewUrl = it.previewUrl,
                     driverId = it.driverId,
                     driverName = it.driverName,
+                    category = it.category.ifBlank { record.category },
+                    seasonYear = it.seasonYear ?: record.seasonYear,
+                    displayTeamId = it.displayTeamId,
+                    displayTeamName = it.displayTeamName,
                 )
                 eqChanged = true
             }
@@ -758,7 +763,7 @@ object LiveryStore {
 
         if (alsoUnequip) {
             val equipped = loadEquippedMap(context).toMutableMap()
-            val keysToRemove = equipped.filterValues { !it.isLocal && it.packId == packId }.keys.toList()
+            val keysToRemove = equipped.filterValues { !it.isLocal && !it.isStockOverride && it.packId == packId }.keys.toList()
             if (keysToRemove.isNotEmpty()) {
                 keysToRemove.forEach { equipped.remove(it) }
                 saveEquippedMapLocked(context, equipped)
@@ -1086,6 +1091,10 @@ object LiveryStore {
             previewUrl = slot.previewUrl,
             driverId = slot.driverId,
             driverName = slot.driverName,
+            category = slot.category,
+            seasonYear = slot.seasonYear,
+            displayTeamId = slot.displayTeamId,
+            displayTeamName = slot.displayTeamName,
         )
         val ok = saveEquippedMapLocked(context, map)
         if (ok && prev != null && prev.isLocal) {
@@ -1094,6 +1103,35 @@ object LiveryStore {
         ok
     }
 
+    /** 将指定槽位设为「原厂默认」（强制显示游戏原厂贴图与原厂队名/引擎/国籍/颜色/车手名，不改游戏存盘）。 */
+    fun equipStockDefault(context: Context, era: Int, teamId: Int, slotType: String): Boolean = synchronized(lock) {
+        val map = loadEquippedMap(context).toMutableMap()
+        val key = LiveryConstants.slotKey(era, teamId, slotType)
+        val prev = map[key]
+        map[key] = EquippedSlotRecord(
+            era = era,
+            teamId = teamId,
+            slotType = slotType,
+            carOrDriverId = LiveryConstants.carOrDriverId(teamId, slotType),
+            paintMetallic = 0,
+            finishMatte = 0,
+            itemId = "stock_${era}_${teamId}_$slotType",
+            packId = "",
+            packTitle = "原厂默认",
+            itemVersion = 0L,
+            blobRelPath = "",
+            previewUrl = "",
+            isLocal = false,
+            isStockOverride = true,
+        )
+        val ok = saveEquippedMapLocked(context, map)
+        if (ok && prev != null && prev.isLocal) {
+            deleteLocalSlotArtifacts(prev)
+        }
+        ok
+    }
+
+    /** 将指定槽位切回默认「不修改」（透传并恢复用户在游戏内自带涂装编辑器的全部配置）。 */
     fun clearSlot(context: Context, era: Int, teamId: Int, slotType: String): Boolean = synchronized(lock) {
         val map = loadEquippedMap(context).toMutableMap()
         val prev = map.remove(LiveryConstants.slotKey(era, teamId, slotType))
@@ -1129,6 +1167,10 @@ object LiveryStore {
                 previewUrl = slot.previewUrl,
                 driverId = slot.driverId,
                 driverName = slot.driverName,
+                category = slot.category.ifBlank { pack.category },
+                seasonYear = slot.seasonYear ?: pack.seasonYear,
+                displayTeamId = slot.displayTeamId,
+                displayTeamName = slot.displayTeamName,
             )
             applied++
         }
@@ -1339,7 +1381,101 @@ object LiveryStore {
 
     // ── 持久化与 JSON 编解码 ──
 
-    /** 将套装详情接口返回的车手姓名元数据补写到本地已下载与已装配缓存（免重下）。 */
+    /**
+     * 将套装详情接口返回的分类、赛季年份、涂装车队与车手元数据补写到本地已下载与已装配缓存（免重下）。
+     */
+    fun syncPackMeta(context: Context, detail: PackDetailResponse): Boolean = synchronized(lock) {
+        val packId = detail.id
+        if (packId.isBlank()) return false
+        val bySlotKey = detail.items.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
+        val downloads = loadDownloads(context).toMutableList()
+        var dlChanged = false
+        for (pi in downloads.indices) {
+            val pack = downloads[pi]
+            if (pack.packId != packId) continue
+            var packChanged = false
+            val newCat = detail.category.ifBlank { pack.category }
+            val newYear = detail.seasonYear ?: pack.seasonYear
+            if (newCat != pack.category || newYear != pack.seasonYear) {
+                packChanged = true
+            }
+            val updatedItems = pack.items.map { item ->
+                val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)]
+                val itemCat = newCat.ifBlank { item.category }
+                val itemYear = newYear ?: item.seasonYear
+                val itemDispId = d?.displayTeamId?.ifBlank { item.displayTeamId } ?: item.displayTeamId
+                val itemDispName = d?.displayTeamName?.ifBlank { item.displayTeamName } ?: item.displayTeamName
+                val itemDrvId = d?.driverId?.ifBlank { item.driverId } ?: item.driverId
+                val itemDrvName = d?.driverName?.ifBlank { item.driverName } ?: item.driverName
+                if (item.category != itemCat ||
+                    item.seasonYear != itemYear ||
+                    item.displayTeamId != itemDispId ||
+                    item.displayTeamName != itemDispName ||
+                    item.driverId != itemDrvId ||
+                    item.driverName != itemDrvName
+                ) {
+                    packChanged = true
+                    item.copy(
+                        category = itemCat,
+                        seasonYear = itemYear,
+                        displayTeamId = itemDispId,
+                        displayTeamName = itemDispName,
+                        driverId = itemDrvId,
+                        driverName = itemDrvName,
+                    )
+                } else {
+                    item
+                }
+            }
+            if (packChanged) {
+                downloads[pi] = pack.copy(
+                    category = newCat,
+                    seasonYear = newYear,
+                    items = updatedItems,
+                )
+                dlChanged = true
+            }
+        }
+        if (dlChanged) {
+            saveDownloadsLocked(context, downloads)
+        }
+
+        val equipped = loadEquippedMap(context).toMutableMap()
+        var eqChanged = false
+        for ((k, rec) in equipped.entries.toList()) {
+            if (rec.isLocal || rec.isStockOverride || rec.packId != packId) continue
+            val d = bySlotKey[k]
+            val newCat = detail.category.ifBlank { rec.category }
+            val newYear = detail.seasonYear ?: rec.seasonYear
+            val newDispId = d?.displayTeamId?.ifBlank { rec.displayTeamId } ?: rec.displayTeamId
+            val newDispName = d?.displayTeamName?.ifBlank { rec.displayTeamName } ?: rec.displayTeamName
+            val newDrvId = d?.driverId?.ifBlank { rec.driverId } ?: rec.driverId
+            val newDrvName = d?.driverName?.ifBlank { rec.driverName } ?: rec.driverName
+            if (rec.category != newCat ||
+                rec.seasonYear != newYear ||
+                rec.displayTeamId != newDispId ||
+                rec.displayTeamName != newDispName ||
+                rec.driverId != newDrvId ||
+                rec.driverName != newDrvName
+            ) {
+                equipped[k] = rec.copy(
+                    category = newCat,
+                    seasonYear = newYear,
+                    displayTeamId = newDispId,
+                    displayTeamName = newDispName,
+                    driverId = newDrvId,
+                    driverName = newDrvName,
+                )
+                eqChanged = true
+            }
+        }
+        if (eqChanged) {
+            saveEquippedMapLocked(context, equipped)
+        }
+        dlChanged || eqChanged
+    }
+
+    /** 兼容旧调用点：仅补写车手/涂装车队元数据。 */
     fun syncPackDriverMeta(context: Context, packId: String, details: List<LiveryItemDetail>): Boolean = synchronized(lock) {
         if (packId.isBlank() || details.isEmpty()) return false
         val bySlotKey = details.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
@@ -1351,9 +1487,18 @@ object LiveryStore {
             var itemsChanged = false
             val updatedItems = pack.items.map { item ->
                 val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)] ?: return@map item
-                if (item.driverId != d.driverId || item.driverName != d.driverName) {
+                if (item.driverId != d.driverId ||
+                    item.driverName != d.driverName ||
+                    item.displayTeamId != d.displayTeamId ||
+                    item.displayTeamName != d.displayTeamName
+                ) {
                     itemsChanged = true
-                    item.copy(driverId = d.driverId, driverName = d.driverName)
+                    item.copy(
+                        driverId = d.driverId,
+                        driverName = d.driverName,
+                        displayTeamId = d.displayTeamId,
+                        displayTeamName = d.displayTeamName,
+                    )
                 } else {
                     item
                 }
@@ -1370,10 +1515,19 @@ object LiveryStore {
         val equipped = loadEquippedMap(context).toMutableMap()
         var eqChanged = false
         for ((k, rec) in equipped.entries.toList()) {
-            if (rec.isLocal || rec.packId != packId) continue
+            if (rec.isLocal || rec.isStockOverride || rec.packId != packId) continue
             val d = bySlotKey[k] ?: continue
-            if (rec.driverId != d.driverId || rec.driverName != d.driverName) {
-                equipped[k] = rec.copy(driverId = d.driverId, driverName = d.driverName)
+            if (rec.driverId != d.driverId ||
+                rec.driverName != d.driverName ||
+                rec.displayTeamId != d.displayTeamId ||
+                rec.displayTeamName != d.displayTeamName
+            ) {
+                equipped[k] = rec.copy(
+                    driverId = d.driverId,
+                    driverName = d.driverName,
+                    displayTeamId = d.displayTeamId,
+                    displayTeamName = d.displayTeamName,
+                )
                 eqChanged = true
             }
         }
@@ -1381,6 +1535,107 @@ object LiveryStore {
             saveEquippedMapLocked(context, equipped)
         }
         dlChanged || eqChanged
+    }
+
+    /**
+     * 离线本地回填：从本地已下载套装继承缺失的 `category`/`seasonYear`/`displayTeamId`/`driverId`，
+     * 并在信箱 `active_equipped.json` 版本低于 [MAILBOX_ACTIVE_SCHEMA_VERSION] 时自动重写并广播，
+     * 使已下载的现存 2023/2026 现实涂装无需重新下载即可立即附带车队英文名/国籍/颜色/引擎与车手信息。
+     */
+    fun backfillLocalAndSyncEquippedMeta(context: Context): Boolean {
+        if (!AllFilesPermission.isGranted()) return false
+        return synchronized(lock) {
+            val downloads = loadDownloads(context)
+            val packById = downloads.associateBy { it.packId }
+            val slotByKey = HashMap<Pair<String, String>, DownloadedSlotRecord>()
+            for (p in downloads) {
+                for (it in p.items) {
+                    slotByKey[p.packId to LiveryConstants.slotKey(it.era, it.teamId, it.slotType)] = it
+                }
+            }
+
+            val equipped = loadEquippedMap(context).toMutableMap()
+            var eqChanged = false
+            for ((k, rec) in equipped.entries.toList()) {
+                if (rec.isLocal || rec.isStockOverride || rec.packId.isBlank()) continue
+                val pack = packById[rec.packId]
+                val dlSlot = slotByKey[rec.packId to k]
+                val newCat = rec.category.ifBlank { dlSlot?.category.orEmpty().ifBlank { pack?.category.orEmpty() } }
+                val newYear = rec.seasonYear ?: dlSlot?.seasonYear ?: pack?.seasonYear
+                val newDispId = rec.displayTeamId.ifBlank { dlSlot?.displayTeamId.orEmpty() }
+                val newDispName = rec.displayTeamName.ifBlank { dlSlot?.displayTeamName.orEmpty() }
+                val newDrvId = rec.driverId.ifBlank { dlSlot?.driverId.orEmpty() }
+                val newDrvName = rec.driverName.ifBlank { dlSlot?.driverName.orEmpty() }
+                if (rec.category != newCat ||
+                    rec.seasonYear != newYear ||
+                    rec.displayTeamId != newDispId ||
+                    rec.displayTeamName != newDispName ||
+                    rec.driverId != newDrvId ||
+                    rec.driverName != newDrvName
+                ) {
+                    equipped[k] = rec.copy(
+                        category = newCat,
+                        seasonYear = newYear,
+                        displayTeamId = newDispId,
+                        displayTeamName = newDispName,
+                        driverId = newDrvId,
+                        driverName = newDrvName,
+                    )
+                    eqChanged = true
+                }
+            }
+
+            val needsSchemaUpgrade = equipped.isNotEmpty() && CrossPkgMailbox.GAME_PACKAGES.any { pkg ->
+                val raw = CrossPkgMailbox.read(pkg, MAILBOX_ACTIVE_JSON) ?: return@any true
+                val ver = runCatching { JSONObject(raw).optInt("schema_ver", 0) }.getOrDefault(0)
+                ver < MAILBOX_ACTIVE_SCHEMA_VERSION
+            }
+
+            if (eqChanged || needsSchemaUpgrade) {
+                val ok = saveEquippedMapLocked(context, equipped)
+                if (ok) {
+                    Logger.i(TAG, "Backfilled & synced livery mailbox metadata (eqChanged=$eqChanged, schemaUpgrade=$needsSchemaUpgrade)")
+                }
+                ok
+            } else {
+                false
+            }
+        }
+    }
+
+    /** 列出已下载/已装配但仍缺历史涂装车队 ID 或头盔车手 ID 的现实套装 ID，供静默拉详情补齐（免重下）。 */
+    fun collectPacksNeedingRemoteMeta(context: Context): List<String> = synchronized(lock) {
+        val ids = LinkedHashSet<String>()
+        val downloads = loadDownloads(context)
+        for (p in downloads) {
+            if (p.packId.isBlank()) continue
+            val isReal = LiveryHistoryCatalog.isRealCategory(p.category)
+            if (p.category.isBlank()) {
+                ids.add(p.packId)
+                continue
+            }
+            if (!isReal) continue
+            val needsSplit = LiveryHistoryCatalog.needsDisplayTeamSplit(p.category, p.seasonYear)
+            val missing = p.items.any { it ->
+                (needsSplit && it.slotType == LiveryConstants.SLOT_LIVERY && it.displayTeamId.isBlank()) ||
+                    ((it.slotType == LiveryConstants.SLOT_HELMET_1 || it.slotType == LiveryConstants.SLOT_HELMET_2) && it.driverId.isBlank())
+            }
+            if (missing) ids.add(p.packId)
+        }
+        for (rec in loadEquippedMap(context).values) {
+            if (rec.isLocal || rec.isStockOverride || rec.packId.isBlank()) continue
+            if (rec.category.isBlank()) {
+                ids.add(rec.packId)
+                continue
+            }
+            if (!LiveryHistoryCatalog.isRealCategory(rec.category)) continue
+            val needsSplit = LiveryHistoryCatalog.needsDisplayTeamSplit(rec.category, rec.seasonYear)
+            val missingTeam = needsSplit && rec.slotType == LiveryConstants.SLOT_LIVERY && rec.displayTeamId.isBlank()
+            val missingDriver = (rec.slotType == LiveryConstants.SLOT_HELMET_1 || rec.slotType == LiveryConstants.SLOT_HELMET_2) &&
+                rec.driverId.isBlank()
+            if (missingTeam || missingDriver) ids.add(rec.packId)
+        }
+        ids.toList()
     }
 
     private fun saveDownloadsLocked(context: Context, list: List<DownloadedPackRecord>) {
@@ -1409,6 +1664,12 @@ object LiveryStore {
                         put("preview_url", it.previewUrl)
                         if (it.driverId.isNotBlank()) put("driver_id", it.driverId)
                         if (it.driverName.isNotBlank()) put("driver_name", it.driverName)
+                        val effCat = it.category.ifBlank { p.category }
+                        val effYear = it.seasonYear ?: p.seasonYear
+                        if (effCat.isNotBlank()) put("category", effCat)
+                        if (effYear != null) put("season_year", effYear)
+                        if (it.displayTeamId.isNotBlank()) put("display_team_id", it.displayTeamId)
+                        if (it.displayTeamName.isNotBlank()) put("display_team_name", it.displayTeamName)
                     }
                 )
             }
@@ -1453,26 +1714,22 @@ object LiveryStore {
                     put("blob_rel_path", rec.blobRelPath)
                     put("preview_url", rec.previewUrl)
                     put("is_local", rec.isLocal)
+                    put("is_stock_override", rec.isStockOverride)
                     put("local_file_name", rec.localFileName)
                     if (rec.driverId.isNotBlank()) put("driver_id", rec.driverId)
                     if (rec.driverName.isNotBlank()) put("driver_name", rec.driverName)
+                    if (rec.category.isNotBlank()) put("category", rec.category)
+                    if (rec.seasonYear != null) put("season_year", rec.seasonYear)
+                    if (rec.displayTeamId.isNotBlank()) put("display_team_id", rec.displayTeamId)
+                    if (rec.displayTeamName.isNotBlank()) put("display_team_name", rec.displayTeamName)
                 }
             )
-            mailboxArr.put(
-                JSONObject().apply {
-                    put("era", rec.era)
-                    put("team_id", rec.teamId)
-                    put("slot_type", rec.slotType)
-                    put("car_or_driver_id", rec.carOrDriverId)
-                    put("paint_metallic", rec.paintMetallic)
-                    put("finish_matte", rec.finishMatte)
-                    put("blob_rel", rec.blobRelPath)
-                }
-            )
+            mailboxArr.put(buildMailboxSlotJson(context, rec))
         }
         writeAtomicLocal(File(context.filesDir, EQUIPPED_FILE), arr.toString())
 
         val mailboxPayload = JSONObject().apply {
+            put("schema_ver", MAILBOX_ACTIVE_SCHEMA_VERSION)
             put("updated_at", System.currentTimeMillis())
             put("items", mailboxArr)
         }.toString()
@@ -1488,6 +1745,53 @@ object LiveryStore {
         return syncOk
     }
 
+    internal fun buildMailboxSlotJson(context: Context?, rec: EquippedSlotRecord): JSONObject =
+        JSONObject().apply {
+            put("era", rec.era)
+            put("team_id", rec.teamId)
+            put("slot_type", rec.slotType)
+            put("car_or_driver_id", rec.carOrDriverId)
+            if (rec.isStockOverride) {
+                put("mode", "stock")
+            } else {
+                put("mode", "custom")
+                put("paint_metallic", rec.paintMetallic)
+                put("finish_matte", rec.finishMatte)
+                put("blob_rel", rec.blobRelPath)
+                if (!rec.isLocal) {
+                    if (rec.slotType == LiveryConstants.SLOT_LIVERY) {
+                        val meta = LiveryHistoryCatalog.resolveTeamGameMeta(
+                            context = context,
+                            category = rec.category,
+                            seasonYear = rec.seasonYear,
+                            modelTeamId = rec.teamId,
+                            displayTeamId = rec.displayTeamId,
+                        )
+                        if (meta != null) {
+                            put("team_en_name", meta.enName)
+                            if (meta.engineName.isNotBlank()) put("engine_name", meta.engineName)
+                            if (meta.nationality.isNotBlank()) put("team_nat", meta.nationality)
+                            if (meta.primaryColor.isNotBlank()) put("primary_color", meta.primaryColor)
+                            if (meta.secondaryColor.isNotBlank()) put("secondary_color", meta.secondaryColor)
+                        }
+                    } else if (rec.slotType == LiveryConstants.SLOT_HELMET_1 || rec.slotType == LiveryConstants.SLOT_HELMET_2) {
+                        val meta = LiveryHistoryCatalog.resolveDriverGameMeta(
+                            context = context,
+                            category = rec.category,
+                            driverId = rec.driverId,
+                        )
+                        if (meta != null) {
+                            put("driver_first", meta.firstName)
+                            put("driver_last", meta.lastName)
+                            put("driver_short", meta.shortName)
+                            if (meta.nationality.isNotBlank()) put("driver_nat", meta.nationality)
+                            if (meta.familyFirst) put("driver_family_first", 1)
+                        }
+                    }
+                }
+            }
+        }
+
     private fun writeAtomicLocal(target: File, content: String) {
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, target.name + ".tmp")
@@ -1502,9 +1806,13 @@ object LiveryStore {
         if (obj == null) return null
         val packId = obj.optString("pack_id", "")
         if (packId.isBlank()) return null
+        val packCategory = if (obj.isNull("category")) "" else obj.optString("category", "")
+        val packYear = if (obj.isNull("season_year")) null else obj.optInt("season_year")
         val itemsArr = obj.optJSONArray("items") ?: JSONArray()
         val items = (0 until itemsArr.length()).mapNotNull { i ->
             val it = itemsArr.optJSONObject(i) ?: return@mapNotNull null
+            val itemCat = if (it.isNull("category")) "" else it.optString("category", "")
+            val itemYear = if (it.isNull("season_year")) null else it.optInt("season_year")
             DownloadedSlotRecord(
                 itemId = it.optString("item_id", ""),
                 packId = packId,
@@ -1525,15 +1833,19 @@ object LiveryStore {
                 previewUrl = it.optString("preview_url", ""),
                 driverId = if (it.isNull("driver_id")) "" else it.optString("driver_id", ""),
                 driverName = if (it.isNull("driver_name")) "" else it.optString("driver_name", ""),
+                category = itemCat.ifBlank { packCategory },
+                seasonYear = itemYear ?: packYear,
+                displayTeamId = if (it.isNull("display_team_id")) "" else it.optString("display_team_id", ""),
+                displayTeamName = if (it.isNull("display_team_name")) "" else it.optString("display_team_name", ""),
             )
         }
         return DownloadedPackRecord(
             packId = packId,
             title = obj.optString("title", ""),
-            category = obj.optString("category", ""),
+            category = packCategory,
             packKind = obj.optString("pack_kind", ""),
             era = if (obj.isNull("era")) null else obj.optInt("era"),
-            seasonYear = if (obj.isNull("season_year")) null else obj.optInt("season_year"),
+            seasonYear = packYear,
             coverUrl = obj.optString("cover_url", ""),
             downloadedVersion = obj.optLong("downloaded_version", 1L),
             remoteVersion = obj.optLong("remote_version", obj.optLong("downloaded_version", 1L)),
@@ -1562,9 +1874,14 @@ object LiveryStore {
             blobRelPath = optCleanString("blob_rel_path"),
             previewUrl = optCleanString("preview_url"),
             isLocal = obj.optBoolean("is_local", false),
+            isStockOverride = obj.optBoolean("is_stock_override", false),
             localFileName = optCleanString("local_file_name"),
             driverId = optCleanString("driver_id"),
             driverName = optCleanString("driver_name"),
+            category = optCleanString("category"),
+            seasonYear = if (obj.isNull("season_year") || !obj.has("season_year")) null else obj.optInt("season_year"),
+            displayTeamId = optCleanString("display_team_id"),
+            displayTeamName = optCleanString("display_team_name"),
         )
     }
 }

@@ -182,12 +182,12 @@ fun LiveryEditEraScreen(era: Int) {
     var localBusy by remember { mutableStateOf(false) }
     val driverMetaCheckedPacks = remember { mutableSetOf<String>() }
 
-    suspend fun ensureDriverMetaForPack(packId: String) {
+    suspend fun ensureMetaForPack(packId: String) {
         if (packId.isBlank() || !driverMetaCheckedPacks.add(packId)) return
         val res = withContext(Dispatchers.IO) { LiveryClient.fetchPackDetail(packId, context = context) }
         if (res is LiveryClient.Result.Ok) {
             withContext(Dispatchers.IO) {
-                LiveryStore.syncPackDriverMeta(context, packId, res.data.items)
+                LiveryStore.syncPackMeta(context, res.data)
             }
         }
     }
@@ -197,20 +197,14 @@ fun LiveryEditEraScreen(era: Int) {
     }
 
     LaunchedEffect(era) {
+        withContext(Dispatchers.IO) { LiveryStore.backfillLocalAndSyncEquippedMeta(context) }
         val loaded = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
         equippedMap = loaded
-        val missingPackIds = loaded.values
-            .filter {
-                !it.isLocal &&
-                    it.era == era &&
-                    (it.slotType == LiveryConstants.SLOT_HELMET_1 || it.slotType == LiveryConstants.SLOT_HELMET_2) &&
-                    it.driverName.isBlank() &&
-                    it.packId.isNotBlank()
-            }
-            .map { it.packId }
-            .distinct()
+        val missingPackIds = withContext(Dispatchers.IO) {
+            LiveryStore.collectPacksNeedingRemoteMeta(context)
+        }
         if (missingPackIds.isNotEmpty()) {
-            missingPackIds.forEach { pid -> ensureDriverMetaForPack(pid) }
+            missingPackIds.forEach { pid -> ensureMetaForPack(pid) }
             equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
         }
     }
@@ -368,7 +362,7 @@ fun LiveryEditEraScreen(era: Int) {
                         }
 
                         BasicComponent(
-                            title = "原厂默认",
+                            title = "不修改（保留你原本在游戏内自行配置的涂装）",
                             endActions = {
                                 if (currentEquipped == null) {
                                     Icon(Icons.Rounded.Check, contentDescription = null, tint = colorScheme.primary)
@@ -392,8 +386,36 @@ fun LiveryEditEraScreen(era: Int) {
                             },
                         )
 
+                        BasicComponent(
+                            title = "原厂默认",
+                            endActions = {
+                                if (currentEquipped?.isStockOverride == true) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = colorScheme.primary)
+                                }
+                            },
+                            onClick = {
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        LiveryStore.equipStockDefault(context, target.team.era, target.team.teamId, target.slotType)
+                                    }
+                                    reloadState()
+                                    dialogShow = false
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            "写入游戏目录失败，请确认所有文件访问权限",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            },
+                        )
+
                         slotCandidates.forEach { cand ->
-                            val selected = currentEquipped != null && !currentEquipped.isLocal && currentEquipped.itemId == cand.itemId
+                            val selected = currentEquipped != null &&
+                                !currentEquipped.isLocal &&
+                                !currentEquipped.isStockOverride &&
+                                currentEquipped.itemId == cand.itemId
                             BasicComponent(
                                 title = cand.packTitle,
                                 endActions = {
@@ -406,10 +428,15 @@ fun LiveryEditEraScreen(era: Int) {
                                         val ok = withContext(Dispatchers.IO) {
                                             LiveryStore.equipSlot(context, cand)
                                         }
-                                        if (ok && cand.driverName.isBlank() &&
-                                            (cand.slotType == LiveryConstants.SLOT_HELMET_1 || cand.slotType == LiveryConstants.SLOT_HELMET_2)
+                                        if (ok && cand.packId.isNotBlank() &&
+                                            ((cand.driverId.isBlank() &&
+                                                (cand.slotType == LiveryConstants.SLOT_HELMET_1 || cand.slotType == LiveryConstants.SLOT_HELMET_2)) ||
+                                                cand.category.isBlank() ||
+                                                (cand.slotType == LiveryConstants.SLOT_LIVERY &&
+                                                    cand.displayTeamId.isBlank() &&
+                                                    tools.alamobile.mod.livery.LiveryHistoryCatalog.needsDisplayTeamSplit(cand.category, cand.seasonYear)))
                                         ) {
-                                            ensureDriverMetaForPack(cand.packId)
+                                            ensureMetaForPack(cand.packId)
                                         }
                                         reloadState()
                                         dialogShow = false
@@ -469,7 +496,7 @@ private fun LiveryEditSlotGridCell(
                 .background(colorScheme.secondaryContainer),
             contentAlignment = Alignment.Center,
         ) {
-            if (equipped != null) {
+            if (equipped != null && !equipped.isStockOverride) {
                 if (equipped.isLocal) {
                     LiveryLocalPreviewImage(
                         filePath = equipped.previewUrl,
@@ -508,7 +535,7 @@ private fun LiveryEditSlotGridCell(
                     slotType = slotType,
                     modifier = Modifier.fillMaxSize(),
                     cornerRadius = 12.dp,
-                    contentDescription = "原厂默认",
+                    contentDescription = if (equipped?.isStockOverride == true) "原厂默认" else "不修改",
                 )
             }
         }
@@ -523,7 +550,7 @@ private fun LiveryEditSlotGridCell(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = equipped?.displayTitle ?: "原厂默认",
+                text = equipped?.displayTitle ?: "不修改",
                 fontSize = 12.5.sp,
                 color = if (equipped != null) colorScheme.onSurface else colorScheme.onSurfaceVariantSummary,
                 maxLines = 1,

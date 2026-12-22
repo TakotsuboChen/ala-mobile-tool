@@ -24,6 +24,9 @@ class App : Application() {
             Thread(r, "ala-mailbox-sync").apply { isDaemon = true }
         }
 
+        /** 进程内已尝试静默拉详情补齐元数据的涂装包 ID，避免每次 ON_RESUME 重复请求。 */
+        private val remoteMetaSyncedPackIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
         /**
          * 异步按需把模块端已有登录态与配置同步到跨包信箱（`/sdcard/Android/media/<pkg>/`）。
          *
@@ -49,6 +52,21 @@ class App : Application() {
                     tools.alamobile.mod.livery.LiveryStore.migrateLegacyLocalExtensions(appCtx)
                 } catch (e: Throwable) {
                     Logger.w(TAG, "syncMailboxAsync: migrateLegacyLocalExtensions failed: ${e.message}")
+                }
+                try {
+                    tools.alamobile.mod.livery.LiveryStore.backfillLocalAndSyncEquippedMeta(appCtx)
+                    val pending = tools.alamobile.mod.livery.LiveryStore.collectPacksNeedingRemoteMeta(appCtx)
+                    for (packId in pending) {
+                        if (!remoteMetaSyncedPackIds.add(packId)) continue
+                        val res = tools.alamobile.mod.livery.LiveryClient.fetchPackDetail(packId, context = appCtx)
+                        if (res is tools.alamobile.mod.livery.LiveryClient.Result.Ok) {
+                            tools.alamobile.mod.livery.LiveryStore.syncPackMeta(appCtx, res.data)
+                        } else {
+                            remoteMetaSyncedPackIds.remove(packId)
+                        }
+                    }
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "syncMailboxAsync: livery meta backfill failed: ${e.message}")
                 }
             }
         }

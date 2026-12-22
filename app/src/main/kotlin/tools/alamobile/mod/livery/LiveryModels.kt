@@ -595,6 +595,10 @@ data class DownloadedSlotRecord(
     val previewUrl: String,
     val driverId: String = "",
     val driverName: String = "",
+    val category: String = "",
+    val seasonYear: Int? = null,
+    val displayTeamId: String = "",
+    val displayTeamName: String = "",
 )
 
 data class DownloadedPackRecord(
@@ -626,10 +630,19 @@ data class EquippedSlotRecord(
     val blobRelPath: String,
     val previewUrl: String,
     val isLocal: Boolean = false,
+    val isStockOverride: Boolean = false,
     val localFileName: String = "",
     val driverId: String = "",
     val driverName: String = "",
+    val category: String = "",
+    val seasonYear: Int? = null,
+    val displayTeamId: String = "",
+    val displayTeamName: String = "",
 ) {
     val displayTitle: String
-        get() = if (isLocal) "（本地）${localFileName.ifBlank { "本地图片" }}" else packTitle
+        get() = when {
+            isStockOverride -> "原厂默认"
+            isLocal -> "（本地）${localFileName.ifBlank { "本地图片" }}"
+            else -> packTitle
+        }
 }

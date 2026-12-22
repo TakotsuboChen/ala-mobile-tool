@@ -1112,6 +1112,10 @@ object LiveryClient {
                     previewUrl = o.optString("preview_url", ""),
                     driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
                     driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
+                    category = category,
+                    seasonYear = year,
+                    displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+                    displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
                 )
                 completedProgress++
                 onProgress(completedProgress, total)
@@ -1166,6 +1170,10 @@ object LiveryClient {
                                     previewUrl = o.optString("preview_url", ""),
                                     driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
                                     driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
+                                    category = category,
+                                    seasonYear = year,
+                                    displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+                                    displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
                                 )
                                 Triple(slotIdx, rec, null)
                             }
