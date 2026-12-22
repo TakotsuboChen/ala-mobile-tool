@@ -92,6 +92,9 @@ class ConfigActivity : ComponentActivity() {
             }
             LaunchedEffect(resumeTick) {
                 allFilesGranted = AllFilesPermission.isGranted()
+                if (allFilesGranted) {
+                    App.syncMailboxAsync(applicationContext)
+                }
             }
 
             val darkMode = when (uiState.colorMode) {

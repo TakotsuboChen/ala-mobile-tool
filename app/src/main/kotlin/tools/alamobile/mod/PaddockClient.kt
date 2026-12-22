@@ -450,18 +450,42 @@ object PaddockClient {
     fun peekContext(): Context? = appContext
 
     /**
-     * 模块 App 侧：把已恢复的登录态补写回跨包信箱（[App.onServiceBind] 兜底调用）。
+     * 模块 App 侧：把已恢复的登录态按需补写回跨包信箱（[App.syncMailbox] 调用）。
      *
-     * 动机（2026-09-14 实机）：信箱是游戏进程登录态的权威通道，但它的唯一写点在
-     * [saveAuth]/[clearAuth]。若信箱曾在旧版逻辑下被清空（如游戏进程误触发的
-     * fresh-install 清理），此后模块 App 仅 daemon 仍有 token、信箱一直是空的——
-     * 游戏进程"存在即权威"看到空 token 就否决 daemon，登录态被单方面压掉。
-     * 模块 App 冷启动时（本地文件有 token）补一次信箱，与 daemon flush 同一时机，
-     * 把两侧重新对齐。写的是"有 token"版本；token 为空时 no-op（不覆盖权威"已登出"）。
+     * 动机（2026-09-14 / 2026-12-22 实机）：
+     * - ColorOS 等国产 ROM 默认拦截游戏进程经 `ConfigProvider` 冷拉起未在后台存活的模块进程
+     *   （`Unknown authority tools.alamobile.mod.config`），此时跨包信箱是游戏侧唯一可达通道；
+     * - 若用户从老版升级、或卸载重装游戏（清空 `/sdcard/Android/media/<pkg>/` 与游戏私有缓存）、
+     *   或旧版信箱曾被清空，但模块端仍处于已登录态且用户未重新点击登录，信箱会一直缺失
+     *   `paddock_auth.json`，导致游戏门控误判「未登录」。
+     * - 模块冷启与 `ON_RESUME`（含刚授完 AFA 返回）时按需对齐：仅当模块进程持有非空 token、
+     *   已获 AFA 权限，且信箱缺失或 token 内容不一致时才原子补写；已一致时零磁盘写、零刷屏；
+     *   token 为空时 no-op（绝不覆盖权威"已登出"）。
      */
     fun flushAuthToMailbox() {
-        val t = authToken ?: return
-        writeAuthMailbox(JSONObject().put("token", t).toString())
+        val ctx = appContext ?: return
+        if (isGameProcess(ctx)) return
+        if (!tools.alamobile.mod.util.AllFilesPermission.isGranted()) return
+        val t = authToken?.takeIf { it.isNotBlank() } ?: return
+        val payload = JSONObject().put("token", t).toString()
+        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+            val existingToken = try {
+                val f = CrossPkgMailbox.file(pkg, CrossPkgMailbox.AUTH_FILE)
+                if (f.isFile) {
+                    JSONObject(f.readText()).optString("token", "").takeIf { it.isNotEmpty() }
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+            if (existingToken == t) continue
+            if (CrossPkgMailbox.writeAtomic(pkg, CrossPkgMailbox.AUTH_FILE, payload)) {
+                Logger.log(
+                    Log.INFO,
+                    TAG,
+                    "flushAuthToMailbox: synced auth to $pkg/${CrossPkgMailbox.AUTH_FILE} (${payload.length}B)"
+                )
+            }
+        }
     }
 
     /**

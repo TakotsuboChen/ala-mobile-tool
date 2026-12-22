@@ -1119,6 +1119,58 @@ object ModConfig {
     }
 
     /**
+     * 模块 App 侧：把 `filesDir/ala_tool_config.json` 按需同步到跨包信箱（[App.syncMailbox] 调用）。
+     *
+     * 场景：卸载重装共存版游戏（清空 `/sdcard/Android/media/<pkg>/`）或首次授完 AFA 后，
+     * 若用户未再次修改配置，在 ColorOS 拦截 `ConfigProvider` 的机型上游戏会读不到配置而回落默认值。
+     * 仅在信箱缺失/为空或信箱 `saved_at` 落后于模块本地 `saved_at` 时原样原子补写，
+     * **不刷新 `saved_at`**，保持时间戳新鲜度仲裁语义不变。
+     */
+    fun flushToMailbox(context: Context) {
+        if (context.packageName != tools.alamobile.mod.BuildConfig.APPLICATION_ID) return
+        if (!tools.alamobile.mod.util.AllFilesPermission.isGranted()) return
+        val localFile = File(context.filesDir, FILE_NAME)
+        if (!localFile.isFile) return
+        val localJson = try {
+            localFile.readText().takeIf { it.isNotBlank() }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "flushToMailbox: read local config failed: ${e.message}")
+            null
+        } ?: return
+        val localTs = try {
+            JSONObject(localJson).optLong(KEY_SAVED_AT, 0L)
+        } catch (_: Throwable) {
+            0L
+        }
+        for (pkg in GAME_PACKAGES) {
+            val mailboxFile = CrossPkgMailbox.file(pkg, FILE_NAME)
+            val needSync = if (!mailboxFile.isFile) {
+                true
+            } else {
+                val mailboxJson = try {
+                    mailboxFile.readText()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (mailboxJson.isBlank()) {
+                    true
+                } else {
+                    val mailboxTs = try {
+                        JSONObject(mailboxJson).optLong(KEY_SAVED_AT, 0L)
+                    } catch (_: Throwable) {
+                        -1L
+                    }
+                    mailboxTs < localTs
+                }
+            }
+            if (!needSync) continue
+            if (CrossPkgMailbox.writeAtomic(pkg, FILE_NAME, localJson)) {
+                Logger.i(TAG, "flushToMailbox: synced config to $pkg/$FILE_NAME (${localJson.length}B, ts=$localTs)")
+            }
+        }
+    }
+
+    /**
      * Saves a single overlay position into the existing config without
      * touching other keys. Safe to call from the target game process.
      *
