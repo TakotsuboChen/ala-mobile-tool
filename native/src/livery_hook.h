@@ -47,6 +47,8 @@ typedef struct {
     uintptr_t prerun_retrieve_names_offset;
     uintptr_t driver_face_init_driver_offset;
     uintptr_t face_editor_suit_start_offset;
+    uintptr_t standings_populate_offset;
+    uintptr_t local_mp_select_driver_offset;
     const char *media_dir;
 } livery_hook_config_t;
 

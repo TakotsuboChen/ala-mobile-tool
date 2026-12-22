@@ -455,7 +455,7 @@ private fun activationCardVisual(
             desc = "Ala Mobile Pro ${displayGameVersion(state.versionName)}",
         )
         ActivationCardState.NotInstalled -> {
-            val msg = "请安装 Ala Mobile Pro $expectedVersion"
+            val msg = "请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion"
             ActivationCardVisual(
                 bgColor = yellowBg,
                 titleColor = primaryText,
@@ -468,7 +468,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.GameOutdated -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，请更新至 Fix $SUPPORTED_COEX_FIX"
+            val msg = "当前 ${displayGameVersion(state.versionName)}，请前往 QQ 群文件下载 Fix $SUPPORTED_COEX_FIX"
             ActivationCardVisual(
                 bgColor = yellowBg,
                 titleColor = primaryText,
@@ -481,7 +481,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.ModuleOutdated -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，请更新模块"
+            val msg = "当前 ${displayGameVersion(state.versionName)}，请前往 QQ 群文件下载最新 Ala Mobile Tool"
             ActivationCardVisual(
                 bgColor = yellowBg,
                 titleColor = primaryText,
@@ -494,7 +494,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.NotAdapted -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，仅支持 $expectedVersion"
+            val msg = "当前 ${displayGameVersion(state.versionName)}，仅支持 $expectedVersion，请前往 QQ 群文件下载"
             ActivationCardVisual(
                 bgColor = redBg,
                 titleColor = primaryText,
@@ -507,7 +507,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.IncompatibleFramework -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，非配套内置 NPatch $SUPPORTED_NPATCH_VERSION_CODE"
+            val msg = "当前 ${displayGameVersion(state.versionName)}，非配套内置 NPatch $SUPPORTED_NPATCH_VERSION_CODE，请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion"
             ActivationCardVisual(
                 bgColor = redBg,
                 titleColor = primaryText,

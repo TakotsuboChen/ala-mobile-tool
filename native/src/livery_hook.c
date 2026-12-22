@@ -202,6 +202,14 @@ static void (*g_driver_face_init_orig)(void *self, void *podium_driver, int32_t 
 static void *g_face_editor_suit_start_stub = NULL;
 static void (*g_face_editor_suit_start_orig)(void *self, void *mi) = NULL;
 
+static void *g_standings_populate_stub = NULL;
+static void (*g_standings_populate_orig)(void *self, int32_t standing_type, void *standing_entries,
+                                         void *back_action, void *next_action, void *session_name,
+                                         void *mi) = NULL;
+
+static void *g_local_mp_select_driver_stub = NULL;
+static void (*g_local_mp_select_driver_orig)(void *self, int32_t driver_index, void *mi) = NULL;
+
 static _Thread_local int g_family_first_swap_depth = 0;
 
 static bool ensure_unity_scene_api(void);
@@ -209,6 +217,8 @@ static void write_obj_field(void *obj, int32_t off, void *val);
 static void *read_obj_field(void *obj, int32_t off);
 static bool invoke_checked(const char *tag, void *mi, void *obj, void **args, void **out_ret);
 static bool unity_is_alive(void *obj);
+static void apply_podium_name_font_style(void *driver_face_mgr, int32_t driver_id, int32_t final_pos);
+static void apply_standings_name_font_styles(void *standings_mgr, int32_t standing_type);
 
 static atomic_bool     g_refresh_pending = false;
 static atomic_bool     g_focus_check_pending = false;
@@ -2941,10 +2951,7 @@ static void proxy_set_team_colors(int32_t team_id, uint32_t color1, uint32_t col
     g_set_team_colors_orig(team_id, color1, color2, mi);
 }
 
-static bool has_matching_family_first_driver(void *rdd) {
-    if (rdd == NULL) return false;
-    void *fn_str = *(void **) ((uint8_t *) rdd + 0x10);
-    void *ln_str = *(void **) ((uint8_t *) rdd + 0x18);
+static bool is_matching_family_first_pair(void *fn_str, void *ln_str) {
     if (fn_str == NULL || ln_str == NULL) return false;
     char fn[64], ln[64];
     if (!il2cpp_string_to_utf8(fn_str, fn, sizeof(fn)) ||
@@ -2965,6 +2972,11 @@ static bool has_matching_family_first_driver(void *rdd) {
     }
     pthread_mutex_unlock(&g_lock);
     return match;
+}
+
+static bool has_matching_family_first_driver(void *rdd) {
+    if (rdd == NULL) return false;
+    return is_matching_family_first_pair(read_obj_field(rdd, 0x10), read_obj_field(rdd, 0x18));
 }
 
 static void proxy_cars_menu_change_car(void *self, int32_t direction, void *mi) {
@@ -3021,12 +3033,69 @@ static void proxy_driver_face_init(void *self, void *podium_driver, int32_t driv
     g_family_first_swap_depth++;
     g_driver_face_init_orig(self, podium_driver, driver_id, final_pos, mi);
     g_family_first_swap_depth--;
+    apply_podium_name_font_style(self, driver_id, final_pos);
 }
 
 static void proxy_face_editor_suit_start(void *self, void *mi) {
     g_family_first_swap_depth++;
     g_face_editor_suit_start_orig(self, mi);
     g_family_first_swap_depth--;
+}
+
+static void proxy_local_mp_select_driver(void *self, int32_t driver_index, void *mi) {
+    g_family_first_swap_depth++;
+    g_local_mp_select_driver_orig(self, driver_index, mi);
+    g_family_first_swap_depth--;
+}
+
+// StandingsManager.PopulateStandings is the single UI entry point for all 5 standings/results screens
+// (raceResults=0, qualiResults=1, driversStandings=2, exhibitionResults=4). Temporarily swap
+// StandingEntry.firstName (+0x20) / lastName (+0x28) for family-first drivers, then restore for idempotency.
+static void proxy_standings_populate(void *self, int32_t standing_type, void *standing_entries,
+                                     void *back_action, void *next_action, void *session_name,
+                                     void *mi) {
+    typedef struct {
+        void *entry;
+        void *orig_first;
+        void *orig_last;
+    } swapped_entry_t;
+
+    swapped_entry_t swapped[64];
+    size_t swapped_cnt = 0;
+
+    if (standing_entries != NULL &&
+        (standing_type == 0 || standing_type == 1 || standing_type == 2 || standing_type == 4) &&
+        ensure_il2cpp_exports() && g_array_length != NULL) {
+        uintptr_t len = g_array_length(standing_entries);
+        if (len > 0 && len <= 256) {
+            void **items = (void **) ((uint8_t *) standing_entries + IL2CPP_ARRAY_DATA_OFF);
+            for (uintptr_t i = 0; i < len && swapped_cnt < 64; i++) {
+                void *entry = items[i];
+                if (entry == NULL) continue;
+                void *fn = read_obj_field(entry, 0x20);
+                void *ln = read_obj_field(entry, 0x28);
+                if (is_matching_family_first_pair(fn, ln)) {
+                    write_obj_field(entry, 0x20, ln);
+                    write_obj_field(entry, 0x28, fn);
+                    swapped[swapped_cnt].entry = entry;
+                    swapped[swapped_cnt].orig_first = fn;
+                    swapped[swapped_cnt].orig_last = ln;
+                    swapped_cnt++;
+                }
+            }
+        }
+    }
+
+    g_standings_populate_orig(self, standing_type, standing_entries, back_action, next_action, session_name, mi);
+
+    for (size_t i = 0; i < swapped_cnt; i++) {
+        write_obj_field(swapped[i].entry, 0x20, swapped[i].orig_first);
+        write_obj_field(swapped[i].entry, 0x28, swapped[i].orig_last);
+    }
+
+    if (standing_type == 0 || standing_type == 1 || standing_type == 2 || standing_type == 4) {
+        apply_standings_name_font_styles(self, standing_type);
+    }
 }
 
 static void proxy_name_displayer_show(void *self, void *driver_def, uint8_t left, void *mi) {
@@ -3099,6 +3168,10 @@ static struct {
     void    *save_load_cls;
     void    *game_db_cls;
     void    *cars_menu_cls;
+    void    *tmp_text_cls;
+    void    *standing_ui_entry_cls;
+    void    *standings_mgr_cls;
+    void    *driver_face_mgr_cls;
 
     void    *obj_find_objects_mi;
     void    *obj_destroy_mi;
@@ -3111,6 +3184,11 @@ static struct {
     void    *comp_get_in_parent_mi;
     void    *tr_get_euler_mi;
     void    *tr_set_euler_mi;
+    void    *tr_get_child_count_mi;
+    void    *tr_get_child_mi;
+    void    *tmp_get_font_style_mi;
+    void    *tmp_set_font_style_mi;
+    void    *tmp_get_text_mi;
     void    *ren_get_shared_mat_mi;
     void    *ren_set_shared_mat_mi;
     void    *ren_get_mat_mi;
@@ -3159,6 +3237,11 @@ static struct {
     int32_t  off_cm_cust_tex;
     int32_t  off_cm_switch_helmet;
     int32_t  off_cd_current_driver;
+    int32_t  off_sue_first_txt;
+    int32_t  off_sue_last_txt;
+    int32_t  off_sm_scroll_content;
+    int32_t  off_dfm_first_names;
+    int32_t  off_dfm_last_names;
 
     void    *fld_gv_race_mode;
     void    *fld_gv_current_driver;
@@ -3182,6 +3265,7 @@ static struct {
     uint32_t type_rlc_gch;
     uint32_t type_sch_gch;
     uint32_t type_cmh_gch;
+    uint32_t type_sue_gch;
 } g_u = { .off_cls_car_def = -1, .off_du_current_team = -1, .off_du_drivers_bodies = -1,
           .off_ec_driver_num = -1, .off_ec_helmets = -1, .off_ec_custom_suit = -1, .off_ec_custom_helmet = -1,
           .off_da_custom_suit = -1, .off_da_custom_helmet = -1,
@@ -3190,7 +3274,8 @@ static struct {
           .off_sch_std_helmet = -1, .off_sch_cust_helmet = -1, .off_sch_switch_helmet = -1, .off_sch_cust_tex = -1,
           .off_cm_safety_car = -1, .off_cm_car_number = -1, .off_cm_playercar = -1,
           .off_cm_helmet_go = -1, .off_cm_cust_tex = -1, .off_cm_switch_helmet = -1,
-          .off_cd_current_driver = -1 };
+          .off_cd_current_driver = -1, .off_sue_first_txt = -1, .off_sue_last_txt = -1,
+          .off_sm_scroll_content = -1, .off_dfm_first_names = -1, .off_dfm_last_names = -1 };
 
 static void *find_method_exact(void *klass, const char *name, int argc,
                                void *param0_cls, void *param1_cls) {
@@ -3312,6 +3397,10 @@ static bool ensure_unity_scene_api(void) {
         if (!g_u.save_load_cls)     g_u.save_load_cls     = g_class_from_name(img, "", "SaveLoadManager");
         if (!g_u.game_db_cls)       g_u.game_db_cls       = g_class_from_name(img, "", "GameDatabase");
         if (!g_u.cars_menu_cls)     g_u.cars_menu_cls     = g_class_from_name(img, "", "CarsMenuHandler");
+        if (!g_u.tmp_text_cls)      g_u.tmp_text_cls      = g_class_from_name(img, "TMPro", "TMP_Text");
+        if (!g_u.standing_ui_entry_cls) g_u.standing_ui_entry_cls = g_class_from_name(img, "", "StandingUIEntry");
+        if (!g_u.standings_mgr_cls) g_u.standings_mgr_cls = g_class_from_name(img, "", "StandingsManager");
+        if (!g_u.driver_face_mgr_cls) g_u.driver_face_mgr_cls = g_class_from_name(img, "", "DriverFaceCustomizationManager");
     }
 
     if (!g_u.type_cls || !g_u.string_cls || !g_u.obj_cls || !g_u.go_cls || !g_u.comp_cls ||
@@ -3332,6 +3421,8 @@ static bool ensure_unity_scene_api(void) {
     g_u.comp_get_in_parent_mi = find_method_exact(g_u.comp_cls, "GetComponentInParent", 2, g_u.type_cls, NULL);
     g_u.tr_get_euler_mi       = find_method_exact(g_u.tr_cls, "get_localEulerAngles", 0, NULL, NULL);
     g_u.tr_set_euler_mi       = find_method_exact(g_u.tr_cls, "set_localEulerAngles", 1, NULL, NULL);
+    g_u.tr_get_child_count_mi = find_method_exact(g_u.tr_cls, "get_childCount", 0, NULL, NULL);
+    g_u.tr_get_child_mi       = find_method_exact(g_u.tr_cls, "GetChild", 1, NULL, NULL);
     g_u.ren_get_shared_mat_mi = find_method_exact(g_u.ren_cls, "get_sharedMaterial", 0, NULL, NULL);
     g_u.ren_set_shared_mat_mi = find_method_exact(g_u.ren_cls, "set_sharedMaterial", 1, g_u.mat_cls, NULL);
     g_u.ren_get_mat_mi        = find_method_exact(g_u.ren_cls, "get_material", 0, NULL, NULL);
@@ -3404,6 +3495,22 @@ static bool ensure_unity_scene_api(void) {
     if (g_u.cars_menu_cls) {
         g_u.cmh_refresh_name_mi = find_method_exact(g_u.cars_menu_cls, "RefreshCarName", 0, NULL, NULL);
     }
+    if (g_u.tmp_text_cls) {
+        g_u.tmp_get_font_style_mi = find_method_exact(g_u.tmp_text_cls, "get_fontStyle", 0, NULL, NULL);
+        g_u.tmp_set_font_style_mi = find_method_exact(g_u.tmp_text_cls, "set_fontStyle", 1, NULL, NULL);
+        g_u.tmp_get_text_mi       = find_method_exact(g_u.tmp_text_cls, "get_text", 0, NULL, NULL);
+    }
+    if (g_u.standing_ui_entry_cls) {
+        g_u.off_sue_first_txt = find_field_offset(g_u.standing_ui_entry_cls, "firstNameTxt");
+        g_u.off_sue_last_txt  = find_field_offset(g_u.standing_ui_entry_cls, "lastNameTxt");
+    }
+    if (g_u.standings_mgr_cls) {
+        g_u.off_sm_scroll_content = find_field_offset(g_u.standings_mgr_cls, "scrollContent");
+    }
+    if (g_u.driver_face_mgr_cls) {
+        g_u.off_dfm_first_names = find_field_offset(g_u.driver_face_mgr_cls, "driversFirstNames");
+        g_u.off_dfm_last_names  = find_field_offset(g_u.driver_face_mgr_cls, "driversLastNames");
+    }
 
     g_u.str_main_tex1_gch   = pin_string_literal("_MainTex1");
     g_u.str_bump_map1_gch   = pin_string_literal("_BumpMap1");
@@ -3422,6 +3529,7 @@ static bool ensure_unity_scene_api(void) {
     g_u.type_rlc_gch        = pin_type_object(g_u.rlc_cls);
     g_u.type_sch_gch        = pin_type_object(g_u.set_helmet_cls);
     g_u.type_cmh_gch        = pin_type_object(g_u.cars_menu_cls);
+    g_u.type_sue_gch        = pin_type_object(g_u.standing_ui_entry_cls);
 
     g_u.attempted = true;
     g_u.ready = g_u.obj_find_objects_mi && g_u.obj_destroy_mi && g_u.obj_op_implicit_mi &&
@@ -3522,6 +3630,123 @@ static void *go_get_component(void *go, uint32_t type_gch) {
     void *ret = NULL;
     if (!invoke_checked("GetComponent", g_u.go_get_component_mi, go, args, &ret)) return NULL;
     return ret;
+}
+
+// Keep surname emphasis (UpperCase=0x10 on Podium, Bold=0x01 on Standings) paired with the surname slot:
+// family_first=true puts emphasis on first_tmp (e.g. "ZHOU" / "Guanyu", bold "Zhou" / normal "Guanyu"),
+// family_first=false keeps emphasis on last_tmp (e.g. "Charles" / "LECLERC"). Strictly idempotent.
+static bool apply_tmp_name_font_style(void *first_tmp, void *last_tmp, bool family_first) {
+    if (first_tmp == NULL || last_tmp == NULL) return false;
+    if (!ensure_unity_scene_api() ||
+        g_u.tmp_get_font_style_mi == NULL || g_u.tmp_set_font_style_mi == NULL) {
+        return false;
+    }
+    void *r1 = NULL, *r2 = NULL;
+    if (!invoke_checked("TMP.get_fontStyle(1)", g_u.tmp_get_font_style_mi, first_tmp, NULL, &r1) || r1 == NULL) {
+        return false;
+    }
+    if (!invoke_checked("TMP.get_fontStyle(2)", g_u.tmp_get_font_style_mi, last_tmp, NULL, &r2) || r2 == NULL) {
+        return false;
+    }
+    int32_t s1 = *(const int32_t *) g_object_unbox(r1);
+    int32_t s2 = *(const int32_t *) g_object_unbox(r2);
+    // TMPro.FontStyles: Bold=0x01, UpperCase=0x10, SmallCaps=0x20
+    const int32_t EMPHASIS_MASK = 0x01 | 0x10 | 0x20;
+    bool need_swap = family_first
+        ? ((s2 & EMPHASIS_MASK) != 0 && (s1 & EMPHASIS_MASK) == 0)
+        : ((s1 & EMPHASIS_MASK) != 0 && (s2 & EMPHASIS_MASK) == 0);
+    if (!need_swap) return false;
+
+    void *a1[1] = { &s2 };
+    void *a2[1] = { &s1 };
+    invoke_checked("TMP.set_fontStyle(1)", g_u.tmp_set_font_style_mi, first_tmp, a1, NULL);
+    invoke_checked("TMP.set_fontStyle(2)", g_u.tmp_set_font_style_mi, last_tmp,  a2, NULL);
+    return true;
+}
+
+static void apply_podium_name_font_style(void *driver_face_mgr, int32_t driver_id, int32_t final_pos) {
+    if (driver_face_mgr == NULL || final_pos < 0) return;
+    if (!ensure_unity_scene_api() || g_array_length == NULL) return;
+
+    livery_slot_t hslot;
+    char hdir[512];
+    slot_mode_t hmode = find_slot_state(SLOT_KIND_HELMET, driver_id, &hslot, hdir, sizeof(hdir));
+    bool ff = (hmode == SLOT_MODE_CUSTOM && hslot.has_driver_meta &&
+               hslot.driver_family_first && slot_blob_is_readable(hdir, &hslot));
+
+    int32_t off_first = (g_u.off_dfm_first_names >= 0) ? g_u.off_dfm_first_names : 0x38;
+    int32_t off_last  = (g_u.off_dfm_last_names  >= 0) ? g_u.off_dfm_last_names  : 0x40;
+    void *arr_first = read_obj_field(driver_face_mgr, off_first);
+    void *arr_last  = read_obj_field(driver_face_mgr, off_last);
+    if (arr_first == NULL || arr_last == NULL) return;
+
+    uintptr_t n1 = g_array_length(arr_first);
+    uintptr_t n2 = g_array_length(arr_last);
+    if ((uintptr_t) final_pos >= n1 || (uintptr_t) final_pos >= n2) return;
+
+    void *first_tmp = ((void **) ((uint8_t *) arr_first + IL2CPP_ARRAY_DATA_OFF))[final_pos];
+    void *last_tmp  = ((void **) ((uint8_t *) arr_last  + IL2CPP_ARRAY_DATA_OFF))[final_pos];
+    if (apply_tmp_name_font_style(first_tmp, last_tmp, ff)) {
+        NLOGI("livery: podium fontStyle swapped (pos=%d driver=%d family_first=%d)",
+              final_pos, driver_id, ff ? 1 : 0);
+    }
+}
+
+static void apply_standings_name_font_styles(void *standings_mgr, int32_t standing_type) {
+    if (standings_mgr == NULL) return;
+    if (!ensure_unity_scene_api() ||
+        g_u.tr_get_child_count_mi == NULL || g_u.tr_get_child_mi == NULL ||
+        g_u.tmp_get_text_mi == NULL || g_u.type_sue_gch == 0) {
+        return;
+    }
+
+    int32_t off_scroll = (g_u.off_sm_scroll_content >= 0) ? g_u.off_sm_scroll_content : 0x28;
+    int32_t off_first  = (g_u.off_sue_first_txt >= 0) ? g_u.off_sue_first_txt : 0x28;
+    int32_t off_last   = (g_u.off_sue_last_txt  >= 0) ? g_u.off_sue_last_txt  : 0x38;
+
+    void *scroll_tr = read_obj_field(standings_mgr, off_scroll);
+    if (!unity_is_alive(scroll_tr)) return;
+
+    void *cnt_boxed = NULL;
+    if (!invoke_checked("Transform.get_childCount", g_u.tr_get_child_count_mi, scroll_tr, NULL, &cnt_boxed) ||
+        cnt_boxed == NULL) {
+        return;
+    }
+    int32_t child_cnt = *(const int32_t *) g_object_unbox(cnt_boxed);
+    if (child_cnt <= 0 || child_cnt > 256) return;
+
+    int32_t styled_cnt = 0;
+    for (int32_t i = 0; i < child_cnt; i++) {
+        void *idx_args[1] = { &i };
+        void *child_tr = NULL;
+        if (!invoke_checked("Transform.GetChild", g_u.tr_get_child_mi, scroll_tr, idx_args, &child_tr) ||
+            child_tr == NULL) {
+            continue;
+        }
+        void *child_go = comp_get_gameobject(child_tr);
+        if (child_go == NULL) continue;
+        void *sue = go_get_component(child_go, g_u.type_sue_gch);
+        if (sue == NULL) continue;
+
+        void *first_tmp = read_obj_field(sue, off_first);
+        void *last_tmp  = read_obj_field(sue, off_last);
+        if (first_tmp == NULL || last_tmp == NULL) continue;
+
+        void *first_str = NULL, *last_str = NULL;
+        if (!invoke_checked("TMP.get_text(1)", g_u.tmp_get_text_mi, first_tmp, NULL, &first_str) ||
+            !invoke_checked("TMP.get_text(2)", g_u.tmp_get_text_mi, last_tmp,  NULL, &last_str)) {
+            continue;
+        }
+        // Swapped family-first entries hold surname in firstNameTxt and given name in lastNameTxt
+        bool is_ff = is_matching_family_first_pair(last_str, first_str);
+        if (apply_tmp_name_font_style(first_tmp, last_tmp, is_ff)) {
+            styled_cnt++;
+        }
+    }
+    if (styled_cnt > 0) {
+        NLOGI("livery: standings fontStyle updated (type=%d children=%d styled=%d)",
+              standing_type, child_cnt, styled_cnt);
+    }
 }
 
 static void go_set_active(void *go, bool active) {
@@ -4341,6 +4566,12 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
     install_one(base, cfg->face_editor_suit_start_offset,
                 (void *) proxy_face_editor_suit_start, (void **) &g_face_editor_suit_start_orig,
                 &g_face_editor_suit_start_stub, "livery.FaceEditorSuitStart");
+    install_one(base, cfg->standings_populate_offset,
+                (void *) proxy_standings_populate, (void **) &g_standings_populate_orig,
+                &g_standings_populate_stub, "livery.StandingsPopulate");
+    install_one(base, cfg->local_mp_select_driver_offset,
+                (void *) proxy_local_mp_select_driver, (void **) &g_local_mp_select_driver_orig,
+                &g_local_mp_select_driver_stub, "livery.LocalMpSelectDriver");
 
     g_hooks_installed = true;
     g_force_reload = true;

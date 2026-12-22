@@ -37,6 +37,7 @@ add_library(
     src/crash_hook.c
     src/aliv_crypto.c
     src/livery_hook.c
+    src/race_length_hook.c
 )
 
 find_library(log-lib log)

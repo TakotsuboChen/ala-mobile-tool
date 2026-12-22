@@ -70,10 +70,12 @@ const val SUPPORTED_VERSION_CODE = 200155
  * - **精确相等 = 4**（2026-12-20）：`Ala Mobile Pro 8.1.0 Fix 4`（Beta 2 `200153`）
  *   （打包时自动拉取并全量内置最新 CDN DLC、清理官包未引用旧 bundle、原地修补 `libil2cpp.so`
  *   消除全部启动期 DLC 联网检查与 PlayerPrefs 门槛、并去除 Unity 原生开屏）。
- * - **精确相等 = 5**（2026-12-21）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 5`（8.1.0 正式版 `200155`）
+ * - **精确相等 = 5**（2026-12-21）：`Ala Mobile Pro 8.1.0 Fix 5`（8.1.0 正式版 `200155`）
  *   （基于 8.1.0 正式版重建，同步离线内置最新 CDN DLC、极速纯白冷启与零清单直载 NPatch 875）。
+ * - **精确相等 = 6**（2026-12-23）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 6`（8.1.0 正式版 `200155`）
+ *   （修复内置 NPatch 875 启动早期 `NPatch-LogFlusher` 与 `libc.__openat` inline hook 并发竞态 `SIGILL`）。
  */
-const val SUPPORTED_COEX_FIX = 5
+const val SUPPORTED_COEX_FIX = 6
 
 // 8.0.4 (200146) 与 8.0.6 (200150) 的 offsets 已不再匹配 8.1.0 的 libil2cpp.so。
 // 当前实现只支持一个版本（8.1.0），旧版本用户会收到 unsupported 警告。

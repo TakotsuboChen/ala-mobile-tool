@@ -854,6 +854,43 @@ object NativeBridge {
         try { setPauseMenuActive(active) } catch (e: Throwable) { Logger.w(TAG, "setPauseMenuActive failed", e) }
     }
 
+    /** 游戏内「设置 → 玩法 → 比赛长度」注入 "1 laps" 选项（默认开启）。 */
+    @JvmStatic
+    external fun initRaceLength(
+        settingsAwake: Long,
+        settingsLoadMenu: Long,
+        settingsAcceptValues: Long,
+        getRaceLengthSetting: Long,
+        standingsLogicAwake: Long,
+        prerunSetCorrectLabel: Long,
+        prerunCheckChangedLaps: Long,
+        ddGetOptions: Long,
+        ddSetValue: Long,
+        ddRefreshShown: Long
+    ): Boolean
+
+    @JvmStatic
+    fun initRaceLengthSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initRaceLength(
+                settingsAwake = OffsetTable.SETTINGS_HANDLER_AWAKE,
+                settingsLoadMenu = OffsetTable.SETTINGS_HANDLER_LOAD_SETTINGS_TO_MENU,
+                settingsAcceptValues = OffsetTable.SETTINGS_HANDLER_ACCEPT_NEW_VALUES,
+                getRaceLengthSetting = OffsetTable.GLOBAL_VARIABLES_GET_RACE_LENGTH_SETTING,
+                standingsLogicAwake = OffsetTable.STANDINGS_LOGIC_AWAKE,
+                prerunSetCorrectLabel = OffsetTable.PRERUN_HANDLER_SET_CORRECT_LABEL,
+                prerunCheckChangedLaps = OffsetTable.PRERUN_HANDLER_CHECK_FOR_CHANGED_LAPS,
+                ddGetOptions = OffsetTable.TMP_DROPDOWN_GET_OPTIONS,
+                ddSetValue = OffsetTable.TMP_DROPDOWN_SET_VALUE,
+                ddRefreshShown = OffsetTable.TMP_DROPDOWN_REFRESH_SHOWN_VALUE
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initRaceLength failed", e)
+            false
+        }
+    }
+
     /**
      * 解除最大转向角度限制 hooks 安装安全包装。native 不可用 / 加载失败时静默降级 ——
      * 等价于功能不生效（游戏照常按车速限角），不影响游戏。
@@ -938,6 +975,8 @@ object NativeBridge {
         prerunRetrieveNames: Long,
         driverFaceInitDriver: Long,
         faceEditorSuitStart: Long,
+        standingsPopulate: Long,
+        localMpSelectDriver: Long,
         mediaDir: String
     ): Boolean
 
@@ -985,6 +1024,8 @@ object NativeBridge {
                 prerunRetrieveNames = OffsetTable.PRERUN_HANDLER_RETRIEVE_CAR_AND_DRIVER_NAME,
                 driverFaceInitDriver = OffsetTable.DRIVER_FACE_CUSTOMIZATION_INITIALIZE_DRIVER,
                 faceEditorSuitStart = OffsetTable.FACE_EDITOR_SUIT_LOADER_START,
+                standingsPopulate = OffsetTable.STANDINGS_MANAGER_POPULATE_STANDINGS,
+                localMpSelectDriver = OffsetTable.LOCAL_MULTIPLAYER_SELECT_DRIVER,
                 mediaDir = mediaDir
             )
         } catch (e: Throwable) {

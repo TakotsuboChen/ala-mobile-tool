@@ -782,6 +782,8 @@ class AlaMobileModule : XposedModule() {
                 }
                 val liveryReady = NativeBridge.initLiveriesSafe(mediaDir)
                 logX(Log.INFO, TAG, "Early livery hooks installed (ready=$liveryReady, dir=$mediaDir)")
+                val raceLenReady = NativeBridge.initRaceLengthSafe()
+                logX(Log.INFO, TAG, "Early race-length 1-lap hooks installed (ready=$raceLenReady)")
             } else {
                 logX(Log.ERROR, TAG, "Early livery hooks: NativeBridge not available after forceLoad")
             }
@@ -1185,6 +1187,7 @@ class AlaMobileModule : XposedModule() {
                             val mediaDir = Logger.gameMediaDir(ctx).absolutePath
                             NativeBridge.initLiveriesSafe(mediaDir)
                             NativeBridge.refreshLiveriesSafe(mediaDir)
+                            NativeBridge.initRaceLengthSafe()
                             logX(Log.INFO, TAG, "Livery mediaDir synced: $mediaDir")
                         } catch (e: Throwable) {
                             logX(Log.WARN, TAG, "Livery mediaDir sync failed: ${e.message}")

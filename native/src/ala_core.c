@@ -21,6 +21,7 @@
 #include "lap_hook.h"
 #include "crash_hook.h"
 #include "livery_hook.h"
+#include "race_length_hook.h"
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -808,6 +809,7 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
                                                    jlong cars_menu_show_drivers,
                                                    jlong name_displayer_show_name_now, jlong prerun_retrieve_names,
                                                    jlong driver_face_init_driver, jlong face_editor_suit_start,
+                                                   jlong standings_populate, jlong local_mp_select_driver,
                                                    jstring media_dir) {
     (void) clazz;
     const char *dir = (media_dir != NULL) ? (*env)->GetStringUTFChars(env, media_dir, NULL) : NULL;
@@ -841,6 +843,8 @@ Java_tools_alamobile_mod_NativeBridge_initLiveries(JNIEnv *env, jclass clazz,
         .prerun_retrieve_names_offset = (uintptr_t) prerun_retrieve_names,
         .driver_face_init_driver_offset = (uintptr_t) driver_face_init_driver,
         .face_editor_suit_start_offset = (uintptr_t) face_editor_suit_start,
+        .standings_populate_offset = (uintptr_t) standings_populate,
+        .local_mp_select_driver_offset = (uintptr_t) local_mp_select_driver,
         .media_dir = dir,
     };
     jboolean ok = livery_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
@@ -931,4 +935,34 @@ Java_tools_alamobile_mod_NativeBridge_setPauseMenuActive(JNIEnv *env, jclass cla
     (void) env;
     (void) clazz;
     pause_menu_set_active(active == JNI_TRUE);
+}
+
+// 游戏内「设置 → 玩法 → 比赛长度」注入 "1 laps" 选项（默认开启）。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initRaceLength(JNIEnv *env, jclass clazz,
+                                                     jlong settings_awake,
+                                                     jlong settings_load_menu,
+                                                     jlong settings_accept_values,
+                                                     jlong get_race_length_setting,
+                                                     jlong standings_logic_awake,
+                                                     jlong prerun_set_correct_label,
+                                                     jlong prerun_check_changed_laps,
+                                                     jlong dd_get_options,
+                                                     jlong dd_set_value,
+                                                     jlong dd_refresh_shown) {
+    (void) env;
+    (void) clazz;
+    race_length_hook_config_t cfg = {
+        .settings_handler_awake_offset = (uintptr_t) settings_awake,
+        .settings_handler_load_menu_offset = (uintptr_t) settings_load_menu,
+        .settings_handler_accept_values_offset = (uintptr_t) settings_accept_values,
+        .global_vars_get_race_length_offset = (uintptr_t) get_race_length_setting,
+        .standings_logic_awake_offset = (uintptr_t) standings_logic_awake,
+        .prerun_set_correct_label_offset = (uintptr_t) prerun_set_correct_label,
+        .prerun_check_changed_laps_offset = (uintptr_t) prerun_check_changed_laps,
+        .tmp_dropdown_get_options_offset = (uintptr_t) dd_get_options,
+        .tmp_dropdown_set_value_offset = (uintptr_t) dd_set_value,
+        .tmp_dropdown_refresh_shown_offset = (uintptr_t) dd_refresh_shown,
+    };
+    return race_length_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }
