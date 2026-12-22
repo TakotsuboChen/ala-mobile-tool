@@ -864,3 +864,46 @@ NPatch 850（`NPatchVersionGate.kt:62`）。版本维度全部满足 ⇒ 不是�
 ### 17.5 待验证 [?]
 
 - **[?]** 外置 LSPosed `7954` 共存设备（如反馈用户 Xiaomi `M2105K81AC` / Android 17）安装 `1.0.6 Beta 2` + `8.1.0 Fix 3` 后确认管理器列表已消失、无误弹窗及无双注入（依赖用户反馈）。
+
+---
+
+## 18. Bug G：`NPatch-LogFlusher` 与 `libc.__openat` inline hook 启动竞态 SIGILL（2026-12-23，`8.1.0 Fix 6`）
+
+### 18.1 结论（发现）
+
+- 在定制内置 `NPatch 875`（`Ala Mobile Pro 8.1.0 Fix 5` 及更早）中，`LSPApplication.createLoadedApkWithContext()` 在配置加载阶段即启动了 `NPatch-LogFlusher` 后台文件写盘线程，而此时 `SigBypass.doSigBypass()` 尚未安装完 `libc.__openat` inline hook；当 `NPatch-LogFlusher` 打开 `/sdcard/Android/media/<pkg>/npatch/log/YYYYMMDD.log`（`FileOutputStream.<init>` → `libc.__openat`）恰好撞上主线程 `bypass_sig.cpp` 对 `__openat` 执行 `HookInline` 指令覆写窗口时，ARM64 执行流踩到半写/已改写的指令字直接触发 **`Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)` 于 `libc.so (__openat+12)`**，表现为「冷启动偶发闪退（首次重装后进主菜单前闪退，再次启动恢复正常）」`[V]`。
+- 在 `XposedLogPrinter.java` 引入 `FLUSHER_ALLOWED` 门闩（默认 `false`，早期日志暂存内存 `LOG_QUEUE` 不启写盘线程）并在 `LSPApplication.java` `SigBypass.doSigBypass()` 返回后调用 `XposedLogPrinter.allowFlusherStart()` 放行，可彻底消除该竞态（`Ala Mobile Pro 8.1.0 Fix 6` 实机连续 4 次冷启动 0 崩溃，且 `npatch/log/20261223.log` 正常落盘）`[V]`。
+
+### 18.2 依据（研究与实测证据）
+
+- **实机崩溃现场（`MEIZU_20` / Android 16，`8.1.0 Fix 5`，2026-12-23）** `[V]`：
+  - `tombstone` / `logcat -b crash`：`pid=18925, tid=18951 (NPatch-LogFlush)`，`Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)`，fault addr 落于 `/apex/com.android.runtime/lib64/bionic/libc.so (__openat+12)`；
+  - Java/Native 栈：`XposedLogPrinter.drainLogLoop` → `java.io.FileOutputStream.<init>` → `libcore.io.Linux.open` → `libc.__openat+12`。
+- **源码竞态链对照（`references/NPatch` `builtin-alamobile`）** `[V]`：
+  - `LSPApplication.java:476-477` 在 `createLoadedApkWithContext()` 中先调 `configureOutputLogging()` + `logInfo("Loaded patch config ...")`，`XposedLogPrinter.log()` 立刻 `ensureWorkerStarted()` 拉起后台线程 `NPatch-LogFlusher` 并触发首次 `FileOutputStream` → `__openat`；
+  - 主线程直到 `LSPApplication.java:349` 才执行 `SigBypass.doSigBypass(context, config.lspConfig.sigBypassLevel, config.hideLibs)` → `bypass_sig.cpp:1694` 对 `libc.__openat` 执行 `HookInline`；
+  - 两者跨线程无任何同步屏障，首次安装或冷启时序下极易在 `__openat+12` 发生指令修补竞态。
+- **修复后压测（`MEIZU_20`，`Ala Mobile Pro 8.1.0 Fix 6` + `Ala Mobile Tool 1.0.7 Alpha 1`）** `[V]`：
+  - 连续 4 次冷启动（第 1 次含完整 `:npatch_splash` 缓存重建 `28s`，第 2/3/4 次热缓存冷启分别为 `8s` / `8s` / `7s`），4/4 次 `crashes=0`、`splash_alive=none`，`npatch/log/20261223.log`（`58 KB`）完整落盘含早期 `Loaded patch config` 缓冲日志。
+
+### 18.3 实现（固化）
+
+- `references/NPatch/patch-loader/src/main/java/top/nkbe/npatch/loader/XposedLogPrinter.java`：
+  - 新增 `private static final AtomicBoolean FLUSHER_ALLOWED = new AtomicBoolean(false);`；
+  - `ensureWorkerStarted()` 首行检查 `if (!FLUSHER_ALLOWED.get()) return;`（放行前的日志照常写入 `MAX_QUEUE_CAPACITY = 2048` 的 `LOG_QUEUE` 不丢失）；
+  - 新增 `public static void allowFlusherStart()` 置位 `FLUSHER_ALLOWED` 并调用 `ensureWorkerStarted()`。
+- `references/NPatch/patch-loader/src/main/java/top/nkbe/npatch/loader/LSPApplication.java`：
+  - 在 `SigBypass.doSigBypass(context, config.lspConfig.sigBypassLevel, config.hideLibs);` 之后紧接调用 `XposedLogPrinter.allowFlusherStart();`（L351）。
+- 产物与门控同步：
+  - 重编 `references/NPatch/out/release/jar-v1.1.0-875-release.jar`，离线验证 `loader.bin` 命中 `allowFlusherStart`；
+  - 打包并直签 `安装包/游戏/Ala Mobile Pro 8.1.0 Fix 6.apk`（同步顶层 `安装包/Ala Mobile Pro 8.1.0 Fix 6.apk`，`versionName = "8.1.0 Fix 6"` / `versionCode = 200155`，SHA-256 `fc53cf6f...a44b1ce`，证书 SHA-256 `b3720382...3a57`）；
+  - 模块同步更新 `VersionGate.SUPPORTED_COEX_FIX = 6`。
+
+### 18.4 已否决的方案 [X]
+
+- **[X] 启动期直接允许 `NPatch-LogFlusher` 在 `SigBypass.doSigBypass()` 之前执行 `FileOutputStream` 写盘**：与 `bypass_sig.cpp` `HookInline(__openat)` 并发修改同一 `libc` 函数序言，触发 `SIGILL (ILL_ILLOPC)` 于 `__openat+12`。不要再试。
+- **[X] 直接关闭 `config.outputLog` 规避竞态**：会丧失启动期框架诊断日志（`LogExporter` 依赖 `npatch/log/` 排查未注入与冷启崩溃现场），不如门闩延迟启动既零丢日志又彻底消竞态。
+
+### 18.5 待验证 [?]
+
+- **[?]** `NPatch-Sweep`（`LSPApplication.java:482`）在 `SigBypass.doSigBypass()` 前同样会并发访问缓存目录文件系统；本次实测 4/4 次冷启未见 `NPatch-Sweep` 触发 `SIGILL`，若后续大盘仍见非 `NPatch-LogFlusher` 线程在 `libc.__openat` 报 `SIGILL`，需将 `NPatch-Sweep` 同样延后至 `SigBypass.doSigBypass()` 之后再启动（依赖后续远端崩溃反馈）。

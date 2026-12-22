@@ -1480,8 +1480,17 @@ loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()      [RVA 0x17EFFF8]
 2. **运行期读取漏斗 vs 编辑器持久化隔离 `[V]`**：
    - 所有车库 UI、赛前界面、积分榜与赛道内车队/车手名称、引擎名、国籍与 3 字母简写均汇聚至单一入口 **`AnagraphicCustomizationManager.GetResolvedTeam(teamId)`**（`0x17B6B60`；`GetResolvedTeamFromDriverId` 与 `GetResolvedDriverFromDriverId` 均内部转调它），返回 `ResolvedTeamData`（`+0x18 teamName`、`+0x20 engineName`、`+0x28 nationality`、`+0x30 driver1`、`+0x38 driver2`）与 `ResolvedDriverData`（四字段独立：`+0x10 firstName`、`+0x18 lastName`、`+0x20 shortName`、`+0x28 nationality`）。
    - 游戏内置车队/车手编辑器（`editCarsNamesHandler.Start` / `UpdateTeam`）走独立路径 **`GetTeamCustomization`**（`0x17B802C`）读写用户持久化 `CustomDatabase`。因此只拦截 `GetResolvedTeam`（并在强制原厂模式从 `GameDatabase.Instance.GetTeamById(teamId)` 还原原始数据）即可在不污染用户存档的前提下动态覆写全部展示文本。
-3. **`CarsMenuHandler` 全名与选车手按钮双消费陷阱 `[V]`**：`CarsMenuHandler.ChangeCar`（`0x17C8C7C`）与 `CarsMenuHandler.RefreshCarName`（`0x17C929C`）在同一方法内先以 `firstName + " " + lastName` 拼接全名，随后直接把 `rdd.lastName` 传入 **`CarsMenuHandler.ShowTheDriversInSelection(drvOne, drvTwo)`**（`0x17C962C`）设置车手选择按钮文案；若为姓前名后车手（如 `Zhou Guanyu`）在全名上下文临时交换 `firstName`/`lastName`，必须同步拦截 `ShowTheDriversInSelection` 将按钮参数映回姓氏（`"Zhou"`）。另 `NameDisplayer.ShowNameNow`（`0x181DE24`）、`prerunHandler.retrieveCarAndDriverName`（`0x1AA1B14`）、`DriverFaceCustomizationManager.InitializeDriver`（`0x17D3280`）、`FaceEditorSuitLoader.Start`（`0x1AC9788`）四处亦为全名拼接上下文。
-4. **国旗精灵与 TMP 字体约束 `[V]`**：`datapack.unity3d :: country` 与 `data.unity3d` `ResourceManager` 共提供 **266 面**小写 ISO2 `flags/<iso2>` 精灵（覆盖全部 F1 历史车队与车手国籍）；游戏内置 TMP 字体图集对非 ASCII 拉丁变音字符（如 `Pérez`/`Hülkenberg`/`Räikkönen`）缺字或渲染严重失真，且车手 UI 布局要求严格两段 `FirstName LastName`（纯可打印 ASCII `0x20..0x7E`）。
+3. **全游戏 47 处 `GetResolved*` 调用分类与 11 处全名上下文 `[V]`**：全 `.so` 调用图扫描实证 `AnagraphicCustomizationManager.GetResolved*` 共 47 处调用方，其中 16 处仅读 `shortName`（`ZHO`）、9 处仅读 `lastName`（`Zhou`）、11 处展示全名（`firstName + lastName`）：
+   - `CarsMenuHandler.ChangeCar`（`0x17C8C7C`）与 `CarsMenuHandler.RefreshCarName`（`0x17C929C`）在同一方法内先以 `firstName + " " + lastName` 拼接全名，随后直接把 `rdd.lastName` 传入 **`CarsMenuHandler.ShowTheDriversInSelection(drvOne, drvTwo)`**（`0x17C962C`）设置车手选择按钮文案；若为姓前名后车手（如 `Zhou Guanyu`）在全名上下文临时交换 `firstName`/`lastName`，必须同步拦截 `ShowTheDriversInSelection` 将按钮参数映回姓氏（`"Zhou"`）。
+   - 赛后/排位/锦标赛全部 5 处积分榜（`ResultsHandler.Start`、`ResultsHandler.arrangeDriverResults`、`QualifyResultsHandler.ShowChampionshipResults`、`ChampionshipManager.PopulatePreviousSessionResults`、`ChampionshipManager.arrangeDriverResults`）均汇聚至单一入口 **`StandingsManager.PopulateStandings`**（`0x181C140`，纯寄存器入参）。
+   - 其余 5 处全名上下文为 `NameDisplayer.ShowNameNow`（`0x181DE24`）、`prerunHandler.retrieveCarAndDriverName`（`0x1AA1B14`）、`DriverFaceCustomizationManager.InitializeDriver`（`0x17D3280`）、`FaceEditorSuitLoader.Start`（`0x1AC9788`）与本地多人选人 **`LocalMultiplayerSelectionPlayer.SelectDriver`**（`0x17AA89C`）。
+4. **双 `TextMeshProUGUI` 控件强调样式对齐（全场景 408B 资产 diff 实证）`[V]`**：
+   - 全量扫描 `level2..30` 与 `resources.assets` 中拆分名/姓的 `TextMeshProUGUI` 序列化体（408B 逐字段 diff）证实：**全游戏仅存在 2 处双 TMP 姓名控件**，且二者成对控件之间**唯一不同**的序列化字段是 `tail+0xd8`（`m_fontStyle`）：
+     - **领奖台**（`DriverFaceCustomizationManager.InitializeDriver` `0x17D3280`，`level30`）：`driversFirstNames[0..2]`（`+0x38`）= `0x00`（`Normal`），`driversLastNames[0..2]`（`+0x40`）= `0x10`（`UpperCase`）；
+     - **积分榜**（`StandingUIEntry`，`resources.assets` / `level23`）：`firstNameTxt`（`+0x28`）= `0x00`（`Normal`），`lastNameTxt`（`+0x38`）= `0x01`（`Bold`）。
+   - 其余 6 处单 TMP 全名展示均走普通 `String.Concat3(firstName, " ", lastName)` 无拆分样式。
+   - 若仅交换 `firstName`/`lastName` 文案而不调整 `m_fontStyle`，领奖台会渲染为 `Zhou` / `GUANYU`、积分榜会把加粗落在 `Guanyu` 上；经 IL2CPP 反射调用 `TMPro.TMP_Text.set_fontStyle`（`0x32B59AC`，内部自动置 `m_havePropertiesChanged = true` `+0x370` 并调 `SetVerticesDirty()` + `SetLayoutDirty()`）幂等交换强调位（`0x01 | 0x10 | 0x20`）即可在领奖台呈现 `ZHOU` / `Guanyu`、在积分榜呈现粗体 `Zhou` / 常规 `Guanyu`。
+5. **国旗精灵与 TMP 字体约束 `[V]`**：`datapack.unity3d :: country` 与 `data.unity3d` `ResourceManager` 共提供 **266 面**小写 ISO2 `flags/<iso2>` 精灵（覆盖全部 F1 历史车队与车手国籍）；游戏内置 TMP 字体图集对非 ASCII 拉丁变音字符（如 `Pérez`/`Hülkenberg`/`Räikkönen`）缺字或渲染严重失真，且车手 UI 布局要求严格两段 `FirstName LastName`（纯可打印 ASCII `0x20..0x7E`）。
 
 ## 6.6 车队官方配色管线（8.1.0 Release, `200155`）
 
@@ -1496,6 +1505,7 @@ loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()      [RVA 0x17EFFF8]
 | `carModifier.Start`（`0x17A6B84`）单向替换 `customRaceHelmet` / `helmetCustomRace` 及 `±90°` 旋转 | [V] | `libil2cpp.so` 反汇编 + 双机（`MEIZU_20` / `OPD2413`）自定义↔原厂实测通过 |
 | `EventSystem.OnApplicationFocus`（`0x3563C34`）仅 20B；改 hook `InputManager_Base.OnApplicationFocus`（`0x2C70F88`）+ `EventSystem.Update`（`0x3563C48`） | [V] | 反汇编长度核查 + 双机 `1.0.6 Beta 1` 真机实时切换实测 |
 | `CustomizedLiveries.GetLivery` 原厂哨兵为 `"std"`；`GetResolvedTeam` 与 `GetTeamCustomization` 存档隔离；`ShowTheDriversInSelection` 与 `SetTeamColors` 出口完整覆盖 | [V] | `8.1.0` Release (`200155`) `libil2cpp.so` 反汇编（GOT `0x3771cc8` + 9 个新 RVA）+ `datapack.unity3d` 266 国旗统计 + `MEIZU_20` 实机验收通过 |
+| 全游戏 47 处 `GetResolved*` 调用含 11 处全名（含 `StandingsManager.PopulateStandings` 单一漏斗与 `LocalMultiplayerSelectionPlayer.SelectDriver`）；全场景仅领奖台（`0x10`）与积分榜（`0x01`）为双 TMP 且仅 `m_fontStyle`（`tail+0xd8`）不同 | [V] | `200155` `libil2cpp.so` 全节调用图扫描 + `level2..30`/`resources.assets` 408B TMP 资产 diff + `MEIZU_20` 领奖台 `ZHOU`/`Guanyu` 与积分榜粗体 `Zhou` 实机验收通过 |
 
 ## 附录 J：涂装重载篇关键地址表（8.1.0, `200151` / `200155`）
 
@@ -1512,5 +1522,7 @@ loaderHandler.<LoadYourAsyncScene>d__8.MoveNext()      [RVA 0x17EFFF8]
 | `LiveryColorManager.SetTeamColors` | `0x1806E54` (`200155`) | 赛中车队主副色统一写入出口 |
 | `CarsMenuHandler.ChangeCar` / `RefreshCarName` / `ShowTheDriversInSelection` | `0x17C8C7C` / `0x17C929C` / `0x17C962C` (`200155`) | 车库切车、刷新车名与选车手按钮双消费入口 |
 | `NameDisplayer.ShowNameNow` / `prerunHandler.retrieveCarAndDriverName` | `0x181DE24` / `0x1AA1B14` (`200155`) | 全名展示与赛前车名/车手名读取入口 |
-| `DriverFaceCustomizationManager.InitializeDriver` / `FaceEditorSuitLoader.Start` | `0x17D3280` / `0x1AC9788` (`200155`) | 捏脸与赛车服预览全名展示入口 |
+| `DriverFaceCustomizationManager.InitializeDriver` / `FaceEditorSuitLoader.Start` | `0x17D3280` / `0x1AC9788` (`200155`) | 领奖台（双 TMP `driversFirstNames`/`driversLastNames` `+0x38/+0x40`）与赛车服预览全名展示入口 |
+| `StandingsManager.PopulateStandings` / `LocalMultiplayerSelectionPlayer.SelectDriver` | `0x181C140` / `0x17AA89C` (`200155`) | 赛后/排位/总榜 5 处积分榜单一漏斗（`StandingUIEntry` `+0x28/+0x38`）与本地多人选人全名入口 |
+| `TMPro.TMP_Text.set_fontStyle` | `0x32B59AC` (`200155`) | 双 TMP 强调位（`Bold=0x01` / `UpperCase=0x10`）幂等交换写入口 |
 

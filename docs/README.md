@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-12-22
+> 状态：**活跃** · 最后编纂：2026-12-23
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -166,7 +166,7 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质、运行期重载及车队车手名录/配色机制 |
+| [`TECHNICAL_ANALYSIS.md`](TECHNICAL_ANALYSIS.md) | 活跃 | **引擎机制逆向分析主文档**。篇章编号按成篇顺序追加，不预设。已完成：§1 方法论、§2 ABS、§3 TC/ESC、§4 圈速与赛道（含 §4.5 载油量不影响圈速）、§5 8.1.0 DLC 赛道加载与重开竞态（含 Beta 2 修复）、§6 8.1.0 涂装与头盔材质、运行期重载、车队车手名录/配色及全游戏双 TMP 姓名强调样式机制 |
 | [`TRACK_IDENTIFICATION.md`](TRACK_IDENTIFICATION.md) | 活跃 | **20 条**官方赛道权威表（8.1.0：Built-in 0–15 + Addressables DLC 16–19），`TECHNICAL_ANALYSIS` §4 的数据源 |
 
 ### 工程笔记（`notes/`）
@@ -178,7 +178,7 @@
 | [`notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md) | 活跃 | **8.1.0 Fix 4/5 离线全量 DLC 与极速零卡顿开屏转场**：自动化 DLC 烘焙与 7 处 `libil2cpp.so` 原地修补、`boot.config` `-2.23s` 冷启根因、纯白遮罩、硬件 `SurfaceView` Z 序/单层淡黑/`150ms` 缓冲刷新、全内存 V10 与 Flyme Cirrus `51ms` 哑音实证、`ForceUpdateGate` 本地秒放行+后台异步+`isIl2CppLoaded` 轮询与 `fps_unlock` 早期禁调 Unity ICall 闪退实证（11 条已否决死路） |
 | [`notes/LIVERY_FAST_LOAD.md`](notes/LIVERY_FAST_LOAD.md) | 活跃 | **自定义涂装零延迟加载架构**：原版 5 处主线程瓶颈反汇编、常驻 GPU `Texture2D` 池 + `AImageDecoder` 1024 赛车服直缩 + 开屏 3 低优核预解码 + 帧节流上传 + `aliv_secure_zero` `memset` 屏障优化（赛道 `AssignCorrectMaterials` `15–30s → 9ms`）与 v1/v2/v3 已否决死路 |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
-| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、`8.1.0 Fix 2/3` §16 `:npatch_splash` 双解压修复（已实机闭合 `[V]`）与 §17 Bug F（外置框架注入 `:npatch_splash` 死循环 Toast → 零清单直载 + `InstanceMode` + 自退出） |
+| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、`8.1.0 Fix 2/3` §16 `:npatch_splash` 双解压修复（已实机闭合 `[V]`）、§17 Bug F（外置框架注入 `:npatch_splash` 死循环 Toast → 零清单直载 + `InstanceMode` + 自退出）与 §18 Bug G（`8.1.0 Fix 6`：`NPatch-LogFlusher` 与 `libc.__openat` inline hook 启动竞态 `SIGILL` → `FLUSHER_ALLOWED` 门闩） |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
 | [`notes/CAR_IDENTIFICATION.md`](notes/CAR_IDENTIFICATION.md) | 活跃 | **玩家车身份识别**：carId 运行时读取路径、42 台车映射表、真实型号名不存在的证据 |
 | [`notes/CAR_SETUP.md`](notes/CAR_SETUP.md) | 活跃 | **车辆调教读取**：`GlobalVariables.currentCarSetup` 静态字段路径、14 字段偏移与量纲、刹车平衡单字段语义 |
@@ -188,6 +188,7 @@
 | [`notes/BUILD_PERFORMANCE.md`](notes/BUILD_PERFORMANCE.md) | 活跃 | **构建性能优化**：`buildConfigField` 时间戳摧毁增量链（52s→1s）、R8 的 50~73s 是单线程全程序分析物理下限、dev/staging 变体分层、`build/` 误删 31GB 的风险与修复 |
 | [`notes/MIUIX_095_UPGRADE.md`](notes/MIUIX_095_UPGRADE.md) | 活跃 | **MIUIX 0.9.5-rc06 / miuix-nav 升级笔记**：工具链全量对齐（Gradle 9.9.3/AGP 9.5.3/Kotlin 2.5.0/compileSdk 37.2/JVM 21）、`GlassTopAppBar` + 标准 `GlassNavigationBar` 定案、`Route` `@Serializable` 崩溃、顶栏穿透修复与已否决的 iOS 液态玻璃方案 |
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
+| [`notes/RACE_LENGTH_ONE_LAP.md`](notes/RACE_LENGTH_ONE_LAP.md) | 活跃 | **游戏内比赛长度新增「1 laps」选项（`race_length_hook`）**：31 处 `GetRaceLengthSetting` 调用方审计、UI 索引 `0` ↔ 存储哨兵 `8` ↔ 全局投影 `0` 映射、`StandingsLogic.Awake` `lapsCount[0]=1` 与 `prerunHandler` 标签/变动检测协同 |
 
 ### 设计契约（`design/`）
 
