@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.BorderOuter
 import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -1062,6 +1063,21 @@ fun ConfigureMiscScreen(
     // 路肩振感开启确认弹窗：打开路肩开关且抓地力反馈含振感时弹（每次都要确认）。
     var showKerbWarnDialog by remember { mutableStateOf(false) }
 
+    // 物理横屏原生分辨率（宽 × 高），与游戏侧 Display.main.systemWidth/Height 对齐。
+    val miscContext = androidx.compose.ui.platform.LocalContext.current
+    val (nativeScreenW, nativeScreenH) = remember(miscContext) {
+        val wm = miscContext.getSystemService(android.view.WindowManager::class.java)
+        val bounds = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && wm != null) {
+            wm.maximumWindowMetrics.bounds
+        } else {
+            val dm = miscContext.resources.displayMetrics
+            android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        }
+        val w = maxOf(bounds.width(), bounds.height()).coerceAtLeast(640)
+        val h = minOf(bounds.width(), bounds.height()).coerceAtLeast(360)
+        Pair(w, h)
+    }
+
     ConfigureSubPageScaffold("杂项", bottomInnerPadding) {
         Card(modifier = Modifier.fillMaxWidth()) {
             SwitchPreference(
@@ -1091,6 +1107,87 @@ fun ConfigureMiscScreen(
                 },
                 checked = uiState.enableV10Sound,
                 onCheckedChange = actions::setEnableV10Sound
+            )
+            AnimatedVisibility(
+                visible = uiState.renderResolutionMode == ModConfig.RenderResolutionMode.CUSTOM,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                top.yukonga.miuix.kmp.basic.HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            OverlayDropdownPreference(
+                title = "覆盖渲染分辨率",
+                summary = "覆写游戏渲染分辨率，支持突破原生 80% 上限",
+                items = ModConfig.RenderResolutionMode.entries.map {
+                    renderResolutionModeName(it)
+                },
+                startAction = {
+                    Icon(
+                        Icons.Rounded.AspectRatio,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                selectedIndex = ModConfig.RenderResolutionMode.entries.indexOf(
+                    uiState.renderResolutionMode
+                ),
+                onSelectedIndexChange = { index ->
+                    actions.setRenderResolutionMode(
+                        ModConfig.RenderResolutionMode.entries[index]
+                    )
+                },
+            )
+            AnimatedVisibility(
+                visible = uiState.renderResolutionMode == ModConfig.RenderResolutionMode.CUSTOM,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    SliderPreference(
+                        title = "渲染分辨率",
+                        value = uiState.renderResolutionPercent.toFloat(),
+                        onValueChange = { v ->
+                            actions.setRenderResolutionPercent(v.roundToInt())
+                        },
+                        valueRange = ModConfig.RENDER_RESOLUTION_MIN_PERCENT.toFloat()..ModConfig.RENDER_RESOLUTION_MAX_PERCENT.toFloat(),
+                        displayFormat = { v ->
+                            val pct = v.roundToInt()
+                            val rw = ((nativeScreenW * pct / 100.0).roundToInt()) and -2
+                            val rh = ((nativeScreenH * pct / 100.0).roundToInt()) and -2
+                            "$pct% ($rw × $rh)"
+                        },
+                        icon = Icons.Rounded.Tune
+                    )
+                    top.yukonga.miuix.kmp.basic.HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+            OverlayDropdownPreference(
+                title = "抗锯齿覆盖",
+                summary = "替换游戏原生的软件抗锯齿",
+                items = ModConfig.HardwareAaMode.entries.map {
+                    hardwareAaModeName(it)
+                },
+                startAction = {
+                    Icon(
+                        tools.alamobile.mod.ui.AntiAliasingIcon,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                selectedIndex = ModConfig.HardwareAaMode.entries.indexOf(
+                    uiState.hardwareAaMode
+                ),
+                onSelectedIndexChange = { index ->
+                    actions.setHardwareAaMode(
+                        ModConfig.HardwareAaMode.entries[index]
+                    )
+                },
             )
             // ── 路肩振感反馈（抓地力反馈上方）──
             // 信号源**不是模块自造的判据**：`IRDSWheel.materialIndex
@@ -1868,4 +1965,18 @@ private fun priorityName(priority: ModConfig.PedalPriority): String = when (prio
     ModConfig.PedalPriority.ALWAYS_BRAKE -> "始终刹车优先"
     ModConfig.PedalPriority.THROTTLE_VALUE -> "根据油门数值判断"
     ModConfig.PedalPriority.BRAKE_VALUE -> "根据刹车数值判断"
+}
+
+private fun renderResolutionModeName(mode: ModConfig.RenderResolutionMode): String = when (mode) {
+    ModConfig.RenderResolutionMode.UNCHANGED -> "不修改"
+    ModConfig.RenderResolutionMode.CUSTOM -> "自定义"
+}
+
+private fun hardwareAaModeName(mode: ModConfig.HardwareAaMode): String = when (mode) {
+    ModConfig.HardwareAaMode.UNCHANGED -> "不修改"
+    ModConfig.HardwareAaMode.OFF -> "关闭抗锯齿"
+    ModConfig.HardwareAaMode.SMAA -> "SMAA"
+    ModConfig.HardwareAaMode.TAA -> "TAA（推荐）"
+    ModConfig.HardwareAaMode.MSAA_2X -> "2x MSAA"
+    ModConfig.HardwareAaMode.MSAA_4X -> "4x MSAA"
 }

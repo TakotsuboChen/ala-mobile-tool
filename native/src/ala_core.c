@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 #include <link.h>
 #include <jni.h>
@@ -22,6 +23,7 @@
 #include "crash_hook.h"
 #include "livery_hook.h"
 #include "race_length_hook.h"
+#include "aa_hook.h"
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -965,4 +967,178 @@ Java_tools_alamobile_mod_NativeBridge_initRaceLength(JNIEnv *env, jclass clazz,
         .tmp_dropdown_refresh_shown_offset = (uintptr_t) dd_refresh_shown,
     };
     return race_length_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+// 渲染分辨率覆盖 + 抗锯齿覆盖（aa_hook v3）：现代 TAA Shader + 真持久化 SSAA + 50~200% 分辨率覆盖。
+// 为避免 JNI 参数过多，所有 RVA 通过 jlongArray offsets 按固定下标传入（72 项）。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initHardwareAa(JNIEnv *env, jclass clazz,
+                                                     jint initial_mode,
+                                                     jint initial_res_pct,
+                                                     jstring taa_bundle_path,
+                                                     jlongArray offsets_arr) {
+    (void) clazz;
+    if (offsets_arr == NULL) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, offsets_arr);
+    if (len < 117) {
+        LOGE("initHardwareAa: offsets array too short (%d)", (int) len);
+        return JNI_FALSE;
+    }
+    jlong o[117] = {0};
+    (*env)->GetLongArrayRegion(env, offsets_arr, 0, 117, o);
+
+    aa_hook_config_t cfg = {
+        .initial_mode = (int) initial_mode,
+        .initial_res_pct = (int) initial_res_pct,
+        .taa_bundle_path = {0},
+        .set_quality_level_1_offset       = (uintptr_t) o[0],
+        .set_quality_level_2_offset       = (uintptr_t) o[1],
+        .get_anti_aliasing_offset         = (uintptr_t) o[2],
+        .set_anti_aliasing_offset         = (uintptr_t) o[3],
+        .beautify_on_render_image_offset  = (uintptr_t) o[4],
+        .beautify_update_props_offset     = (uintptr_t) o[5],
+        .beautify_update_sharpen_offset   = (uintptr_t) o[6],
+        .graphics_blit_2_offset           = (uintptr_t) o[7],
+        .graphics_blit_mat_offset         = (uintptr_t) o[8],
+        .camera_get_main_offset           = (uintptr_t) o[9],
+        .camera_get_target_tex_offset     = (uintptr_t) o[10],
+        .camera_set_target_tex_offset     = (uintptr_t) o[11],
+        .camera_get_depth_offset          = (uintptr_t) o[12],
+        .camera_set_depth_offset          = (uintptr_t) o[13],
+        .camera_set_culling_mask_offset   = (uintptr_t) o[14],
+        .camera_set_clear_flags_offset    = (uintptr_t) o[15],
+        .camera_set_bg_color_offset       = (uintptr_t) o[16],
+        .camera_set_occlusion_offset      = (uintptr_t) o[17],
+        .camera_get_allow_hdr_offset      = (uintptr_t) o[18],
+        .camera_set_allow_hdr_offset      = (uintptr_t) o[19],
+        .camera_set_allow_msaa_offset     = (uintptr_t) o[20],
+        .camera_get_depth_mode_offset     = (uintptr_t) o[21],
+        .camera_set_depth_mode_offset     = (uintptr_t) o[22],
+        .camera_add_cmdbuf_offset         = (uintptr_t) o[23],
+        .camera_remove_cmdbuf_offset      = (uintptr_t) o[24],
+        .component_get_game_object_offset = (uintptr_t) o[25],
+        .go_ctor_name_offset              = (uintptr_t) o[26],
+        .go_get_component_type_offset     = (uintptr_t) o[27],
+        .go_add_component_type_offset     = (uintptr_t) o[28],
+        .behaviour_get_enabled_offset     = (uintptr_t) o[29],
+        .behaviour_set_enabled_offset     = (uintptr_t) o[30],
+        .object_destroy_offset            = (uintptr_t) o[31],
+        .object_dont_destroy_offset       = (uintptr_t) o[32],
+        .rt_ctor_5_offset                 = (uintptr_t) o[33],
+        .rt_create_offset                 = (uintptr_t) o[34],
+        .rt_is_created_offset             = (uintptr_t) o[35],
+        .rt_release_offset                = (uintptr_t) o[36],
+        .rt_set_aa_offset                 = (uintptr_t) o[37],
+        .rt_set_use_mipmap_offset         = (uintptr_t) o[38],
+        .rt_set_auto_mips_offset          = (uintptr_t) o[39],
+        .cmdbuf_ctor_offset               = (uintptr_t) o[40],
+        .cmdbuf_blit_rti_offset           = (uintptr_t) o[41],
+        .cmdbuf_release_offset            = (uintptr_t) o[42],
+        .rti_ctor_builtin_offset          = (uintptr_t) o[43],
+        .rti_ctor_tex_offset              = (uintptr_t) o[44],
+        .screen_get_width_offset          = (uintptr_t) o[45],
+        .screen_get_height_offset         = (uintptr_t) o[46],
+        .sysinfo_max_tex_size_offset      = (uintptr_t) o[47],
+        .sysinfo_gfx_type_offset          = (uintptr_t) o[48],
+        .sysinfo_supports_rt_fmt_offset   = (uintptr_t) o[49],
+        .ppl_init_offset                  = (uintptr_t) o[50],
+        .ppl_reset_history_offset         = (uintptr_t) o[51],
+        .resources_find_all_offset        = (uintptr_t) o[52],
+        .resources_load_type_offset       = (uintptr_t) o[53],
+        .texture_get_mipmap_count_offset  = (uintptr_t) o[54],
+        .texture_get_filter_mode_offset   = (uintptr_t) o[55],
+        .texture_set_filter_mode_offset   = (uintptr_t) o[56],
+        .texture_set_wrap_mode_offset     = (uintptr_t) o[57],
+        .texture_get_aniso_level_offset   = (uintptr_t) o[58],
+        .texture_set_aniso_level_offset   = (uintptr_t) o[59],
+        .renderer_get_mv_mode_offset      = (uintptr_t) o[60],
+        .renderer_set_mv_mode_offset      = (uintptr_t) o[61],
+        .behaviour_is_active_enabled_offset = (uintptr_t) o[62],
+        .display_get_main_offset            = (uintptr_t) o[63],
+        .display_get_system_width_offset    = (uintptr_t) o[64],
+        .display_get_system_height_offset   = (uintptr_t) o[65],
+        .screen_set_resolution_offset       = (uintptr_t) o[66],
+        .apply_chosen_resolution_offset     = (uintptr_t) o[67],
+        .ab_load_from_file_async_offset     = (uintptr_t) o[68],
+        .ab_create_req_get_bundle_offset    = (uintptr_t) o[69],
+        .ab_load_asset_async_offset         = (uintptr_t) o[70],
+        .ab_req_get_asset_offset            = (uintptr_t) o[71],
+        .camera_get_clear_flags_offset      = (uintptr_t) o[72],
+        .camera_get_all_count_offset        = (uintptr_t) o[73],
+        .camera_get_all_cameras_offset      = (uintptr_t) o[74],
+        .camera_get_allow_msaa_offset       = (uintptr_t) o[75],
+        .camera_set_use_jittered_transparent_offset = (uintptr_t) o[76],
+        .shader_get_is_supported_offset     = (uintptr_t) o[77],
+        .component_get_transform_offset     = (uintptr_t) o[78],
+        .transform_get_root_offset          = (uintptr_t) o[79],
+        .object_get_name_offset             = (uintptr_t) o[80],
+        .material_has_property_str_offset   = (uintptr_t) o[81],
+        .material_get_float_str_offset      = (uintptr_t) o[82],
+        .material_set_float_str_offset      = (uintptr_t) o[83],
+        .beautify_on_pre_cull_offset        = (uintptr_t) o[84],
+        .beautify_on_post_render_offset     = (uintptr_t) o[85],
+        .camera_get_proj_offset             = (uintptr_t) o[86],
+        .camera_set_proj_offset             = (uintptr_t) o[87],
+        .camera_set_non_jittered_proj_offset = (uintptr_t) o[88],
+        .camera_reset_proj_offset           = (uintptr_t) o[89],
+        .camera_get_pixel_w_offset          = (uintptr_t) o[90],
+        .camera_get_pixel_h_offset          = (uintptr_t) o[91],
+        .camera_get_ortho_offset            = (uintptr_t) o[92],
+        .rt_get_width_offset                = (uintptr_t) o[93],
+        .rt_get_height_offset               = (uintptr_t) o[94],
+        .rt_get_format_offset               = (uintptr_t) o[95],
+        .mat_ctor_shader_offset             = (uintptr_t) o[96],
+        .mat_set_vector_str_offset          = (uintptr_t) o[97],
+        .shader_set_global_tex_str_offset   = (uintptr_t) o[98],
+        .mat_set_texture_str_offset         = (uintptr_t) o[99],
+        .graphics_blit_mat_pass_offset      = (uintptr_t) o[100],
+        .object_set_hide_flags_offset       = (uintptr_t) o[101],
+        .graphics_copy_texture_offset       = (uintptr_t) o[102],
+        .planar_update_probe_settings_offset = (uintptr_t) o[103],
+        .shader_property_to_id_offset       = (uintptr_t) o[104],
+        .mat_set_texture_id_offset          = (uintptr_t) o[105],
+        .mat_set_float_id_offset            = (uintptr_t) o[106],
+        .mat_set_vector_id_offset           = (uintptr_t) o[107],
+        .shader_set_global_tex_id_offset    = (uintptr_t) o[108],
+        .camera_fire_on_pre_cull_offset     = (uintptr_t) o[109],
+        .camera_fire_on_post_render_offset  = (uintptr_t) o[110],
+        .cmdbuf_clear_offset                = (uintptr_t) o[111],
+        .cmdbuf_blit_rti_mat_pass_offset    = (uintptr_t) o[112],
+        .cmdbuf_set_global_tex_id_offset    = (uintptr_t) o[113],
+        .camera_get_w2c_matrix_offset       = (uintptr_t) o[114],
+        .gl_get_gpu_proj_offset             = (uintptr_t) o[115],
+        .cmdbuf_set_global_tex_sub_offset   = (uintptr_t) o[116],
+    };
+    if (taa_bundle_path != NULL) {
+        const char *utf = (*env)->GetStringUTFChars(env, taa_bundle_path, NULL);
+        if (utf != NULL) {
+            snprintf(cfg.taa_bundle_path, sizeof(cfg.taa_bundle_path), "%s", utf);
+            (*env)->ReleaseStringUTFChars(env, taa_bundle_path, utf);
+        }
+    }
+    return aa_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setHardwareAaMode(JNIEnv *env, jclass clazz,
+                                                        jint mode) {
+    (void) env;
+    (void) clazz;
+    aa_set_mode((int) mode);
+}
+
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setRenderResolutionOverride(JNIEnv *env, jclass clazz,
+                                                                  jint pct) {
+    (void) env;
+    (void) clazz;
+    aa_set_resolution_override((int) pct);
+}
+
+JNIEXPORT jstring JNICALL
+Java_tools_alamobile_mod_NativeBridge_getAaDiagStatus(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char buf[256] = {0};
+    aa_format_diag_status(buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
 }

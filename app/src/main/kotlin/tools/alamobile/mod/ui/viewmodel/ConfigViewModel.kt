@@ -78,6 +78,9 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 absPressure = s.absPressure,
                 enableMusicReplace = s.enableMusicReplace,
                 enableV10Sound = s.enableV10Sound,
+                renderResolutionMode = s.renderResolutionMode,
+                renderResolutionPercent = s.renderResolutionPercent,
+                hardwareAaMode = s.hardwareAaMode,
                 hideGamePedals = s.hideGamePedals,
                 enableTcAbsIndicator = s.enableTcAbsIndicator,
                 slipFeedbackMode = s.slipFeedbackMode,
@@ -123,6 +126,9 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             absPressure = s.absPressure,
             enableMusicReplace = s.enableMusicReplace,
             enableV10Sound = s.enableV10Sound,
+            renderResolutionMode = s.renderResolutionMode,
+            renderResolutionPercent = s.renderResolutionPercent,
+            hardwareAaMode = s.hardwareAaMode,
             hideGamePedals = s.hideGamePedals,
             enableTcAbsIndicator = s.enableTcAbsIndicator,
             slipFeedbackMode = s.slipFeedbackMode,
@@ -182,6 +188,20 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     fun setAbsPressure(v: Float) { _uiState.value = _uiState.value.copy(absPressure = v); scheduleSave() }
     fun setEnableMusicReplace(v: Boolean) { _uiState.value = _uiState.value.copy(enableMusicReplace = v); scheduleSave() }
     fun setEnableV10Sound(v: Boolean) { _uiState.value = _uiState.value.copy(enableV10Sound = v); scheduleSave() }
+    fun setRenderResolutionMode(v: ModConfig.RenderResolutionMode) {
+        _uiState.value = _uiState.value.copy(renderResolutionMode = v)
+        scheduleSave()
+    }
+    fun setRenderResolutionPercent(v: Int) {
+        _uiState.value = _uiState.value.copy(
+            renderResolutionPercent = v.coerceIn(
+                ModConfig.RENDER_RESOLUTION_MIN_PERCENT,
+                ModConfig.RENDER_RESOLUTION_MAX_PERCENT
+            )
+        )
+        scheduleSave()
+    }
+    fun setHardwareAaMode(v: ModConfig.HardwareAaMode) { _uiState.value = _uiState.value.copy(hardwareAaMode = v); scheduleSave() }
     fun setHideGamePedals(v: Boolean) { _uiState.value = _uiState.value.copy(hideGamePedals = v); scheduleSave() }
     fun setEnableTcAbsIndicator(v: Boolean) { _uiState.value = _uiState.value.copy(enableTcAbsIndicator = v); scheduleSave() }
     // 滑移率反馈三 setter。起振点与强度都是"只在对应模式下才展示"的
@@ -246,6 +266,9 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
     val absPressure: Float,
     val enableMusicReplace: Boolean,
     val enableV10Sound: Boolean,
+    val renderResolutionMode: ModConfig.RenderResolutionMode,
+    val renderResolutionPercent: Int,
+    val hardwareAaMode: ModConfig.HardwareAaMode,
     val hideGamePedals: Boolean,
     // TC/ABS 介入指示灯开关。
     val enableTcAbsIndicator: Boolean,
@@ -295,6 +318,9 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
         absPressure = absPressure,
         enableMusicReplace = enableMusicReplace,
         enableV10Sound = enableV10Sound,
+        renderResolutionMode = renderResolutionMode,
+        renderResolutionPercent = renderResolutionPercent,
+        hardwareAaMode = hardwareAaMode,
         hideGamePedals = hideGamePedals,
         enableTcAbsIndicator = enableTcAbsIndicator,
         slipFeedbackMode = slipFeedbackMode,

@@ -259,6 +259,29 @@ class ConfigReceiver : BroadcastReceiver() {
             tools.alamobile.mod.IntroSoundPlayer.setEnabled(enableV10Sound)
             Logger.i(TAG, "ConfigReceiver: IntroSoundPlayer.setEnabled=$enableV10Sound")
 
+            // 实时同步渲染分辨率覆盖与抗锯齿覆盖——下帧 UnityMain 自动刷新分辨率、SSAA 与现代 TAA。
+            val renderResMode = ModConfig.RenderResolutionMode.from(
+                incoming.optString(ModConfig.KEY_RENDER_RESOLUTION_MODE, ModConfig.DEFAULT_RENDER_RESOLUTION_MODE.value)
+            )
+            val renderResPctRaw = incoming.optInt(
+                ModConfig.KEY_RENDER_RESOLUTION_PERCENT,
+                ModConfig.DEFAULT_RENDER_RESOLUTION_PERCENT
+            )
+            val renderResPct = ModConfig.effectiveRenderResolutionPct(renderResMode, renderResPctRaw)
+            val hardwareAaMode = ModConfig.HardwareAaMode.from(
+                incoming.optString(ModConfig.KEY_HARDWARE_AA_MODE, ModConfig.DEFAULT_HARDWARE_AA_MODE.value)
+            )
+            if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                tools.alamobile.mod.NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
+                tools.alamobile.mod.NativeBridge.setHardwareAaModeSafe(hardwareAaMode)
+                Logger.i(TAG, "ConfigReceiver: setRenderResolutionOverride=$renderResPct%, setHardwareAaMode=$hardwareAaMode")
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                        Logger.i(TAG, "aa_diag: ${tools.alamobile.mod.NativeBridge.getAaDiagStatusSafe()}")
+                    }
+                }, 1500L)
+            }
+
             // 实时同步"隐藏游戏原生油门/刹车按钮"开关——
             // native 层 hide_pedals_tick 据此启停查找 + SetActive（全在 Unity 脚本线程）。
             val hideGamePedals = incoming.optBoolean("hide_game_pedals", false)
