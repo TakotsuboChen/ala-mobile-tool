@@ -224,7 +224,7 @@ static void apply_standings_name_font_styles(void *standings_mgr, int32_t standi
 static atomic_bool     g_refresh_pending = false;
 static atomic_bool     g_focus_check_pending = false;
 static atomic_bool     g_in_assign_materials = false;
-static atomic_bool     g_gpu_pool_clear_pending = false;
+static atomic_bool     g_gpu_pool_prune_pending = false;
 
 static atomic_int      g_stat_compress_skipped = 0;
 static atomic_int      g_stat_fast_pixels32 = 0;
@@ -899,11 +899,12 @@ static bool sync_configs_locked(void) {
             memset(&g_trial_tbl, 0, sizeof(g_trial_tbl));
         }
         bool tbl_diff = (memcmp(&prev_trial, &g_trial_tbl, sizeof(g_trial_tbl)) != 0);
-        if ((g_trial_sig.last_checked && trial_sig_diff) || tbl_diff) {
+        if (tbl_diff) {
             changed = true;
         }
         g_trial_sig = cur_trial;
-        NLOGI("livery: trial config synced (exists=%d active=%d)", cur_trial.existed ? 1 : 0, count_active_slots(&g_trial_tbl));
+        NLOGI("livery: trial config synced (exists=%d active=%d diff=%d)",
+              cur_trial.existed ? 1 : 0, count_active_slots(&g_trial_tbl), tbl_diff ? 1 : 0);
     }
 
     file_stat_sig_t cur_equip;
@@ -918,11 +919,12 @@ static bool sync_configs_locked(void) {
             memset(&g_equip_tbl, 0, sizeof(g_equip_tbl));
         }
         bool tbl_diff = (memcmp(&prev_equip, &g_equip_tbl, sizeof(g_equip_tbl)) != 0);
-        if ((g_equip_sig.last_checked && equip_sig_diff) || tbl_diff) {
+        if (tbl_diff) {
             changed = true;
         }
         g_equip_sig = cur_equip;
-        NLOGI("livery: equipped config synced (exists=%d active=%d)", cur_equip.existed ? 1 : 0, count_active_slots(&g_equip_tbl));
+        NLOGI("livery: equipped config synced (exists=%d active=%d diff=%d)",
+              cur_equip.existed ? 1 : 0, count_active_slots(&g_equip_tbl), tbl_diff ? 1 : 0);
     }
 
     g_force_reload = false;
@@ -1484,20 +1486,103 @@ static void gpu_pool_destroy_slot_on_unity_main(int i) {
     }
 }
 
-static void gpu_pool_clear_all_on_unity_main(void) {
-    int freed = 0;
-    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
-        if (g_gpu_pool[i].valid) {
-            gpu_pool_destroy_slot_on_unity_main(i);
-            freed++;
+// Safe pool detachment: removes slot from pool protection, clears HideFlags.DontUnloadUnusedAsset,
+// and releases GCHandle WITHOUT forcing Object.Destroy on a texture that may still be bound to a
+// live scene material. Subsequent live-scene refresh Destroy() calls (now unblocked) or scene-unload
+// Resources.UnloadUnusedAssets() reclaim VRAM cleanly without ever blackening active vehicles.
+static void gpu_pool_detach_slot_on_unity_main(int i) {
+    gpu_pool_entry_t *e = &g_gpu_pool[i];
+    if (!e->valid) return;
+    void *tex = e->tex;
+    uint32_t gch = e->gch;
+    memset(e, 0, sizeof(*e));
+    atomic_fetch_sub(&g_gpu_pool_count, 1);
+    if (tex != NULL) {
+        tex_corners_invalidate(tex);
+        if (g_obj_set_hideflags_mi != NULL) {
+            int32_t flags = 0; // HideFlags.None
+            void *args[1] = { &flags };
+            void *exc = NULL;
+            g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
         }
     }
-    g_gpu_active_era = -1;
-    g_prewarmed_era_mask = 0;
-    atomic_store(&g_gpu_pool_clear_pending, false);
-    if (freed > 0) {
-        NLOGI("livery: GPU texture pool cleared (%d textures freed)", freed);
+    if (gch != 0 && g_gchandle_free != NULL) {
+        g_gchandle_free(gch);
     }
+}
+
+static bool slot_matches_full_path_locked(const livery_slot_t *s, const char *full_path) {
+    if (s == NULL || !s->active || s->blob_rel[0] == '\0' || full_path == NULL) return false;
+    size_t dir_len = strlen(g_media_dir);
+    if (strncmp(full_path, g_media_dir, dir_len) != 0) return false;
+    if (full_path[dir_len] != '/') return false;
+    return strcmp(full_path + dir_len + 1, s->blob_rel) == 0;
+}
+
+static bool path_is_active_in_tables_locked(const char *full_path) {
+    for (int i = 0; i < MAX_TEAMS; i++) {
+        if (slot_matches_full_path_locked(&g_trial_tbl.livery[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_equip_tbl.livery[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_trial_tbl.suit[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_equip_tbl.suit[i], full_path)) return true;
+    }
+    for (int i = 0; i < MAX_DRIVERS; i++) {
+        if (slot_matches_full_path_locked(&g_trial_tbl.helmet[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_equip_tbl.helmet[i], full_path)) return true;
+    }
+    return false;
+}
+
+// Prune only stale/removed/modified entries from GPU pool (detaching safely instead of bulk Destroy).
+// Unchanged textures stay resident (zero blackening, zero redundant decode/upload).
+// Returns number of detached stale entries.
+static int gpu_pool_prune_stale_on_unity_main(void) {
+    atomic_store(&g_gpu_pool_prune_pending, false);
+    if (atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
+        return 0;
+    }
+
+    bool keep[GPU_POOL_SLOTS];
+    memset(keep, 0, sizeof(keep));
+
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        gpu_pool_entry_t *e = &g_gpu_pool[i];
+        if (!e->valid) continue;
+        if (e->is_tga) {
+            keep[i] = true;
+        } else {
+            keep[i] = path_is_active_in_tables_locked(e->full_path);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    int detached = 0;
+    int kept = 0;
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        gpu_pool_entry_t *e = &g_gpu_pool[i];
+        if (!e->valid) continue;
+        if (keep[i]) {
+            struct stat st;
+            if (stat(e->full_path, &st) != 0 ||
+                st.st_size != e->file_size ||
+                (int64_t) st.st_mtim.tv_sec != e->mtime_sec ||
+                (int64_t) st.st_mtim.tv_nsec != e->mtime_nsec) {
+                keep[i] = false;
+            }
+        }
+        if (keep[i]) {
+            kept++;
+        } else {
+            gpu_pool_detach_slot_on_unity_main(i);
+            detached++;
+        }
+    }
+    if (detached > 0) {
+        g_prewarmed_era_mask = 0;
+        NLOGI("livery: GPU texture pool pruned (detached=%d kept=%d)", detached, kept);
+    }
+    return detached;
 }
 
 static void gpu_pool_evict_other_era_on_unity_main(int32_t keep_era) {
@@ -1516,9 +1601,8 @@ static void gpu_pool_evict_other_era_on_unity_main(int32_t keep_era) {
 }
 
 static void *gpu_pool_lookup_on_unity_main(const char *full_path, const struct stat *st) {
-    if (atomic_load(&g_gpu_pool_clear_pending)) {
-        gpu_pool_clear_all_on_unity_main();
-        return NULL;
+    if (atomic_load(&g_gpu_pool_prune_pending)) {
+        gpu_pool_prune_stale_on_unity_main();
     }
     if (full_path == NULL || st == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
         return NULL;
@@ -1536,8 +1620,8 @@ static void *gpu_pool_lookup_on_unity_main(const char *full_path, const struct s
                 atomic_fetch_add(&g_stat_gpu_pool_hits, 1);
                 return e->tex;
             }
-            // File modified on disk: evict stale entry
-            gpu_pool_destroy_slot_on_unity_main(i);
+            // File modified on disk: safely detach stale entry so live materials never turn black
+            gpu_pool_detach_slot_on_unity_main(i);
             return NULL;
         }
     }
@@ -1569,7 +1653,7 @@ static void gpu_pool_store_on_unity_main(void *tex, const char *full_path, const
     int slot = -1;
     for (int i = 0; i < GPU_POOL_SLOTS; i++) {
         if (g_gpu_pool[i].valid && strcmp(g_gpu_pool[i].full_path, full_path) == 0) {
-            gpu_pool_destroy_slot_on_unity_main(i);
+            gpu_pool_detach_slot_on_unity_main(i);
             slot = i;
             break;
         }
@@ -2261,7 +2345,7 @@ static void *upload_rgba_to_texture2d(const uint8_t *rgba, size_t rgba_len,
 //   - Space uploads out (>=100ms / 10x cost for 2048px, >=50ms / 8x cost for 1024px) so
 //     Unity's GfxDeviceWorker command ring buffer never saturates or triggers a main-thread flush.
 static void gpu_pool_pump_one_ready_on_unity_main(void) {
-    if (atomic_load(&g_in_assign_materials) || atomic_load(&g_gpu_pool_clear_pending)) return;
+    if (atomic_load(&g_in_assign_materials) || atomic_load(&g_gpu_pool_prune_pending)) return;
     if (!ensure_unity_texture_api() || g_tex2d_ctor_fmt_mi == NULL ||
         g_tex2d_load_raw_ptr_mi == NULL || g_tex2d_apply_2_mi == NULL) {
         return;
@@ -3512,7 +3596,10 @@ static bool ensure_unity_scene_api(void) {
         if (!g_u.drivers_updater_cls) g_u.drivers_updater_cls = g_class_from_name(img, "", "DriversUpdater");
         if (!g_u.enable_car_cls)    g_u.enable_car_cls    = g_class_from_name(img, "", "EnableCar");
         if (!g_u.driver_app_cls)    g_u.driver_app_cls    = g_class_from_name(img, "", "DriverAppearance");
-        if (!g_u.smm_cls)           g_u.smm_cls           = g_class_from_name(img, "", "sharedMaterialsManager");
+        if (!g_u.smm_cls) {
+            g_u.smm_cls = g_class_from_name(img, "IRDS.UI", "sharedMaterialsManager");
+            if (!g_u.smm_cls) g_u.smm_cls = g_class_from_name(img, "", "sharedMaterialsManager");
+        }
         if (!g_u.rlc_cls)           g_u.rlc_cls           = g_class_from_name(img, "", "raceLiveryCustomizer");
         if (!g_u.set_helmet_cls)    g_u.set_helmet_cls    = g_class_from_name(img, "", "SetCustomHelmet");
         if (!g_u.car_mod_cls)       g_u.car_mod_cls       = g_class_from_name(img, "", "carModifier");
@@ -3660,8 +3747,10 @@ static bool ensure_unity_scene_api(void) {
                 g_u.go_set_active_mi && g_u.go_active_hier_mi && g_u.go_get_component_mi &&
                 g_u.comp_get_go_mi && g_u.comp_get_tr_mi && g_u.mat_set_texture_mi;
 
-    NLOGI("livery: scene API resolved (ready=%d, cm_off=%d/%d/%d)",
-          g_u.ready ? 1 : 0, g_u.off_cm_car_number, g_u.off_cm_helmet_go, g_u.off_cm_switch_helmet);
+    NLOGI("livery: scene API resolved (ready=%d, smm=%d, cm_off=%d/%d/%d)",
+          g_u.ready ? 1 : 0,
+          (g_u.smm_assign_mats_mi != NULL && g_u.type_smm_gch != 0) ? 1 : 0,
+          g_u.off_cm_car_number, g_u.off_cm_helmet_go, g_u.off_cm_switch_helmet);
     return g_u.ready;
 }
 
@@ -4447,7 +4536,7 @@ static int refresh_cars_menu_handlers(void) {
 }
 
 static void refresh_live_scene_liveries_on_unity_main(void) {
-    gpu_pool_clear_all_on_unity_main();
+    gpu_pool_prune_stale_on_unity_main();
     if (!ensure_unity_scene_api()) return;
     int n_cls = refresh_custom_livery_setters();
     int n_du  = refresh_drivers_updaters();
@@ -4478,8 +4567,12 @@ static void proxy_event_system_update(void *self, void *mi) {
     static bool s_in_refresh = false;
     if (s_in_refresh) return;
 
-    if (atomic_load(&g_gpu_pool_clear_pending)) {
-        gpu_pool_clear_all_on_unity_main();
+    if (atomic_load(&g_gpu_pool_prune_pending)) {
+        int detached = gpu_pool_prune_stale_on_unity_main();
+        if (detached > 0) {
+            dec_cache_clear_all();
+            atomic_store(&g_refresh_pending, true);
+        }
     }
 
     if (atomic_exchange(&g_focus_check_pending, false)) {
@@ -4488,8 +4581,15 @@ static void proxy_event_system_update(void *self, void *mi) {
         pthread_mutex_unlock(&g_lock);
         if (changed) {
             dec_cache_clear_all();
-            atomic_store(&g_gpu_pool_clear_pending, true);
+            atomic_store(&g_gpu_pool_prune_pending, true);
             atomic_store(&g_refresh_pending, true);
+        } else {
+            // Check for in-place disk file replacement (e.g. overwritten .aloc) without full refresh
+            int detached = gpu_pool_prune_stale_on_unity_main();
+            if (detached > 0) {
+                dec_cache_clear_all();
+                atomic_store(&g_refresh_pending, true);
+            }
         }
     }
 
@@ -4562,19 +4662,27 @@ void livery_reload_configs(void) {
     pthread_mutex_unlock(&g_lock);
     if (changed) {
         dec_cache_clear_all();
-        atomic_store(&g_gpu_pool_clear_pending, true);
+        atomic_store(&g_gpu_pool_prune_pending, true);
         atomic_store(&g_refresh_pending, true);
+    } else {
+        atomic_store(&g_gpu_pool_prune_pending, true);
     }
 }
 
 void livery_notify_live_update(void) {
     pthread_mutex_lock(&g_lock);
     g_force_reload = true;
-    sync_configs_locked();
+    bool changed = sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
-    dec_cache_clear_all();
-    atomic_store(&g_gpu_pool_clear_pending, true);
-    atomic_store(&g_refresh_pending, true);
+    if (changed) {
+        dec_cache_clear_all();
+        atomic_store(&g_gpu_pool_prune_pending, true);
+        atomic_store(&g_refresh_pending, true);
+    } else {
+        // Table unchanged: still prune on UnityMain in case an in-place local file was overwritten;
+        // if any slot detaches, EventSystem.Update automatically triggers live scene refresh.
+        atomic_store(&g_gpu_pool_prune_pending, true);
+    }
 }
 
 void livery_notify_race_scene_loading(bool is_grand_festival) {
@@ -4598,7 +4706,7 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
         pthread_mutex_unlock(&g_lock);
         if (changed) {
             dec_cache_clear_all();
-            atomic_store(&g_gpu_pool_clear_pending, true);
+            atomic_store(&g_gpu_pool_prune_pending, true);
             atomic_store(&g_refresh_pending, true);
         }
         return true;
