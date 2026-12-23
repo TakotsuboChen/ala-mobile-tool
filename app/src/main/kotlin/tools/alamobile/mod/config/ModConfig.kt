@@ -81,6 +81,8 @@ object ModConfig {
     const val DEFAULT_RENDER_RESOLUTION_PERCENT = 100
     const val RENDER_RESOLUTION_MIN_PERCENT = 50
     const val RENDER_RESOLUTION_MAX_PERCENT = 200
+    /** 去除照相模式的 Logo 默认值：默认关闭。 */
+    const val DEFAULT_HIDE_PHOTO_MODE_LOGO = false
 
     const val KEY_DISABLE_AUTO_GEAR = "disable_auto_gear"
     const val KEY_ENABLE_MANUAL_SHIFT = "enable_manual_shift"
@@ -119,6 +121,8 @@ object ModConfig {
     // 覆盖渲染分辨率：覆写游戏原生 80% 渲染分辨率上限，支持 50% ~ 200% 整数百分比。
     const val KEY_RENDER_RESOLUTION_MODE = "render_resolution_mode"
     const val KEY_RENDER_RESOLUTION_PERCENT = "render_resolution_percent"
+    // 去除照相模式的 Logo：隐藏右上角 ALA MOBILE 标志（SafePanelReplay/Watermark）。
+    const val KEY_HIDE_PHOTO_MODE_LOGO = "hide_photo_mode_logo"
 
     // 隐藏游戏原生油门和刹车按钮（不隐藏离合）。
     // native 层通过 IRDSUIMobileControls 单例遍历布局 GameObject 子物体，
@@ -829,6 +833,7 @@ object ModConfig {
         const val ENABLE_V10_SOUND = DEFAULT_ENABLE_V10_SOUND
         val RENDER_RESOLUTION_MODE = DEFAULT_RENDER_RESOLUTION_MODE
         const val RENDER_RESOLUTION_PERCENT = DEFAULT_RENDER_RESOLUTION_PERCENT
+        const val HIDE_PHOTO_MODE_LOGO = DEFAULT_HIDE_PHOTO_MODE_LOGO
         // 隐藏游戏原生油门和刹车按钮默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 同上，引用外层 public 常量。
         const val HIDE_GAME_PEDALS = DEFAULT_HIDE_GAME_PEDALS
@@ -987,6 +992,10 @@ object ModConfig {
                     KEY_RENDER_RESOLUTION_PERCENT,
                     Defaults.RENDER_RESOLUTION_PERCENT
                 ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
+                hidePhotoModeLogo = json.optBoolean(
+                    KEY_HIDE_PHOTO_MODE_LOGO,
+                    Defaults.HIDE_PHOTO_MODE_LOGO
+                ),
                 hideGamePedals = json.optBoolean(
                     KEY_HIDE_GAME_PEDALS,
                     Defaults.HIDE_GAME_PEDALS
@@ -1090,6 +1099,7 @@ object ModConfig {
         put(KEY_ENABLE_V10_SOUND, settings.enableV10Sound)
         put(KEY_RENDER_RESOLUTION_MODE, settings.renderResolutionMode.value)
         put(KEY_RENDER_RESOLUTION_PERCENT, settings.renderResolutionPercent)
+        put(KEY_HIDE_PHOTO_MODE_LOGO, settings.hidePhotoModeLogo)
         put(KEY_HIDE_GAME_PEDALS, settings.hideGamePedals)
         put(KEY_ENABLE_TC_ABS_INDICATOR, settings.enableTcAbsIndicator)
         put(KEY_SLIP_FEEDBACK_MODE, settings.slipFeedbackMode.value)
@@ -1441,6 +1451,10 @@ object ModConfig {
                     KEY_RENDER_RESOLUTION_PERCENT,
                     Defaults.RENDER_RESOLUTION_PERCENT
                 ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
+                hidePhotoModeLogo = j.optBoolean(
+                    KEY_HIDE_PHOTO_MODE_LOGO,
+                    Defaults.HIDE_PHOTO_MODE_LOGO
+                ),
                 hideGamePedals = j.optBoolean(KEY_HIDE_GAME_PEDALS, Defaults.HIDE_GAME_PEDALS),
                 enableTcAbsIndicator = j.optBoolean(KEY_ENABLE_TC_ABS_INDICATOR, Defaults.ENABLE_TC_ABS_INDICATOR),
                 slipFeedbackMode = SlipFeedbackMode.from(j.optString(KEY_SLIP_FEEDBACK_MODE, Defaults.SLIP_FEEDBACK_MODE.value)),
@@ -1676,6 +1690,7 @@ object ModConfig {
             enableV10Sound = Defaults.ENABLE_V10_SOUND,
             renderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
             renderResolutionPercent = Defaults.RENDER_RESOLUTION_PERCENT,
+            hidePhotoModeLogo = Defaults.HIDE_PHOTO_MODE_LOGO,
             hideGamePedals = Defaults.HIDE_GAME_PEDALS,
             enableTcAbsIndicator = Defaults.ENABLE_TC_ABS_INDICATOR,
             slipFeedbackMode = Defaults.SLIP_FEEDBACK_MODE,
@@ -1742,6 +1757,7 @@ object ModConfig {
         val enableV10Sound: Boolean = Defaults.ENABLE_V10_SOUND,
         val renderResolutionMode: RenderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
         val renderResolutionPercent: Int = Defaults.RENDER_RESOLUTION_PERCENT,
+        val hidePhotoModeLogo: Boolean = Defaults.HIDE_PHOTO_MODE_LOGO,
         val hideGamePedals: Boolean = Defaults.HIDE_GAME_PEDALS,
         val pedalDeadzone: Float,
         val pedalTransition: Float,

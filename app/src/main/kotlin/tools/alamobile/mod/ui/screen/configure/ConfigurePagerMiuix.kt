@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -1166,6 +1167,20 @@ fun ConfigureMiscScreen(
                     )
                 }
             }
+            SwitchPreference(
+                title = "去除照相模式的 Logo",
+                summary = "隐藏右上角的 ALA MOBILE 标志",
+                startAction = {
+                    Icon(
+                        Icons.Rounded.HideImage,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                checked = uiState.hidePhotoModeLogo,
+                onCheckedChange = actions::setHidePhotoModeLogo
+            )
             // ── 路肩振感反馈（抓地力反馈上方）──
             // 信号源**不是模块自造的判据**：`IRDSWheel.materialIndex
             // (0x2E8) == -5` 就是游戏自己判定"在路肩上"的那一条

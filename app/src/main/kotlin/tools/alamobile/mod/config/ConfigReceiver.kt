@@ -268,9 +268,14 @@ class ConfigReceiver : BroadcastReceiver() {
                 ModConfig.DEFAULT_RENDER_RESOLUTION_PERCENT
             )
             val renderResPct = ModConfig.effectiveRenderResolutionPct(renderResMode, renderResPctRaw)
+            val hidePhotoModeLogo = incoming.optBoolean(
+                ModConfig.KEY_HIDE_PHOTO_MODE_LOGO,
+                ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
+            )
             if (tools.alamobile.mod.NativeBridge.isAvailable) {
                 tools.alamobile.mod.NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
-                Logger.i(TAG, "ConfigReceiver: setRenderResolutionOverride=$renderResPct%")
+                tools.alamobile.mod.NativeBridge.setHidePhotoModeLogoSafe(hidePhotoModeLogo)
+                Logger.i(TAG, "ConfigReceiver: setRenderResolutionOverride=$renderResPct% hidePhotoLogo=$hidePhotoModeLogo")
             }
 
             // 实时同步"隐藏游戏原生油门/刹车按钮"开关——

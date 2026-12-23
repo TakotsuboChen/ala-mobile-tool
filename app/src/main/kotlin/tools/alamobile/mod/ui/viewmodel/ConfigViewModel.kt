@@ -80,6 +80,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 enableV10Sound = s.enableV10Sound,
                 renderResolutionMode = s.renderResolutionMode,
                 renderResolutionPercent = s.renderResolutionPercent,
+                hidePhotoModeLogo = s.hidePhotoModeLogo,
                 hideGamePedals = s.hideGamePedals,
                 enableTcAbsIndicator = s.enableTcAbsIndicator,
                 slipFeedbackMode = s.slipFeedbackMode,
@@ -127,6 +128,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             enableV10Sound = s.enableV10Sound,
             renderResolutionMode = s.renderResolutionMode,
             renderResolutionPercent = s.renderResolutionPercent,
+            hidePhotoModeLogo = s.hidePhotoModeLogo,
             hideGamePedals = s.hideGamePedals,
             enableTcAbsIndicator = s.enableTcAbsIndicator,
             slipFeedbackMode = s.slipFeedbackMode,
@@ -199,6 +201,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         )
         scheduleSave()
     }
+    fun setHidePhotoModeLogo(v: Boolean) { _uiState.value = _uiState.value.copy(hidePhotoModeLogo = v); scheduleSave() }
     fun setHideGamePedals(v: Boolean) { _uiState.value = _uiState.value.copy(hideGamePedals = v); scheduleSave() }
     fun setEnableTcAbsIndicator(v: Boolean) { _uiState.value = _uiState.value.copy(enableTcAbsIndicator = v); scheduleSave() }
     // 滑移率反馈三 setter。起振点与强度都是"只在对应模式下才展示"的
@@ -265,6 +268,7 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
     val enableV10Sound: Boolean,
     val renderResolutionMode: ModConfig.RenderResolutionMode,
     val renderResolutionPercent: Int,
+    val hidePhotoModeLogo: Boolean,
     val hideGamePedals: Boolean,
     // TC/ABS 介入指示灯开关。
     val enableTcAbsIndicator: Boolean,
@@ -316,6 +320,7 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
         enableV10Sound = enableV10Sound,
         renderResolutionMode = renderResolutionMode,
         renderResolutionPercent = renderResolutionPercent,
+        hidePhotoModeLogo = hidePhotoModeLogo,
         hideGamePedals = hideGamePedals,
         enableTcAbsIndicator = enableTcAbsIndicator,
         slipFeedbackMode = slipFeedbackMode,

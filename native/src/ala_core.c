@@ -968,20 +968,21 @@ Java_tools_alamobile_mod_NativeBridge_initRaceLength(JNIEnv *env, jclass clazz,
     return race_length_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }
 
-// 渲染分辨率覆盖（50%..200%，0=不修改）
+// 渲染分辨率覆盖（50%..200%，0=不修改）+ 照相模式输出分辨率对齐与去 Logo
 JNIEXPORT jboolean JNICALL
 Java_tools_alamobile_mod_NativeBridge_initRenderResolution(JNIEnv *env, jclass clazz,
                                                            jlongArray offsets_arr,
-                                                           jint initial_res_pct) {
+                                                           jint initial_res_pct,
+                                                           jboolean initial_hide_photo_logo) {
     (void) clazz;
     if (offsets_arr == NULL) return JNI_FALSE;
     jsize len = (*env)->GetArrayLength(env, offsets_arr);
-    if (len < 46) {
-        LOGE("initRenderResolution: offsets array too short (%d < 46)", (int) len);
+    if (len < 73) {
+        LOGE("initRenderResolution: offsets array too short (%d < 73)", (int) len);
         return JNI_FALSE;
     }
-    jlong o[46];
-    (*env)->GetLongArrayRegion(env, offsets_arr, 0, 46, o);
+    jlong o[73];
+    (*env)->GetLongArrayRegion(env, offsets_arr, 0, 73, o);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
         return JNI_FALSE;
@@ -1033,7 +1034,35 @@ Java_tools_alamobile_mod_NativeBridge_initRenderResolution(JNIEnv *env, jclass c
         .cmdbuf_release_offset             = (uintptr_t) o[43],
         .rti_ctor_builtin_offset           = (uintptr_t) o[44],
         .rti_ctor_tex_offset               = (uintptr_t) o[45],
+        .replay_ui_start_offset            = (uintptr_t) o[46],
+        .replay_ui_take_picture_offset     = (uintptr_t) o[47],
+        .replay_ui_mb_movenext_offset      = (uintptr_t) o[48],
+        .screen_capture_as_tex_offset      = (uintptr_t) o[49],
+        .screen_capture_into_rt_offset     = (uintptr_t) o[50],
+        .native_gallery_save_tex_offset    = (uintptr_t) o[51],
+        .graphics_blit_2_offset            = (uintptr_t) o[52],
+        .graphics_exec_cmdbuf_offset       = (uintptr_t) o[53],
+        .cmdbuf_clear_offset               = (uintptr_t) o[54],
+        .cmdbuf_blit_tex_inj_offset        = (uintptr_t) o[55],
+        .rt_get_active_offset              = (uintptr_t) o[56],
+        .rt_set_active_offset              = (uintptr_t) o[57],
+        .rt_get_temp_5_offset              = (uintptr_t) o[58],
+        .rt_release_temp_offset            = (uintptr_t) o[59],
+        .tex2d_ctor_4_offset               = (uintptr_t) o[60],
+        .tex2d_read_pixels_4_offset        = (uintptr_t) o[61],
+        .tex2d_apply_2_offset              = (uintptr_t) o[62],
+        .tex2d_get_writable_data_offset    = (uintptr_t) o[63],
+        .tex2d_get_raw_data_size_offset    = (uintptr_t) o[64],
+        .go_set_active_offset              = (uintptr_t) o[65],
+        .go_get_active_self_offset         = (uintptr_t) o[66],
+        .go_get_active_in_hier_offset      = (uintptr_t) o[67],
+        .go_get_transform_offset           = (uintptr_t) o[68],
+        .go_get_component_type_offset      = (uintptr_t) o[69],
+        .rect_transform_get_world_corners_offset = (uintptr_t) o[70],
+        .ui_image_get_sprite_offset        = (uintptr_t) o[71],
+        .sprite_get_texture_offset         = (uintptr_t) o[72],
         .initial_res_pct                   = (int) initial_res_pct,
+        .initial_hide_logo                 = (initial_hide_photo_logo == JNI_TRUE),
     };
     return res_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }
@@ -1043,6 +1072,13 @@ Java_tools_alamobile_mod_NativeBridge_setRenderResolutionOverride(JNIEnv *env, j
     (void) env;
     (void) clazz;
     res_set_override_pct((int) pct);
+}
+
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setHidePhotoModeLogo(JNIEnv *env, jclass clazz, jboolean hide) {
+    (void) env;
+    (void) clazz;
+    res_set_hide_photo_logo(hide == JNI_TRUE);
 }
 
 JNIEXPORT jstring JNICALL

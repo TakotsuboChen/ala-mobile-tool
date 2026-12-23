@@ -73,12 +73,44 @@ typedef struct {
     uintptr_t rti_ctor_builtin_offset;
     uintptr_t rti_ctor_tex_offset;
 
-    int initial_res_pct; // 0=不修改，50..200=自定义百分比
+    // 照相模式输出分辨率对齐（>100% 快门关/开直取 superResRT）与去除右上角 Logo
+    uintptr_t replay_ui_start_offset;
+    uintptr_t replay_ui_take_picture_offset;
+    uintptr_t replay_ui_mb_movenext_offset;
+    uintptr_t screen_capture_as_tex_offset;
+    uintptr_t screen_capture_into_rt_offset;
+    uintptr_t native_gallery_save_tex_offset;
+    uintptr_t graphics_blit_2_offset;
+    uintptr_t graphics_exec_cmdbuf_offset;
+    uintptr_t cmdbuf_clear_offset;
+    uintptr_t cmdbuf_blit_tex_inj_offset;
+    uintptr_t rt_get_active_offset;
+    uintptr_t rt_set_active_offset;
+    uintptr_t rt_get_temp_5_offset;
+    uintptr_t rt_release_temp_offset;
+    uintptr_t tex2d_ctor_4_offset;
+    uintptr_t tex2d_read_pixels_4_offset;
+    uintptr_t tex2d_apply_2_offset;
+    uintptr_t tex2d_get_writable_data_offset;
+    uintptr_t tex2d_get_raw_data_size_offset;
+    uintptr_t go_set_active_offset;
+    uintptr_t go_get_active_self_offset;
+    uintptr_t go_get_active_in_hier_offset;
+    uintptr_t go_get_transform_offset;
+    uintptr_t go_get_component_type_offset;
+    uintptr_t rect_transform_get_world_corners_offset;
+    uintptr_t ui_image_get_sprite_offset;
+    uintptr_t sprite_get_texture_offset;
+
+    int  initial_res_pct;    // 0=不修改，50..200=自定义百分比
+    bool initial_hide_logo;  // true=隐藏照相模式右上角 ALA MOBILE 标志
 } res_hook_config_t;
 
 bool res_install_hooks(const res_hook_config_t *config);
 void res_set_override_pct(int pct);
 int  res_get_override_pct(void);
+void res_set_hide_photo_logo(bool hide);
+bool res_get_hide_photo_logo(void);
 void res_on_unity_main_tick(void);
 void res_get_diag_status(char *buf, size_t buf_size);
 

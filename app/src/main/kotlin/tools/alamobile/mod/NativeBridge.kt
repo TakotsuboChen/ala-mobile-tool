@@ -1146,17 +1146,27 @@ object NativeBridge {
         )
     }
 
-    /** 渲染分辨率覆盖 native JNI 入口（50%..200%，0=不修改）。 */
+    /** 渲染分辨率覆盖（50%..200%，0=不修改）+ 照相模式输出分辨率对齐与去 Logo。 */
     @JvmStatic
-    external fun initRenderResolution(offsets: LongArray, initialResPct: Int): Boolean
+    external fun initRenderResolution(
+        offsets: LongArray,
+        initialResPct: Int,
+        initialHidePhotoLogo: Boolean
+    ): Boolean
 
     @JvmStatic
     external fun setRenderResolutionOverride(resPct: Int)
 
     @JvmStatic
+    external fun setHidePhotoModeLogo(hide: Boolean)
+
+    @JvmStatic
     external fun getRenderResolutionDiagStatus(): String
 
-    fun initRenderResolutionSafe(initialResPct: Int): Boolean {
+    fun initRenderResolutionSafe(
+        initialResPct: Int,
+        initialHidePhotoLogo: Boolean = false
+    ): Boolean {
         if (!isAvailable) return false
         return try {
             val offsets = longArrayOf(
@@ -1206,8 +1216,35 @@ object NativeBridge {
                 OffsetTable.UNITY_CMDBUF_RELEASE,
                 OffsetTable.UNITY_RTI_CTOR_BUILTIN,
                 OffsetTable.UNITY_RTI_CTOR_TEX,
+                OffsetTable.REPLAY_UI_HANDLING_START,
+                OffsetTable.REPLAY_UI_HANDLING_TAKE_PICTURE,
+                OffsetTable.REPLAY_UI_HANDLING_MB_MOVENEXT,
+                OffsetTable.UNITY_SCREEN_CAPTURE_AS_TEXTURE,
+                OffsetTable.UNITY_SCREEN_CAPTURE_INTO_RT,
+                OffsetTable.NATIVE_GALLERY_SAVE_IMAGE_TEX,
+                OffsetTable.UNITY_GRAPHICS_BLIT_2,
+                OffsetTable.UNITY_GRAPHICS_EXECUTE_CMDBUF,
+                OffsetTable.UNITY_CMDBUF_CLEAR,
+                OffsetTable.UNITY_CMDBUF_BLIT_TEX_INJECTED,
+                OffsetTable.UNITY_RT_GET_ACTIVE,
+                OffsetTable.UNITY_RT_SET_ACTIVE,
+                OffsetTable.UNITY_RT_GET_TEMPORARY_5,
+                OffsetTable.UNITY_RT_RELEASE_TEMPORARY,
+                OffsetTable.UNITY_TEXTURE2D_CTOR_4,
+                OffsetTable.UNITY_TEXTURE2D_READ_PIXELS_4,
+                OffsetTable.UNITY_TEXTURE2D_APPLY_2,
+                OffsetTable.UNITY_TEXTURE2D_GET_WRITABLE_DATA,
+                OffsetTable.UNITY_TEXTURE2D_GET_RAW_DATA_SIZE,
+                OffsetTable.UNITY_GAME_OBJECT_SET_ACTIVE,
+                OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_SELF,
+                OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_IN_HIERARCHY,
+                OffsetTable.UNITY_GAME_OBJECT_GET_TRANSFORM,
+                OffsetTable.UNITY_GAME_OBJECT_GET_COMPONENT_TYPE,
+                OffsetTable.UNITY_RECT_TRANSFORM_GET_WORLD_CORNERS,
+                OffsetTable.UNITY_UI_IMAGE_GET_SPRITE,
+                OffsetTable.UNITY_SPRITE_GET_TEXTURE,
             )
-            initRenderResolution(offsets, initialResPct)
+            initRenderResolution(offsets, initialResPct, initialHidePhotoLogo)
         } catch (_: UnsatisfiedLinkError) {
             false
         }
@@ -1217,6 +1254,15 @@ object NativeBridge {
         if (!isAvailable) return
         try {
             setRenderResolutionOverride(resPct)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
+
+    fun setHidePhotoModeLogoSafe(hide: Boolean) {
+        if (!isAvailable) return
+        try {
+            setHidePhotoModeLogo(hide)
         } catch (_: UnsatisfiedLinkError) {
             // ignore
         }
