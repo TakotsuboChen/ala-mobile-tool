@@ -22,6 +22,7 @@
 #include "crash_hook.h"
 #include "livery_hook.h"
 #include "race_length_hook.h"
+#include "res_hook.h"
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -965,4 +966,89 @@ Java_tools_alamobile_mod_NativeBridge_initRaceLength(JNIEnv *env, jclass clazz,
         .tmp_dropdown_refresh_shown_offset = (uintptr_t) dd_refresh_shown,
     };
     return race_length_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+// 渲染分辨率覆盖（50%..200%，0=不修改）
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initRenderResolution(JNIEnv *env, jclass clazz,
+                                                           jlongArray offsets_arr,
+                                                           jint initial_res_pct) {
+    (void) clazz;
+    if (offsets_arr == NULL) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, offsets_arr);
+    if (len < 46) {
+        LOGE("initRenderResolution: offsets array too short (%d < 46)", (int) len);
+        return JNI_FALSE;
+    }
+    jlong o[46];
+    (*env)->GetLongArrayRegion(env, offsets_arr, 0, 46, o);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return JNI_FALSE;
+    }
+    res_hook_config_t cfg = {
+        .apply_chosen_resolution_offset    = (uintptr_t) o[0],
+        .screen_get_width_offset           = (uintptr_t) o[1],
+        .screen_get_height_offset          = (uintptr_t) o[2],
+        .screen_set_resolution_offset      = (uintptr_t) o[3],
+        .display_get_main_offset           = (uintptr_t) o[4],
+        .display_get_system_width_offset   = (uintptr_t) o[5],
+        .display_get_system_height_offset  = (uintptr_t) o[6],
+        .sysinfo_max_tex_size_offset       = (uintptr_t) o[7],
+        .sysinfo_supports_rt_fmt_offset    = (uintptr_t) o[8],
+        .camera_get_main_offset            = (uintptr_t) o[9],
+        .camera_get_target_tex_offset      = (uintptr_t) o[10],
+        .camera_set_target_tex_offset      = (uintptr_t) o[11],
+        .camera_get_depth_offset           = (uintptr_t) o[12],
+        .camera_set_depth_offset           = (uintptr_t) o[13],
+        .camera_set_culling_mask_offset    = (uintptr_t) o[14],
+        .camera_get_clear_flags_offset     = (uintptr_t) o[15],
+        .camera_set_clear_flags_offset     = (uintptr_t) o[16],
+        .camera_get_all_count_offset       = (uintptr_t) o[17],
+        .camera_get_all_cameras_offset     = (uintptr_t) o[18],
+        .camera_set_bg_color_offset        = (uintptr_t) o[19],
+        .camera_set_occlusion_offset       = (uintptr_t) o[20],
+        .camera_get_allow_hdr_offset       = (uintptr_t) o[21],
+        .camera_set_allow_hdr_offset       = (uintptr_t) o[22],
+        .camera_set_allow_msaa_offset      = (uintptr_t) o[23],
+        .camera_add_cmdbuf_offset          = (uintptr_t) o[24],
+        .camera_remove_cmdbuf_offset       = (uintptr_t) o[25],
+        .go_ctor_name_offset               = (uintptr_t) o[26],
+        .go_add_component_type_offset      = (uintptr_t) o[27],
+        .behaviour_set_enabled_offset      = (uintptr_t) o[28],
+        .behaviour_is_active_enabled_offset = (uintptr_t) o[29],
+        .object_destroy_offset             = (uintptr_t) o[30],
+        .object_dont_destroy_offset        = (uintptr_t) o[31],
+        .rt_ctor_5_offset                  = (uintptr_t) o[32],
+        .rt_create_offset                  = (uintptr_t) o[33],
+        .rt_is_created_offset              = (uintptr_t) o[34],
+        .rt_release_offset                 = (uintptr_t) o[35],
+        .rt_set_aa_offset                  = (uintptr_t) o[36],
+        .rt_set_use_mipmap_offset          = (uintptr_t) o[37],
+        .rt_set_auto_mips_offset           = (uintptr_t) o[38],
+        .texture_set_filter_mode_offset    = (uintptr_t) o[39],
+        .texture_set_wrap_mode_offset      = (uintptr_t) o[40],
+        .cmdbuf_ctor_offset                = (uintptr_t) o[41],
+        .cmdbuf_blit_rti_offset            = (uintptr_t) o[42],
+        .cmdbuf_release_offset             = (uintptr_t) o[43],
+        .rti_ctor_builtin_offset           = (uintptr_t) o[44],
+        .rti_ctor_tex_offset               = (uintptr_t) o[45],
+        .initial_res_pct                   = (int) initial_res_pct,
+    };
+    return res_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setRenderResolutionOverride(JNIEnv *env, jclass clazz, jint pct) {
+    (void) env;
+    (void) clazz;
+    res_set_override_pct((int) pct);
+}
+
+JNIEXPORT jstring JNICALL
+Java_tools_alamobile_mod_NativeBridge_getRenderResolutionDiagStatus(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char buf[256];
+    res_get_diag_status(buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
 }

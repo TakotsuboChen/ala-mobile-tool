@@ -1,4 +1,5 @@
 #include "livery_hook.h"
+#include "res_hook.h"
 #include "aliv_crypto.h"
 #include "crash_hook.h"
 #include "native_log.h"
@@ -4470,6 +4471,9 @@ static void proxy_event_system_update(void *self, void *mi) {
     }
 
     g_event_sys_update_orig(self, mi);
+
+    // 渲染分辨率覆盖主线程同步点
+    res_on_unity_main_tick();
 
     static bool s_in_refresh = false;
     if (s_in_refresh) return;

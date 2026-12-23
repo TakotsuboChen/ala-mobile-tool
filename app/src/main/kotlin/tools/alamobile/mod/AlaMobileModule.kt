@@ -612,6 +612,9 @@ class AlaMobileModule : XposedModule() {
         // 早期安装 + 装好后主动补设一次（见 fps_unlock_hook.c）覆盖零窗口。
         val enableForce120Fps = settings?.enableForce120Fps
             ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
+        val renderResPctEarly = if (settings != null) {
+            ModConfig.effectiveRenderResolutionPct(settings.renderResolutionMode, settings.renderResolutionPercent)
+        } else 0
 
         // forceLoad + initUnlock（deferred 后同步执行，ShadowHook 已 init）
         // 启动门控：激活时跳过早期 unlock/intro hooks。登录门控（evaluateLoginGate
@@ -668,6 +671,7 @@ class AlaMobileModule : XposedModule() {
                         enableV10Sound = enableV10Sound,
                         enableMusicReplaceEarly = enableMusicReplaceEarly,
                         enableForce120Fps = enableForce120Fps,
+                        renderResPctEarly = renderResPctEarly,
                         mainHandler = mainHandler,
                     )
                     return
@@ -690,6 +694,7 @@ class AlaMobileModule : XposedModule() {
         enableV10Sound: Boolean,
         enableMusicReplaceEarly: Boolean,
         enableForce120Fps: Boolean,
+        renderResPctEarly: Int,
         mainHandler: Handler,
     ) {
         // ★ 最高优先级：第一个装 initIntro（IntroLogoManager.Start() 是游戏冷启最早触发的 C# 方法；
@@ -758,6 +763,8 @@ class AlaMobileModule : XposedModule() {
             if (NativeBridge.isAvailable) {
                 NativeBridge.initFpsUnlockSafe(enableForce120Fps)
                 logX(Log.INFO, TAG, "Early fps-unlock hooks installed (force120=$enableForce120Fps)")
+                val resReady = NativeBridge.initRenderResolutionSafe(renderResPctEarly)
+                logX(Log.INFO, TAG, "Early render-resolution hooks installed (ready=$resReady, resPct=$renderResPctEarly)")
             } else {
                 logX(Log.ERROR, TAG, "Early fps-unlock: NativeBridge not available after forceLoad")
             }
@@ -949,6 +956,9 @@ class AlaMobileModule : XposedModule() {
         val enableUnlockSteerAngle = liveSettings?.enableUnlockSteerAngle ?: false
         val enableForce120Fps = liveSettings?.enableForce120Fps
             ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
+        val renderResPct = if (liveSettings != null) {
+            ModConfig.effectiveRenderResolutionPct(liveSettings.renderResolutionMode, liveSettings.renderResolutionPercent)
+        } else 0
         val enableManualShift = liveSettings?.enableManualShift ?: false
         val disableAutoGear = enableManualShift
         val enableTc = liveSettings?.enableTc ?: true
@@ -1051,6 +1061,14 @@ class AlaMobileModule : XposedModule() {
                         logX(Log.INFO, TAG, "setForce120Fps $enableForce120Fps")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setForce120Fps failed: ${e.message}")
+                    }
+                    // 渲染分辨率覆盖：早期路径已安装 hook，主初始化兜底安装并同步最新配置。
+                    try {
+                        NativeBridge.initRenderResolutionSafe(renderResPct)
+                        NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
+                        logX(Log.INFO, TAG, "setRenderResolutionOverride=$renderResPct% | res_diag: ${NativeBridge.getRenderResolutionDiagStatusSafe()}")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "setRenderResolutionOverride failed: ${e.message}")
                     }
                     // ABS 档位下发：同 TC 模式（init 兜底为不覆写/不缩放，这里补用户档位）。
                     try {

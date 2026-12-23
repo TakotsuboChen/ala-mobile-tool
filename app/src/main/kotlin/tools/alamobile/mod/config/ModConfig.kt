@@ -76,6 +76,11 @@ object ModConfig {
     const val DEFAULT_ENABLE_V10_SOUND = true
     /** 线性踏板模式默认值（2026-10-31 起默认双踏板）。 */
     val DEFAULT_PEDAL_MODE = PedalMode.DUAL
+    /** 渲染分辨率覆盖默认值：默认不修改；自定义默认 100% 原生分辨率。 */
+    val DEFAULT_RENDER_RESOLUTION_MODE = RenderResolutionMode.UNCHANGED
+    const val DEFAULT_RENDER_RESOLUTION_PERCENT = 100
+    const val RENDER_RESOLUTION_MIN_PERCENT = 50
+    const val RENDER_RESOLUTION_MAX_PERCENT = 200
 
     const val KEY_DISABLE_AUTO_GEAR = "disable_auto_gear"
     const val KEY_ENABLE_MANUAL_SHIFT = "enable_manual_shift"
@@ -110,6 +115,10 @@ object ModConfig {
 
     // V10 引擎声浪开关：替换开场动画的引擎声为 V10 声浪
     const val KEY_ENABLE_V10_SOUND = "enable_v10_sound"
+
+    // 覆盖渲染分辨率：覆写游戏原生 80% 渲染分辨率上限，支持 50% ~ 200% 整数百分比。
+    const val KEY_RENDER_RESOLUTION_MODE = "render_resolution_mode"
+    const val KEY_RENDER_RESOLUTION_PERCENT = "render_resolution_percent"
 
     // 隐藏游戏原生油门和刹车按钮（不隐藏离合）。
     // native 层通过 IRDSUIMobileControls 单例遍历布局 GameObject 子物体，
@@ -401,6 +410,30 @@ object ModConfig {
             }
         }
     }
+
+    /**
+     * 覆盖渲染分辨率模式：
+     * - [UNCHANGED]：不修改，透传游戏自身分辨率设置；
+     * - [CUSTOM]：按 [Settings.renderResolutionPercent]（50% ~ 200%，默认 100%）覆写渲染分辨率。
+     */
+    enum class RenderResolutionMode(val value: String) {
+        UNCHANGED("unchanged"),
+        CUSTOM("custom");
+
+        companion object {
+            fun from(value: String?): RenderResolutionMode {
+                return entries.find { it.value == value } ?: UNCHANGED
+            }
+        }
+    }
+
+    /** 将配置态渲染分辨率模式与百分比折算为 native 参数（0=不修改，50..200=自定义百分比）。 */
+    fun effectiveRenderResolutionPct(mode: RenderResolutionMode, percent: Int): Int =
+        if (mode == RenderResolutionMode.CUSTOM) {
+            percent.coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT)
+        } else {
+            0
+        }
 
     /**
      * TC 调节模式。
@@ -794,6 +827,8 @@ object ModConfig {
         // V10 引擎声浪默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 引用外层 public 常量，避免与早期路径兜底值漂移。
         const val ENABLE_V10_SOUND = DEFAULT_ENABLE_V10_SOUND
+        val RENDER_RESOLUTION_MODE = DEFAULT_RENDER_RESOLUTION_MODE
+        const val RENDER_RESOLUTION_PERCENT = DEFAULT_RENDER_RESOLUTION_PERCENT
         // 隐藏游戏原生油门和刹车按钮默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 同上，引用外层 public 常量。
         const val HIDE_GAME_PEDALS = DEFAULT_HIDE_GAME_PEDALS
@@ -945,6 +980,13 @@ object ModConfig {
                     KEY_ENABLE_V10_SOUND,
                     Defaults.ENABLE_V10_SOUND
                 ),
+                renderResolutionMode = RenderResolutionMode.from(
+                    json.optString(KEY_RENDER_RESOLUTION_MODE, Defaults.RENDER_RESOLUTION_MODE.value)
+                ),
+                renderResolutionPercent = json.optInt(
+                    KEY_RENDER_RESOLUTION_PERCENT,
+                    Defaults.RENDER_RESOLUTION_PERCENT
+                ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
                 hideGamePedals = json.optBoolean(
                     KEY_HIDE_GAME_PEDALS,
                     Defaults.HIDE_GAME_PEDALS
@@ -1046,6 +1088,8 @@ object ModConfig {
         put(KEY_ABS_PRESSURE, settings.absPressure.toDouble())
         put(KEY_ENABLE_MUSIC_REPLACE, settings.enableMusicReplace)
         put(KEY_ENABLE_V10_SOUND, settings.enableV10Sound)
+        put(KEY_RENDER_RESOLUTION_MODE, settings.renderResolutionMode.value)
+        put(KEY_RENDER_RESOLUTION_PERCENT, settings.renderResolutionPercent)
         put(KEY_HIDE_GAME_PEDALS, settings.hideGamePedals)
         put(KEY_ENABLE_TC_ABS_INDICATOR, settings.enableTcAbsIndicator)
         put(KEY_SLIP_FEEDBACK_MODE, settings.slipFeedbackMode.value)
@@ -1390,6 +1434,13 @@ object ModConfig {
                 absPressure = absPressure,
                 enableMusicReplace = j.optBoolean(KEY_ENABLE_MUSIC_REPLACE, Defaults.ENABLE_MUSIC_REPLACE),
                 enableV10Sound = j.optBoolean(KEY_ENABLE_V10_SOUND, Defaults.ENABLE_V10_SOUND),
+                renderResolutionMode = RenderResolutionMode.from(
+                    j.optString(KEY_RENDER_RESOLUTION_MODE, Defaults.RENDER_RESOLUTION_MODE.value)
+                ),
+                renderResolutionPercent = j.optInt(
+                    KEY_RENDER_RESOLUTION_PERCENT,
+                    Defaults.RENDER_RESOLUTION_PERCENT
+                ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
                 hideGamePedals = j.optBoolean(KEY_HIDE_GAME_PEDALS, Defaults.HIDE_GAME_PEDALS),
                 enableTcAbsIndicator = j.optBoolean(KEY_ENABLE_TC_ABS_INDICATOR, Defaults.ENABLE_TC_ABS_INDICATOR),
                 slipFeedbackMode = SlipFeedbackMode.from(j.optString(KEY_SLIP_FEEDBACK_MODE, Defaults.SLIP_FEEDBACK_MODE.value)),
@@ -1623,6 +1674,8 @@ object ModConfig {
             absPressure = Defaults.ABS_PRESSURE,
             enableMusicReplace = Defaults.ENABLE_MUSIC_REPLACE,
             enableV10Sound = Defaults.ENABLE_V10_SOUND,
+            renderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
+            renderResolutionPercent = Defaults.RENDER_RESOLUTION_PERCENT,
             hideGamePedals = Defaults.HIDE_GAME_PEDALS,
             enableTcAbsIndicator = Defaults.ENABLE_TC_ABS_INDICATOR,
             slipFeedbackMode = Defaults.SLIP_FEEDBACK_MODE,
@@ -1687,6 +1740,8 @@ object ModConfig {
         val absPressure: Float = Defaults.ABS_PRESSURE,
         val enableMusicReplace: Boolean = Defaults.ENABLE_MUSIC_REPLACE,
         val enableV10Sound: Boolean = Defaults.ENABLE_V10_SOUND,
+        val renderResolutionMode: RenderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
+        val renderResolutionPercent: Int = Defaults.RENDER_RESOLUTION_PERCENT,
         val hideGamePedals: Boolean = Defaults.HIDE_GAME_PEDALS,
         val pedalDeadzone: Float,
         val pedalTransition: Float,

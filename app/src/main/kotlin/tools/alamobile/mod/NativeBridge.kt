@@ -1145,4 +1145,89 @@ object NativeBridge {
             audioSourceSetVolumeReal
         )
     }
+
+    /** 渲染分辨率覆盖 native JNI 入口（50%..200%，0=不修改）。 */
+    @JvmStatic
+    external fun initRenderResolution(offsets: LongArray, initialResPct: Int): Boolean
+
+    @JvmStatic
+    external fun setRenderResolutionOverride(resPct: Int)
+
+    @JvmStatic
+    external fun getRenderResolutionDiagStatus(): String
+
+    fun initRenderResolutionSafe(initialResPct: Int): Boolean {
+        if (!isAvailable) return false
+        return try {
+            val offsets = longArrayOf(
+                OffsetTable.GLOBAL_VARIABLES_APPLY_CHOSEN_RESOLUTION,
+                OffsetTable.UNITY_SCREEN_GET_WIDTH,
+                OffsetTable.UNITY_SCREEN_GET_HEIGHT,
+                OffsetTable.UNITY_SCREEN_SET_RESOLUTION,
+                OffsetTable.UNITY_DISPLAY_GET_MAIN,
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_WIDTH,
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_HEIGHT,
+                OffsetTable.UNITY_SYSINFO_MAX_TEX_SIZE,
+                OffsetTable.UNITY_SYSINFO_SUPPORTS_RT_FMT,
+                OffsetTable.UNITY_CAMERA_GET_MAIN,
+                OffsetTable.UNITY_CAMERA_GET_TARGET_TEXTURE,
+                OffsetTable.UNITY_CAMERA_SET_TARGET_TEXTURE,
+                OffsetTable.UNITY_CAMERA_GET_DEPTH,
+                OffsetTable.UNITY_CAMERA_SET_DEPTH,
+                OffsetTable.UNITY_CAMERA_SET_CULLING_MASK,
+                OffsetTable.UNITY_CAMERA_GET_CLEAR_FLAGS,
+                OffsetTable.UNITY_CAMERA_SET_CLEAR_FLAGS,
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS_COUNT,
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS,
+                OffsetTable.UNITY_CAMERA_SET_BACKGROUND_COLOR,
+                OffsetTable.UNITY_CAMERA_SET_OCCLUSION_CULLING,
+                OffsetTable.UNITY_CAMERA_GET_ALLOW_HDR,
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_HDR,
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_MSAA,
+                OffsetTable.UNITY_CAMERA_ADD_COMMAND_BUFFER,
+                OffsetTable.UNITY_CAMERA_REMOVE_COMMAND_BUFFER,
+                OffsetTable.UNITY_GAME_OBJECT_CTOR_NAME,
+                OffsetTable.UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE,
+                OffsetTable.UNITY_BEHAVIOUR_SET_ENABLED,
+                OffsetTable.UNITY_BEHAVIOUR_GET_IS_ACTIVE_AND_ENABLED,
+                OffsetTable.UNITY_OBJECT_DESTROY_1,
+                OffsetTable.UNITY_OBJECT_DONT_DESTROY_ON_LOAD,
+                OffsetTable.UNITY_RT_CTOR_5,
+                OffsetTable.UNITY_RT_CREATE,
+                OffsetTable.UNITY_RT_IS_CREATED,
+                OffsetTable.UNITY_RT_RELEASE,
+                OffsetTable.UNITY_RT_SET_AA,
+                OffsetTable.UNITY_RT_SET_USE_MIPMAP,
+                OffsetTable.UNITY_RT_SET_AUTO_GENERATE_MIPS,
+                OffsetTable.UNITY_TEXTURE_SET_FILTER_MODE,
+                OffsetTable.UNITY_TEXTURE_SET_WRAP_MODE,
+                OffsetTable.UNITY_CMDBUF_CTOR,
+                OffsetTable.UNITY_CMDBUF_BLIT_RTI,
+                OffsetTable.UNITY_CMDBUF_RELEASE,
+                OffsetTable.UNITY_RTI_CTOR_BUILTIN,
+                OffsetTable.UNITY_RTI_CTOR_TEX,
+            )
+            initRenderResolution(offsets, initialResPct)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun setRenderResolutionOverrideSafe(resPct: Int) {
+        if (!isAvailable) return
+        try {
+            setRenderResolutionOverride(resPct)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
+
+    fun getRenderResolutionDiagStatusSafe(): String {
+        if (!isAvailable) return "native_unavailable"
+        return try {
+            getRenderResolutionDiagStatus()
+        } catch (_: UnsatisfiedLinkError) {
+            "symbol_missing"
+        }
+    }
 }
