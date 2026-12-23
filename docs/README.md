@@ -189,6 +189,7 @@
 | [`notes/MIUIX_095_UPGRADE.md`](notes/MIUIX_095_UPGRADE.md) | 活跃 | **MIUIX 0.9.5-rc06 / miuix-nav 升级笔记**：工具链全量对齐（Gradle 9.9.3/AGP 9.5.3/Kotlin 2.5.0/compileSdk 37.2/JVM 21）、`GlassTopAppBar` + 标准 `GlassNavigationBar` 定案、`Route` `@Serializable` 崩溃、顶栏穿透修复与已否决的 iOS 液态玻璃方案 |
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
 | [`notes/RACE_LENGTH_ONE_LAP.md`](notes/RACE_LENGTH_ONE_LAP.md) | 活跃 | **游戏内比赛长度新增「1 laps」选项（`race_length_hook`）**：31 处 `GetRaceLengthSetting` 调用方审计、UI 索引 `0` ↔ 存储哨兵 `8` ↔ 全局投影 `0` 映射、`StandingsLogic.Awake` `lapsCount[0]=1` 与 `prerunHandler` 标签/变动检测协同 |
+| [`notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`](notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md) | 活跃 | **渲染分辨率覆盖（`res_hook`）与抗锯齿（`DirectTAA` / `MSAA`）逆向实测**：Unity 2022.3.62f3 Vulkan 车库/赛道管线真相、50%–200% 覆盖与车手叠加相机防黑屏、以及暂存 `feat/aa-override` 分支的 `DirectTAA v4–v10` 探索、Adreno 740 Scene 功耗边界与 10 条已否决死路 |
 
 ### 设计契约（`design/`）
 
