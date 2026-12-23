@@ -1063,6 +1063,8 @@ fun ConfigureMiscScreen(
 ) {
     // 路肩振感开启确认弹窗：打开路肩开关且抓地力反馈含振感时弹（每次都要确认）。
     var showKerbWarnDialog by remember { mutableStateOf(false) }
+    // DirectTAA v1 实验性抗锯齿开启确认弹窗：从其他档位切到 DirectTAA v1 时弹，点确认后才生效。
+    var showDirectTaaWarnDialog by remember { mutableStateOf(false) }
 
     // 物理横屏原生分辨率（宽 × 高），与游戏侧 Display.main.systemWidth/Height 对齐。
     val miscContext = androidx.compose.ui.platform.LocalContext.current
@@ -1182,7 +1184,7 @@ fun ConfigureMiscScreen(
                 onCheckedChange = actions::setHidePhotoModeLogo
             )
             OverlayDropdownPreference(
-                title = "抗锯齿覆盖",
+                title = "抗锯齿覆盖（实验性）",
                 summary = "替换游戏原生的软件抗锯齿",
                 items = ModConfig.HardwareAaMode.entries.map {
                     hardwareAaModeName(it)
@@ -1199,9 +1201,12 @@ fun ConfigureMiscScreen(
                     uiState.hardwareAaMode
                 ),
                 onSelectedIndexChange = { index ->
-                    actions.setHardwareAaMode(
-                        ModConfig.HardwareAaMode.entries[index]
-                    )
+                    val target = ModConfig.HardwareAaMode.entries[index]
+                    if (target == ModConfig.HardwareAaMode.TAA && uiState.hardwareAaMode != ModConfig.HardwareAaMode.TAA) {
+                        showDirectTaaWarnDialog = true
+                    } else {
+                        actions.setHardwareAaMode(target)
+                    }
                 },
             )
             // ── 路肩振感反馈（抓地力反馈上方）──
@@ -1383,7 +1388,62 @@ fun ConfigureMiscScreen(
             }
         }
     )
+
+    // DirectTAA v1 实验性抗锯齿确认弹窗：标题居中，正文左对齐可滚动，确认后才切换。
+    OverlayDialog(
+        show = showDirectTaaWarnDialog,
+        title = "⚠️ DirectTAA v1 说明",
+        onDismissRequest = { showDirectTaaWarnDialog = false },
+        onDismissFinished = { },
+        content = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                MarkdownText(
+                    markdown = DIRECT_TAA_V1_WARN_MARKDOWN,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxHeightFraction = 0.55f,
+                    textSizeSp = 14f,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextButton(
+                        text = "取消",
+                        onClick = { showDirectTaaWarnDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(20.dp))
+                    TextButton(
+                        text = "确认开启",
+                        onClick = {
+                            showDirectTaaWarnDialog = false
+                            actions.setHardwareAaMode(ModConfig.HardwareAaMode.TAA)
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
+    )
 }
+
+/**
+ * DirectTAA v1 开启前说明正文（Markdown）。
+ * 段落间留空行供 [MarkdownText] 分段渲染，正文内不写 `##` 标题避免与 OverlayDialog 标题冲突。
+ */
+private const val DIRECT_TAA_V1_WARN_MARKDOWN = """**为什么需要自研抗锯齿**
+
+Ala Mobile 基于较旧的 Unity 2022.3.62f3 Built-in Forward 渲染管线。游戏原生仅在车库启用基础软件 FXAA3，进入赛道后会直接关闭全部后处理并直绘屏幕，既没有原生 TAA，也无法通过常规参数获得高质量抗锯齿。
+
+**DirectTAA v1 如何实现**
+
+该模式完全绕过游戏缺失的后处理管线，由模块自研并注入原生着色器：为主相机施加 16 点亚像素抖动，直接复用硬件深度缓冲进行跨帧相机重投影（跳过高开销的 Depth 与 MotionVectors 预处理 Pass），并结合驾驶舱双假设运动锁定与亚像素细线保留机制，在车库与赛道全程完成多帧时域融合抗锯齿。
+
+**效果与代价**
+
+开启后可明显抑制赛道护墙、铁丝网、路肩边缘与车身斜线的锯齿和闪烁。但受限于 Built-in 管线机制，必须引入离屏渲染目标、双历史缓冲与额外后处理 Pass，120 FPS 下实测整机功耗会增加 **约 30%**（发热与耗电上升明显），同时在高速运动或镜头快速切换时可能出现一定程度的画面软化与拖影残影。请结合设备散热与续航按需启用。"""
 
 /**
  * Slider 包装组件。miuix 没有 SliderPreference，所以用 Card 内 Column+Text+Slider 手写
@@ -1990,8 +2050,5 @@ private fun renderResolutionModeName(mode: ModConfig.RenderResolutionMode): Stri
 private fun hardwareAaModeName(mode: ModConfig.HardwareAaMode): String = when (mode) {
     ModConfig.HardwareAaMode.UNCHANGED -> "不修改"
     ModConfig.HardwareAaMode.OFF -> "关闭抗锯齿"
-    ModConfig.HardwareAaMode.SMAA -> "SMAA"
-    ModConfig.HardwareAaMode.TAA -> "TAA（推荐）"
-    ModConfig.HardwareAaMode.MSAA_2X -> "2x MSAA"
-    ModConfig.HardwareAaMode.MSAA_4X -> "4x MSAA"
+    ModConfig.HardwareAaMode.TAA -> "DirectTAA v1"
 }

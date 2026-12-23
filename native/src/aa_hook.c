@@ -923,6 +923,7 @@ static void teardown_standalone_taa_cmd_on_unity_main(const char *reason) {
         LOGI("aa_hook: standalone DirectTAA CommandBuffer released (reason=%s)", reason);
     }
     // 若仍处于 >100% SSAA 模式，恢复 PresentCamera 直接 Blit(superResRT -> CameraTarget)
+    res_set_photo_source_rt(NULL);
     res_restore_present_blit();
     g_taa_standalone_active = false;
 }
@@ -983,7 +984,7 @@ static void tick_direct_taa_perf_telemetry(void *cam, int w, int h, int fmt, con
         double ms = (dt_s * 1000.0) / (double) g_fps_window_frames;
         atomic_store_explicit(&g_diag_fps_x10, (int) lround(fps * 10.0), memory_order_relaxed);
         if (g_fps_logs_for_cam < 4 || (g_fps_logs_for_cam % 5) == 0) {
-            LOGI("aa_hook: DirectTAA v10 perf[%s] cam=%p (%dx%d fmt=%d): %.1f FPS (%.2f ms/frame, preCull=%d dTaa=%d)",
+            LOGI("aa_hook: DirectTAA v1 perf[%s] cam=%p (%dx%d fmt=%d): %.1f FPS (%.2f ms/frame, preCull=%d dTaa=%d)",
                  path_tag, cam, w, h, fmt, fps, ms,
                  atomic_load_explicit(&g_diag_precull_frames, memory_order_relaxed),
                  atomic_load_explicit(&g_diag_direct_taa_frames, memory_order_relaxed));
@@ -1021,9 +1022,9 @@ static void bind_direct_taa_uniforms(void *taa_mat, void *hist_read, float cockp
         g_fn_mat_set_vec_str(taa_mat, g_str_jitter.ptr, g_curr_jitter_u, g_curr_jitter_v, 0.0f, 0.0f, NULL);
     }
     if (g_fn_mat_set_vec_id && g_prop_id_blend_params != 0) {
-        g_fn_mat_set_vec_id(taa_mat, g_prop_id_blend_params, 0.86f, 0.50f, cockpit_lock, 0.65f, NULL);
+        g_fn_mat_set_vec_id(taa_mat, g_prop_id_blend_params, 0.94f, 0.87f, cockpit_lock, 0.0f, NULL);
     } else if (g_fn_mat_set_vec_str) {
-        g_fn_mat_set_vec_str(taa_mat, g_str_blend_params.ptr, 0.86f, 0.50f, cockpit_lock, 0.65f, NULL);
+        g_fn_mat_set_vec_str(taa_mat, g_str_blend_params.ptr, 0.94f, 0.87f, cockpit_lock, 0.0f, NULL);
     }
     if (g_fn_mat_set_vec_id) {
         for (int r = 0; r < 4; r++) {
@@ -1037,6 +1038,7 @@ static void bind_direct_taa_uniforms(void *taa_mat, void *hist_read, float cockp
 }
 
 static void teardown_direct_taa_history_on_unity_main(const char *reason) {
+    res_set_photo_source_rt(NULL);
     bool had_any = false;
     for (int i = 0; i < 2; i++) {
         void *rt = managed_ref_get_alive(&g_taa_hist_rt_refs[i]);
@@ -1126,7 +1128,7 @@ static bool run_direct_taa_blit_on_unity_main(void *src, void *dst) {
 
     if (main_cam != managed_ref_get_alive(&g_dtaa_logged_cam_ref)) {
         managed_ref_set(&g_dtaa_logged_cam_ref, main_cam);
-        LOGI("aa_hook: DirectTAA v10 active[beautify] on cam=%p (%dx%d fmt=%d pass=%d depthReproj=%d copyTex=%d)",
+        LOGI("aa_hook: DirectTAA v1 active[beautify] on cam=%p (%dx%d fmt=%d pass=%d depthReproj=%d copyTex=%d)",
              main_cam, w, h, fmt, pass_idx, use_depth_reproj ? 1 : 0, use_copy_tex ? 1 : 0);
     }
 
@@ -1222,13 +1224,15 @@ static bool prepare_standalone_direct_taa_frame_on_unity_main(void *cam) {
     }
     g_fn_cmdbuf_blit_rti_mat_pass(tcmd, &rti_scene, &rti_write, taa_mat, pass_idx, NULL);
 
-    // PresentCamera 直接将 hist_write 呈现到 Backbuffer（零二次拷贝！）
+    // PresentCamera 直接将 hist_write 呈现到 Backbuffer（零二次拷贝！），
+    // 并同步登记为 >100% 照相模式抓图源，避免拍照绕过 DirectTAA 抓到裸 superResRT。
     g_fn_cmdbuf_clear(pcmd, NULL);
     g_fn_cmdbuf_blit_rti(pcmd, &rti_write, &rti_target, NULL);
+    res_set_photo_source_rt(hist_write);
 
     if (cam != managed_ref_get_alive(&g_dtaa_logged_cam_ref)) {
         managed_ref_set(&g_dtaa_logged_cam_ref, cam);
-        LOGI("aa_hook: DirectTAA v10 active[standalone] on cam=%p (%dx%d fmt=%d pass=%d zeroPrepass=%d)",
+        LOGI("aa_hook: DirectTAA v1 active[standalone] on cam=%p (%dx%d fmt=%d pass=%d zeroPrepass=%d)",
              cam, w, h, fmt, pass_idx, use_depth_reproj ? 1 : 0);
     }
     return true;
@@ -1851,7 +1855,7 @@ static void apply_direct_taa_precull_for_cam(void *cam) {
     if (cam != managed_ref_get_alive(&g_precull_logged_cam_ref)) {
         managed_ref_set(&g_precull_logged_cam_ref, cam);
         int dm = g_fn_cam_get_depth_mode ? g_fn_cam_get_depth_mode(cam, NULL) : -1;
-        LOGI("aa_hook: DirectTAA v10 preCull jitter active on cam=%p (%dx%d dm=%d standalone=%d depthReproj=%d)",
+        LOGI("aa_hook: DirectTAA v1 preCull jitter active on cam=%p (%dx%d dm=%d standalone=%d depthReproj=%d)",
              cam, pw, ph, dm, g_taa_standalone_active ? 1 : 0, can_use_depth_reproj_taa() ? 1 : 0);
     }
 
@@ -2321,7 +2325,7 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
     }
     atomic_store_explicit(&g_hooks_installed, true, memory_order_release);
 
-    LOGI("aa_hook: installed v12 DirectTAAv10 (mode=%d, resPct=%d, bundle=%s, firePC=%d, firePR=%d, planar=%d, depthReproj=%d, hideFlags=%d)",
+    LOGI("aa_hook: installed DirectTAA v1 (mode=%d, resPct=%d, bundle=%s, firePC=%d, firePR=%d, planar=%d, depthReproj=%d, hideFlags=%d)",
          mode, res_get_override_pct(),
          g_config.taa_bundle_path[0] ? g_config.taa_bundle_path : "(none)",
          (g_cam_fire_precull_stub != NULL) ? 1 : 0,
@@ -2355,6 +2359,7 @@ void aa_uninstall_hooks(void) {
     g_fn_blit_2 = NULL;
     atomic_store_explicit(&g_aa_mode, AA_MODE_UNCHANGED, memory_order_release);
     atomic_store_explicit(&g_msaa_dirty, false, memory_order_release);
+    res_set_photo_source_rt(NULL);
     res_set_force_scene_rt(false);
 }
 

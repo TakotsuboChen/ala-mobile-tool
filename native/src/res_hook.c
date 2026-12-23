@@ -402,6 +402,7 @@ static managed_ref_t g_ssaa_present_cam_ref = {0};
 static managed_ref_t g_ssaa_cmd_ref = {0};
 static managed_ref_t g_ssaa_bound_cam_ref = {0};
 static managed_ref_t g_ssaa_overlay_cam_refs[RES_MAX_OVERLAY_CAMS] = {0};
+static managed_ref_t g_photo_source_rt_ref = {0};
 static float         g_present_cam_depth = -999.0f;
 static bool          g_present_cam_enabled = false;
 
@@ -641,6 +642,7 @@ static void teardown_super_res_on_unity_main(const char *reason) {
             if (g_fn_obj_destroy) g_fn_obj_destroy(rt_alive, NULL);
         }
         managed_ref_clear(&g_ssaa_rt_ref);
+        managed_ref_clear(&g_photo_source_rt_ref);
         g_ssaa_rt_w = 0;
         g_ssaa_rt_h = 0;
         g_ssaa_rt_fmt = -1;
@@ -1231,36 +1233,51 @@ static void proxy_replay_ui_take_picture(void *self, void *mi) {
     g_replay_ui_take_pic_orig(self, mi);
 }
 
-// 快门关闭静态拍照：>100% 时直接从 superResRT 转 sRGB Texture2D（避免 Backbuffer 锁死 100%）。
+static void *get_photo_capture_source_rt(bool *out_is_taa) {
+    void *taa_rt = managed_ref_get_alive(&g_photo_source_rt_ref);
+    if (taa_rt != NULL) {
+        if (out_is_taa) *out_is_taa = true;
+        return taa_rt;
+    }
+    if (out_is_taa) *out_is_taa = false;
+    return managed_ref_get_alive(&g_ssaa_rt_ref);
+}
+
+// 快门关闭静态拍照：>100% 时直接从最终呈现 RT（开启独立 DirectTAA 时取融合后的 hist_write，否则取 superResRT）转 sRGB Texture2D。
 static void *proxy_capture_as_texture(void *mi) {
     int pct = atomic_load_explicit(&g_res_override_pct, memory_order_acquire);
     if (pct > 100) {
-        void *cur_rt = managed_ref_get_alive(&g_ssaa_rt_ref);
+        bool from_taa = false;
+        void *cur_rt = get_photo_capture_source_rt(&from_taa);
         if (cur_rt != NULL && g_ssaa_rt_w >= 64 && g_ssaa_rt_h >= 64) {
             bool logo_composited = false;
             void *tex = readback_rt_to_srgb_tex2d(cur_rt, g_ssaa_rt_w, g_ssaa_rt_h, &logo_composited);
             if (tex != NULL) {
-                LOGI("res_hook: photo(shutter=off) captured superResRT %dx%d (override=%d%%, logo=%d)",
+                LOGI("res_hook: photo(shutter=off) captured %s %dx%d (override=%d%%, logo=%d)",
+                     from_taa ? "taaRT" : "superResRT",
                      g_ssaa_rt_w, g_ssaa_rt_h, pct, logo_composited ? 1 : 0);
                 return tex;
             }
-            LOGW("res_hook: photo(shutter=off) superResRT readback failed, falling back to Backbuffer");
+            LOGW("res_hook: photo(shutter=off) %s readback failed, falling back to Backbuffer",
+                 from_taa ? "taaRT" : "superResRT");
         }
     }
     return g_capture_as_tex_orig(mi);
 }
 
-// 快门开启运动模糊每帧抓取：>100% 时将 superResRT 做 Y-flip 拷入 rt2，
-// 抵消 Hidden/MotionBlur/Apply 中无条件执行的 uv.y = 1.0 - uv.y。
+// 快门开启运动模糊每帧抓取：>100% 时将最终呈现 RT（独立 DirectTAA 时为 hist_write，否则为 superResRT）
+// 做 Y-flip 拷入 rt2，抵消 Hidden/MotionBlur/Apply 中无条件执行的 uv.y = 1.0 - uv.y。
 static void proxy_capture_into_rt(void *rt, void *mi) {
     int pct = atomic_load_explicit(&g_res_override_pct, memory_order_acquire);
     if (pct > 100 && g_mb_upgraded) {
-        void *cur_rt = managed_ref_get_alive(&g_ssaa_rt_ref);
+        bool from_taa = false;
+        void *cur_rt = get_photo_capture_source_rt(&from_taa);
         if (cur_rt != NULL && is_unity_obj_alive(rt)) {
             if (blit_flip_y_rt(cur_rt, rt)) {
                 return;
             }
-            LOGW("res_hook: photo(shutter=on) superResRT flip-blit failed, falling back to Backbuffer");
+            LOGW("res_hook: photo(shutter=on) %s flip-blit failed, falling back to Backbuffer",
+                 from_taa ? "taaRT" : "superResRT");
         }
     }
     g_capture_into_rt_orig(rt, mi);
@@ -1616,6 +1633,7 @@ bool res_get_scene_rt_state(void **out_rt, int *out_w, int *out_h, int *out_fmt,
 }
 
 void res_restore_present_blit(void) {
+    managed_ref_clear(&g_photo_source_rt_ref);
     void *cur_rt = managed_ref_get_alive(&g_ssaa_rt_ref);
     if (cur_rt != NULL && g_ssaa_cmd_ref.ptr != NULL &&
         g_fn_cmdbuf_clear && g_fn_cmdbuf_blit_rti && g_fn_rti_ctor_tex && g_fn_rti_ctor_builtin) {
@@ -1626,6 +1644,14 @@ void res_restore_present_blit(void) {
         g_fn_rti_ctor_builtin(&dst_rti, UNITY_BUILTIN_RT_CAMERA_TARGET, NULL);
         g_fn_cmdbuf_clear(g_ssaa_cmd_ref.ptr, NULL);
         g_fn_cmdbuf_blit_rti(g_ssaa_cmd_ref.ptr, &src_rti, &dst_rti, NULL);
+    }
+}
+
+void res_set_photo_source_rt(void *rt) {
+    if (rt != NULL && is_unity_obj_alive(rt)) {
+        managed_ref_set(&g_photo_source_rt_ref, rt);
+    } else {
+        managed_ref_clear(&g_photo_source_rt_ref);
     }
 }
 

@@ -967,13 +967,13 @@ object NativeBridge {
             val apkPath = resolveModuleApkPath(context) ?: return ""
             val cacheBase = context?.cacheDir
                 ?: File(System.getProperty("java.io.tmpdir", "/data/local/tmp") ?: "/data/local/tmp")
-            val outFile = File(cacheBase, "ala_taa_modern_v10.bundle")
+            val outFile = File(cacheBase, "ala_taa_direct_v1.bundle")
             ZipFile(apkPath).use { zip ->
                 val entry = zip.getEntry("assets/ala_taa_modern.bundle") ?: return ""
                 if (outFile.exists() && outFile.length() == entry.size && entry.size > 0L) {
                     return outFile.absolutePath
                 }
-                val tmp = File(cacheBase, "ala_taa_modern_v10.bundle.tmp")
+                val tmp = File(cacheBase, "ala_taa_direct_v1.bundle.tmp")
                 zip.getInputStream(entry).use { input ->
                     FileOutputStream(tmp).use { output ->
                         input.copyTo(output)

@@ -382,20 +382,22 @@ object ModConfig {
      * - [SSAA_1_5X]：1.5x SSAA 超采样渲染下采样（关锐化 + Trilinear/Aniso16）。
      * - [SSAA_2X]：2.0x SSAA 超采样渲染下采样（关锐化 + Trilinear/Aniso16）。
      */
+    /**
+     * 抗锯齿覆盖（实验性）档位：
+     * - [UNCHANGED]：不修改，透传游戏原生行为（车库 FXAA3 + Beautify 深度 AA，赛道无 AA）。
+     * - [OFF]：关闭抗锯齿（禁用原生 FXAA3 与 Beautify 深度 AA）。
+     * - [TAA]：DirectTAA v1（自研零 Pre-Pass 硬件深度重投影时域抗锯齿，车库/赛道全覆盖）。
+     */
     enum class HardwareAaMode(val value: String, val nativeCode: Int) {
         UNCHANGED("unchanged", -1),
         OFF("off", 0),
-        SMAA("smaa", 1),
-        TAA("taa", 2),
-        MSAA_2X("2x", 3),
-        MSAA_4X("4x", 4);
+        TAA("taa", 2);
 
         companion object {
             fun from(value: String?): HardwareAaMode {
-                // 兼容早期测试版存过的旧档位：高开销 MSAA+TAA / SSAA+TAA 迁移至低开销现代 TAA，旧高倍 MSAA 迁移至 4x MSAA
+                // 兼容早期测试版存过的旧档位：旧 TAA 变体迁移至 DirectTAA v1，其余已下线档位（SMAA/MSAA/SSAA）安全回落至不修改。
                 if (value == "2x_taa" || value == "4x_taa" || value == "8x_taa" ||
                     value == "ssaa_1_25x_taa" || value == "ssaa_1_5x_taa") return TAA
-                if (value == "4x_smaa" || value == "ssaa_1_5x" || value == "ssaa_2x" || value == "8x") return MSAA_4X
                 return entries.find { it.value == value } ?: UNCHANGED
             }
         }
