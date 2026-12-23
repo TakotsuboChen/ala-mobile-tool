@@ -240,4 +240,26 @@ class LiveryHistoryMetaTest {
         assertFalse(fictionalJson.has("team_en_name"))
         assertFalse(fictionalJson.has("primary_color"))
     }
+
+    @Test
+    fun `driverShortName extracts last name while keeping East Asian full names`() {
+        assertEquals("维斯塔潘", LiveryConstants.driverShortName("马克斯·维斯塔潘"))
+        assertEquals("勒克莱尔", LiveryConstants.driverShortName("夏尔·勒克莱尔"))
+        assertEquals("皮亚斯特里", LiveryConstants.driverShortName("奥斯卡·皮亚斯特里"))
+        assertEquals("阿尔本", LiveryConstants.driverShortName("亚历山大·阿尔本"))
+        assertEquals("德·拉·罗萨", LiveryConstants.driverShortName("佩德罗·德·拉·罗萨"))
+        assertEquals("迪·雷斯塔", LiveryConstants.driverShortName("保罗·迪·雷斯塔"))
+        assertEquals("蒙托亚", LiveryConstants.driverShortName("胡安·帕布罗·蒙托亚"))
+        assertEquals("周冠宇", LiveryConstants.driverShortName("周冠宇"))
+        assertEquals("角田裕毅", LiveryConstants.driverShortName("角田裕毅"))
+        assertEquals("小林可梦伟", LiveryConstants.driverShortName("小林可梦伟"))
+        assertEquals("熊龙", LiveryConstants.driverShortName("熊龙"))
+        assertEquals("Beltoise", LiveryConstants.driverShortName("Jean-Pierre Beltoise"))
+        assertEquals("Villeneuve", LiveryConstants.driverShortName("Jacques Villeneuve, Sr."))
+
+        assertEquals("维斯塔潘头盔", LiveryConstants.slotDisplayLabel(LiveryConstants.SLOT_HELMET_1, "马克斯·维斯塔潘"))
+        assertEquals("周冠宇头盔", LiveryConstants.slotDisplayLabel(LiveryConstants.SLOT_HELMET_2, "周冠宇"))
+        assertEquals("角田裕毅头盔", LiveryConstants.slotDisplayLabel(LiveryConstants.SLOT_HELMET_2, "角田裕毅"))
+        assertEquals("二号车手头盔", LiveryConstants.slotDisplayLabel(LiveryConstants.SLOT_HELMET_2, ""))
+    }
 }

@@ -42,9 +42,43 @@ object LiveryConstants {
         else -> slotType
     }
 
-    /** 选择了车手的头盔直接显示「{车手名}头盔」（如「乔治·拉塞尔头盔」），未选则兜底「一号/二号车手头盔」。 */
+    private val SURNAME_PARTICLES = setOf("德", "迪", "达", "冯", "拉", "范", "圣", "麦克", "奥", "阿")
+
+    /**
+     * 涂装市场车手短名：欧美车手只显示 Last Name（如「马克斯·维斯塔潘」→「维斯塔潘」、「佩德罗·德·拉·罗萨」→「德·拉·罗萨」），
+     * 东亚汉字全名无间隔号（如「周冠宇」、「角田裕毅」、「小林可梦伟」）保留全名。
+     */
+    fun driverShortName(driverName: String): String {
+        val s = driverName.trim()
+        if (s.isEmpty()) return ""
+        if ('·' in s) {
+            val parts = s.split('·').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.size <= 1) return s
+            var idx = parts.lastIndex
+            while (idx > 1 && parts[idx - 1] in SURNAME_PARTICLES) {
+                idx--
+            }
+            return parts.subList(idx, parts.size).joinToString("·")
+        }
+        if (s.any { it in '\u4E00'..'\u9FFF' }) {
+            return s
+        }
+        var clean = s
+        for (suffix in listOf(", Sr.", ", Jr.", " Sr.", " Jr.")) {
+            if (clean.endsWith(suffix)) {
+                clean = clean.removeSuffix(suffix).trim()
+            }
+        }
+        val tokens = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return if (tokens.size > 1) tokens.last() else clean
+    }
+
+    fun finishDisplayLabel(paintMetallic: Int, finishMatte: Int): String =
+        "${if (paintMetallic == 1) "金属" else "实色"}/${if (finishMatte == 1) "哑光" else "亮面"}"
+
+    /** 选择了车手的头盔直接显示「{车手短名}头盔」（如「拉塞尔头盔」「周冠宇头盔」），未选则兜底「一号/二号车手头盔」。 */
     fun slotDisplayLabel(slotType: String, driverName: String = ""): String {
-        val clean = driverName.trim()
+        val clean = driverShortName(driverName)
         if ((slotType == SLOT_HELMET_1 || slotType == SLOT_HELMET_2) && clean.isNotEmpty()) {
             return "${clean}头盔"
         }
@@ -500,8 +534,11 @@ data class ModSubmissionInfo(
     val seasonYear: Int?,
     val gpName: String,
     val title: String,
+    val oldTitle: String = "",
+    val titleChanged: Boolean = false,
     val description: String = "",
     val oldDescription: String = "",
+    val descriptionChanged: Boolean? = null,
     val reviewNote: String = "",
     val itemCount: Int,
     val slots: List<SubmissionSlotPreview>,
@@ -646,3 +683,10 @@ data class EquippedSlotRecord(
             else -> packTitle
         }
 }
+
+data class SwapDraftSlotsResult(
+    val slotA: SubmissionSlotPreview?,
+    val slotB: SubmissionSlotPreview?,
+    val deletedSlotKeys: List<String>,
+    val flagOverrides: List<SlotFlagOverridePayload>,
+)

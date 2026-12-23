@@ -1509,6 +1509,37 @@ object LiveryClient {
     fun deleteDraftSlot(submissionId: String, slotKey: String): Result<Unit> =
         jsonDelete("/v1/liveries/submissions/$submissionId/files/$slotKey")
 
+    fun swapDraftSlots(
+        submissionId: String,
+        era: Int,
+        teamId: Int,
+        slotA: String,
+        slotB: String,
+    ): Result<SwapDraftSlotsResult> {
+        val body = JSONObject().apply {
+            put("era", era)
+            put("team_id", teamId)
+            put("slot_a", slotA)
+            put("slot_b", slotB)
+        }
+        return when (val r = jsonPost("/v1/liveries/submissions/$submissionId/files/swap", body)) {
+            is Result.Err -> r
+            is Result.Ok -> {
+                val data = r.data
+                val slotAObj = if (data.isNull("slot_a")) null else data.optJSONObject("slot_a")
+                val slotBObj = if (data.isNull("slot_b")) null else data.optJSONObject("slot_b")
+                Result.Ok(
+                    SwapDraftSlotsResult(
+                        slotA = slotAObj?.let { parseSlotPreview(it) },
+                        slotB = slotBObj?.let { parseSlotPreview(it) },
+                        deletedSlotKeys = parseStringList(data.optJSONArray("deleted_slot_keys")),
+                        flagOverrides = parseFlagOverrides(data.optJSONArray("flag_overrides")),
+                    )
+                )
+            }
+        }
+    }
+
     fun submitDraft(submissionId: String, sessionId: String? = null): Result<Unit> {
         val body = JSONObject().apply {
             if (!sessionId.isNullOrBlank()) put("session_id", sessionId)
@@ -1637,24 +1668,7 @@ object LiveryClient {
                     } else {
                         emptyList()
                     }
-                    val flArr = meta.optJSONArray("slot_flag_overrides")
-                    val flagOverrides = if (flArr != null) {
-                        (0 until flArr.length()).mapNotNull { j ->
-                            val fo = flArr.optJSONObject(j) ?: return@mapNotNull null
-                            val sk = fo.optString("slot_key", "")
-                            if (sk.isBlank()) null else SlotFlagOverridePayload(
-                                slotKey = sk,
-                                paintMetallic = fo.optInt("paint_metallic", 0),
-                                finishMatte = fo.optInt("finish_matte", 0),
-                                displayTeamId = if (fo.isNull("display_team_id")) "" else fo.optString("display_team_id", ""),
-                                displayTeamName = if (fo.isNull("display_team_name")) "" else fo.optString("display_team_name", ""),
-                                driverId = if (fo.isNull("driver_id")) "" else fo.optString("driver_id", ""),
-                                driverName = if (fo.isNull("driver_name")) "" else fo.optString("driver_name", ""),
-                            )
-                        }
-                    } else {
-                        emptyList()
-                    }
+                    val flagOverrides = parseFlagOverrides(meta.optJSONArray("slot_flag_overrides"))
                     MySubmissionInfo(
                         id = o.optString("id", ""),
                         actionType = o.optString("action_type", ""),
@@ -1719,8 +1733,15 @@ object LiveryClient {
             seasonYear = if (meta.isNull("season_year")) null else meta.optInt("season_year"),
             gpName = if (meta.isNull("gp_name")) "" else meta.optString("gp_name", ""),
             title = meta.optString("title", ""),
+            oldTitle = if (o.isNull("old_title")) "" else o.optString("old_title", ""),
+            titleChanged = o.optBoolean("title_changed", false),
             description = if (meta.isNull("description")) "" else meta.optString("description", ""),
             oldDescription = if (o.isNull("old_description")) "" else o.optString("old_description", ""),
+            descriptionChanged = if (o.has("description_changed") && !o.isNull("description_changed")) {
+                o.optBoolean("description_changed", false)
+            } else {
+                null
+            },
             reviewNote = if (meta.isNull("review_note")) "" else meta.optString("review_note", ""),
             itemCount = o.optInt("item_count", 0),
             slots = parseSlotPreviews(o.optJSONArray("slots")),
@@ -2184,36 +2205,55 @@ object LiveryClient {
         }
     }
 
+    private fun parseFlagOverrides(arr: JSONArray?): List<SlotFlagOverridePayload> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { j ->
+            val fo = arr.optJSONObject(j) ?: return@mapNotNull null
+            val sk = fo.optString("slot_key", "")
+            if (sk.isBlank()) null else SlotFlagOverridePayload(
+                slotKey = sk,
+                paintMetallic = fo.optInt("paint_metallic", 0),
+                finishMatte = fo.optInt("finish_matte", 0),
+                displayTeamId = if (fo.isNull("display_team_id")) "" else fo.optString("display_team_id", ""),
+                displayTeamName = if (fo.isNull("display_team_name")) "" else fo.optString("display_team_name", ""),
+                driverId = if (fo.isNull("driver_id")) "" else fo.optString("driver_id", ""),
+                driverName = if (fo.isNull("driver_name")) "" else fo.optString("driver_name", ""),
+            )
+        }
+    }
+
+    private fun parseSlotPreview(o: JSONObject): SubmissionSlotPreview = SubmissionSlotPreview(
+        slotKey = o.optString("slot_key", ""),
+        era = o.optInt("era", 0),
+        teamId = o.optInt("team_id", 0),
+        teamName = o.optString("team_name", ""),
+        slotType = o.optString("slot_type", ""),
+        slotLabel = o.optString("slot_label", ""),
+        paintMetallic = o.optInt("paint_metallic", 0),
+        finishMatte = o.optInt("finish_matte", 0),
+        displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+        displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
+        oldDisplayTeamName = if (o.isNull("old_display_team_name")) "" else o.optString("old_display_team_name", ""),
+        displayTeamChanged = o.optBoolean("display_team_changed", false),
+        driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+        driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
+        oldDriverName = if (o.isNull("old_driver_name")) "" else o.optString("old_driver_name", ""),
+        driverChanged = o.optBoolean("driver_changed", false),
+        width = o.optInt("width", 0),
+        height = o.optInt("height", 0),
+        previewUrl = if (o.isNull("preview_url")) "" else o.optString("preview_url", ""),
+        changeStatus = if (o.isNull("change_status")) "" else o.optString("change_status", ""),
+        authorUsername = if (o.isNull("author_username")) "" else o.optString("author_username", ""),
+        oldPreviewUrl = if (o.isNull("old_preview_url")) "" else o.optString("old_preview_url", ""),
+        oldPaintMetallic = o.optInt("old_paint_metallic", 0),
+        oldFinishMatte = o.optInt("old_finish_matte", 0),
+    )
+
     private fun parseSlotPreviews(arr: JSONArray?): List<SubmissionSlotPreview> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            SubmissionSlotPreview(
-                slotKey = o.optString("slot_key", ""),
-                era = o.optInt("era", 0),
-                teamId = o.optInt("team_id", 0),
-                teamName = o.optString("team_name", ""),
-                slotType = o.optString("slot_type", ""),
-                slotLabel = o.optString("slot_label", ""),
-                paintMetallic = o.optInt("paint_metallic", 0),
-                finishMatte = o.optInt("finish_matte", 0),
-                displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
-                displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
-                oldDisplayTeamName = if (o.isNull("old_display_team_name")) "" else o.optString("old_display_team_name", ""),
-                displayTeamChanged = o.optBoolean("display_team_changed", false),
-                driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
-                driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
-                oldDriverName = if (o.isNull("old_driver_name")) "" else o.optString("old_driver_name", ""),
-                driverChanged = o.optBoolean("driver_changed", false),
-                width = o.optInt("width", 0),
-                height = o.optInt("height", 0),
-                previewUrl = if (o.isNull("preview_url")) "" else o.optString("preview_url", ""),
-                changeStatus = if (o.isNull("change_status")) "" else o.optString("change_status", ""),
-                authorUsername = if (o.isNull("author_username")) "" else o.optString("author_username", ""),
-                oldPreviewUrl = if (o.isNull("old_preview_url")) "" else o.optString("old_preview_url", ""),
-                oldPaintMetallic = o.optInt("old_paint_metallic", 0),
-                oldFinishMatte = o.optInt("old_finish_matte", 0),
-            )
+            parseSlotPreview(o)
         }
     }
 

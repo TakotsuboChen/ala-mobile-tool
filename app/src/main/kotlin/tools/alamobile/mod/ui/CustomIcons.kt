@@ -542,3 +542,28 @@ val GroundEffectIcon: ImageVector = f1CarSilhouetteIcon(
     carTranslateY = -54.55067f,
     arrowPath = "M 0 36 H 116 V 31 L 133.4 39 L 116 47 V 42 H 0 Z",
 )
+
+// ── 双向鱼叉互换图标 ⇌（24×24，居中对称，供一号/二号车手头盔互换按钮使用）───
+val SwapHarpoonsIcon: ImageVector = svgIconMulti(
+    name = "SwapHarpoonsIcon",
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+    paths = listOf(
+        SvgPath(
+            d = "M 4.5 9.5 H 19.5 L 15.2 5.2",
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeWidth = 2.1f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ),
+        SvgPath(
+            d = "M 19.5 14.5 H 4.5 L 8.8 18.8",
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeWidth = 2.1f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ),
+    ),
+)

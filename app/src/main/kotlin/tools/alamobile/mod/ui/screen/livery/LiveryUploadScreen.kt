@@ -68,7 +68,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +111,7 @@ import tools.alamobile.mod.livery.PackDetailResponse
 import tools.alamobile.mod.livery.SlotFlagOverridePayload
 import tools.alamobile.mod.livery.SubmissionProofImage
 import tools.alamobile.mod.livery.SubmissionSlotPreview
+import tools.alamobile.mod.ui.SwapHarpoonsIcon
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
@@ -164,6 +167,13 @@ internal data class LocalPickedProofFile(
     val previewBitmap: Bitmap? = null,
 )
 
+internal data class PreSwapSlotSnapshot(
+    val picked: LocalPickedSlotFile?,
+    val staged: SubmissionSlotPreview?,
+    val wasDeletedInherited: Boolean,
+    val flagOverride: SlotFlagOverridePayload?,
+)
+
 internal class LiveryUploadComposerViewModel : ViewModel() {
     var seasons by mutableStateOf(LiveryConstants.BUILTIN_SEASONS)
     var editingSubmissionId by mutableStateOf<String?>(null)
@@ -215,7 +225,175 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
     var isPreExistingDraft by mutableStateOf(false)
     var hasLocalEdits by mutableStateOf(false)
     var draftExpiredError by mutableStateOf(false)
+    val pendingHelmetSwaps = mutableStateMapOf<Pair<Int, Int>, Boolean>()
+    val preSwapSnapshots = HashMap<Pair<Int, Int>, Pair<PreSwapSlotSnapshot, PreSwapSlotSnapshot>>()
+    val swapFlushMutex = Mutex()
+    val uploadedPickSeqs = ConcurrentHashMap<Long, String>()
     var textAutoSaveJob: Job? = null
+
+    /**
+     * 计算与服务端当前顺序严格对齐的 (deletedSlotKeys, flagOverrides)。
+     * 对于尚在本地 pendingHelmetSwaps 未 flush 的车队，回退使用互换前快照中的服务端状态，
+     * 防止编辑期顺带的文字/其他槽位保存把乐观互换后的 deleted 状态提前写进服务端。
+     */
+    fun computeServerAlignedDraftEdits(): Pair<List<String>, List<SlotFlagOverridePayload>> {
+        val pendingSlotKeys = HashSet<String>(pendingHelmetSwaps.size * 2)
+        val serverDeletes = LinkedHashSet<String>()
+        val serverFlags = LinkedHashMap<String, SlotFlagOverridePayload>()
+
+        pendingHelmetSwaps.keys.forEach { pair ->
+            val k1 = LiveryConstants.slotKey(pair.first, pair.second, LiveryConstants.SLOT_HELMET_1)
+            val k2 = LiveryConstants.slotKey(pair.first, pair.second, LiveryConstants.SLOT_HELMET_2)
+            pendingSlotKeys.add(k1)
+            pendingSlotKeys.add(k2)
+            val snaps = preSwapSnapshots[pair]
+            if (snaps != null) {
+                val (s1, s2) = snaps
+                if (s1.wasDeletedInherited && k1 in inheritedSlots && s1.picked == null && s1.staged == null) {
+                    serverDeletes.add(k1)
+                }
+                if (s2.wasDeletedInherited && k2 in inheritedSlots && s2.picked == null && s2.staged == null) {
+                    serverDeletes.add(k2)
+                }
+                if (!s1.wasDeletedInherited && k1 in inheritedSlots && s1.picked == null && s1.staged == null && s1.flagOverride != null) {
+                    serverFlags[k1] = s1.flagOverride
+                }
+                if (!s2.wasDeletedInherited && k2 in inheritedSlots && s2.picked == null && s2.staged == null && s2.flagOverride != null) {
+                    serverFlags[k2] = s2.flagOverride
+                }
+            }
+        }
+
+        val activeSnap = inheritedSlots.filterKeys {
+            it !in pendingSlotKeys &&
+                it !in deletedInheritedKeys &&
+                it !in localPickedFiles &&
+                it !in remoteStagedSlots
+        }
+        deletedInheritedKeys.keys.forEach { k ->
+            if (k !in pendingSlotKeys && k in inheritedSlots && k !in localPickedFiles && k !in remoteStagedSlots) {
+                serverDeletes.add(k)
+            }
+        }
+        inheritedFlagOverrides.values.forEach { fo ->
+            if (fo.slotKey !in pendingSlotKeys && fo.slotKey in activeSnap) {
+                serverFlags[fo.slotKey] = fo
+            }
+        }
+        return serverDeletes.sorted() to serverFlags.values.sortedBy { it.slotKey }
+    }
+
+    /**
+     * 在落盘边界（确认提交 / 保存草稿 / 互换后继续操作同队头盔前）将待互换车队原子同步到服务端。
+     * 返回 null 表示全部成功，非空为错误提示文案。
+     */
+    suspend fun flushPendingHelmetSwaps(
+        context: Context,
+        sid: String,
+        onlyTeam: Pair<Int, Int>? = null,
+        updateUi: Boolean = true,
+    ): String? = swapFlushMutex.withLock {
+        val targets = if (onlyTeam != null) {
+            if (pendingHelmetSwaps[onlyTeam] == true) listOf(onlyTeam) else emptyList()
+        } else {
+            pendingHelmetSwaps.keys.toList()
+        }
+        if (targets.isEmpty()) return@withLock null
+
+        for (pair in targets) {
+            if (pendingHelmetSwaps[pair] != true) continue
+            val (era, teamId) = pair
+            val k1 = LiveryConstants.slotKey(era, teamId, LiveryConstants.SLOT_HELMET_1)
+            val k2 = LiveryConstants.slotKey(era, teamId, LiveryConstants.SLOT_HELMET_2)
+
+            // 汇合该队在途的旧槽位压缩/上传任务，保证服务端已有对应槽位
+            slotCompressJobs[k1]?.join()
+            slotCompressJobs[k2]?.join()
+
+            val snaps = preSwapSnapshots[pair]
+            val lp1 = localPickedFiles[k1]
+            val lp2 = localPickedFiles[k2]
+            val uploaded1 = lp1 != null && uploadedPickSeqs.containsKey(lp1.pickSeq)
+            val uploaded2 = lp2 != null && uploadedPickSeqs.containsKey(lp2.pickSeq)
+            val unuploaded1 = lp1 != null && !uploaded1
+            val unuploaded2 = lp2 != null && !uploaded2
+
+            val hadAnyServerOrigin = snaps == null ||
+                snaps.first.staged != null || snaps.second.staged != null ||
+                (!snaps.first.wasDeletedInherited && k1 in inheritedSlots) ||
+                (!snaps.second.wasDeletedInherited && k2 in inheritedSlots) ||
+                uploaded1 || uploaded2
+
+            if (!hadAnyServerOrigin) {
+                pendingHelmetSwaps.remove(pair)
+                preSwapSnapshots.remove(pair)
+                continue
+            }
+
+            val curUrl1 = remoteStagedSlots[k1]?.previewUrl
+            val curUrl2 = remoteStagedSlots[k2]?.previewUrl
+            val bmp1 = lp1?.previewBitmap ?: curUrl1?.let { LiveryClient.peekPreviewCache(it) }
+            val bmp2 = lp2?.previewBitmap ?: curUrl2?.let { LiveryClient.peekPreviewCache(it) }
+
+            val swapRes = withContext(Dispatchers.IO) {
+                LiveryClient.swapDraftSlots(
+                    submissionId = sid,
+                    era = era,
+                    teamId = teamId,
+                    slotA = LiveryConstants.SLOT_HELMET_1,
+                    slotB = LiveryConstants.SLOT_HELMET_2,
+                )
+            }
+            when (swapRes) {
+                is LiveryClient.Result.Ok -> {
+                    val data = swapRes.data
+                    val newSlotA = data.slotA
+                    val newSlotB = data.slotB
+                    withContext(Dispatchers.IO) {
+                        if (bmp1 != null && newSlotA != null && newSlotA.previewUrl.isNotBlank()) {
+                            LiveryClient.seedPreviewCache(context, newSlotA.previewUrl, bmp1)
+                        }
+                        if (bmp2 != null && newSlotB != null && newSlotB.previewUrl.isNotBlank()) {
+                            LiveryClient.seedPreviewCache(context, newSlotB.previewUrl, bmp2)
+                        }
+                    }
+                    pendingHelmetSwaps.remove(pair)
+                    preSwapSnapshots.remove(pair)
+                    lastSyncedMetaSignature = null
+                    if (updateUi) {
+                        if (!unuploaded1) {
+                            if (uploaded1) localPickedFiles.remove(k1)
+                            if (newSlotA != null) {
+                                remoteStagedSlots[k1] = newSlotA
+                            } else {
+                                remoteStagedSlots.remove(k1)
+                            }
+                        }
+                        if (!unuploaded2) {
+                            if (uploaded2) localPickedFiles.remove(k2)
+                            if (newSlotB != null) {
+                                remoteStagedSlots[k2] = newSlotB
+                            } else {
+                                remoteStagedSlots.remove(k2)
+                            }
+                        }
+                        val delSet = data.deletedSlotKeys.toSet()
+                        if (k1 in delSet) deletedInheritedKeys[k1] = true else deletedInheritedKeys.remove(k1)
+                        if (k2 in delSet) deletedInheritedKeys[k2] = true else deletedInheritedKeys.remove(k2)
+                        inheritedFlagOverrides.remove(k1)
+                        inheritedFlagOverrides.remove(k2)
+                    }
+                }
+                is LiveryClient.Result.Err -> {
+                    if (swapRes.code == 409 || swapRes.code == 410 || swapRes.message.contains("失效")) {
+                        draftExpiredError = true
+                    }
+                    return@withLock swapRes.message
+                }
+            }
+        }
+        null
+    }
 
     val lockSessionId: String = UUID.randomUUID().toString()
     var activeLockKey by mutableStateOf<String?>(null)
@@ -358,6 +536,8 @@ internal class LiveryUploadComposerViewModel : ViewModel() {
             skipProofRequirement = false
             deletedInheritedKeys.clear()
             inheritedFlagOverrides.clear()
+            pendingHelmetSwaps.clear()
+            preSwapSnapshots.clear()
             slotCompressJobs.values.forEach { it.cancel() }
             slotCompressJobs.clear()
             localPickedFiles.clear()
@@ -1523,17 +1703,7 @@ fun LiveryUploadComposerScreen(
             "real_regular", "real_special" -> "pack"
             else -> if (vm.fictionalKindIdx == 0) "pack" else "single"
         }
-        val activeSnap = vm.inheritedSlots.filterKeys {
-            it !in vm.deletedInheritedKeys &&
-                it !in vm.localPickedFiles &&
-                it !in vm.remoteStagedSlots
-        }
-        val cleanDeletes = vm.deletedInheritedKeys.keys.filter {
-            it in vm.inheritedSlots &&
-                it !in vm.localPickedFiles &&
-                it !in vm.remoteStagedSlots
-        }
-        val cleanFlags = vm.inheritedFlagOverrides.values.filter { it.slotKey in activeSnap }
+        val (cleanDeletes, cleanFlags) = vm.computeServerAlignedDraftEdits()
 
         val metaSig = buildString(128) {
             append(vm.targetPackId ?: "").append('|')
@@ -1543,7 +1713,7 @@ fun LiveryUploadComposerScreen(
             append(vm.copyrightIdx).append('|').append(effTitle).append('|')
             append(vm.customDesc.trim()).append('|').append(vm.reviewNote.trim()).append('|')
             append(cleanDeletes.sorted().joinToString(",")).append('|')
-            append(cleanFlags.sortedBy { it.slotKey }.joinToString(",") { "${it.slotKey}:${it.paintMetallic}:${it.finishMatte}" })
+            append(cleanFlags.sortedBy { it.slotKey }.joinToString(",") { "${it.slotKey}:${it.paintMetallic}:${it.finishMatte}:${it.displayTeamId}:${it.driverId}" })
         }
         if (skipIfUnchanged && vm.editingSubmissionId != null && vm.lastSyncedMetaSignature == metaSig) {
             return vm.editingSubmissionId
@@ -1622,7 +1792,7 @@ fun LiveryUploadComposerScreen(
 
     fun handleComposerExit() {
         if (exitBusy) return
-        if (vm.hasLocalEdits || (!vm.isPreExistingDraft && vm.editingSubmissionId != null)) {
+        if (vm.hasLocalEdits || vm.pendingHelmetSwaps.isNotEmpty() || (!vm.isPreExistingDraft && vm.editingSubmissionId != null)) {
             exitDialogMounted = true
             exitDialogShow = true
         } else if (vm.isPreExistingDraft && vm.editingSubmissionId != null) {
@@ -2177,7 +2347,12 @@ fun LiveryUploadComposerScreen(
                                                             driverId = "",
                                                             driverName = "",
                                                         )
+                                                        val pairForTeam = resolvedEraForCount to curTeam.teamId
+                                                        val isHelmetForTeam = st == LiveryConstants.SLOT_HELMET_1 || st == LiveryConstants.SLOT_HELMET_2
                                                         triggerImmediateDraftSync { sid ->
+                                                            if (isHelmetForTeam) {
+                                                                vm.flushPendingHelmetSwaps(context, sid, onlyTeam = pairForTeam, updateUi = false)
+                                                            }
                                                             withContext(Dispatchers.IO) {
                                                                 LiveryClient.updateDraftSlotFlags(sid, sk, displayTeamId = chosen.id, driverId = "")
                                                             }
@@ -2246,7 +2421,245 @@ fun LiveryUploadComposerScreen(
                                     emptyList()
                                 }
                             }
-                            LiveryDynamicSlotGridCard(slotTypes = LIVERY_SLOT_ORDER) { slotType, cellModifier ->
+                            val helmet1Key = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, LiveryConstants.SLOT_HELMET_1)
+                            val helmet2Key = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, LiveryConstants.SLOT_HELMET_2)
+                            val hasHelmet1 = vm.localPickedFiles.containsKey(helmet1Key) ||
+                                vm.remoteStagedSlots.containsKey(helmet1Key) ||
+                                (helmet1Key !in vm.deletedInheritedKeys && vm.inheritedSlots.containsKey(helmet1Key))
+                            val hasHelmet2 = vm.localPickedFiles.containsKey(helmet2Key) ||
+                                vm.remoteStagedSlots.containsKey(helmet2Key) ||
+                                (helmet2Key !in vm.deletedInheritedKeys && vm.inheritedSlots.containsKey(helmet2Key))
+                            val canSwapHelmets = hasHelmet1 || hasHelmet2
+
+                            fun onSwapHelmetsClick() {
+                                if (blockedByExistingPack) {
+                                    openExistingPackDialog()
+                                    return
+                                }
+                                if (!hasHelmet1 && !hasHelmet2) return
+                                val targetEra = activeEditEra
+                                val targetTeamId = curTeam.teamId
+                                val targetTeamName = curTeam.teamName
+                                val pair = targetEra to targetTeamId
+                                val k1 = helmet1Key
+                                val k2 = helmet2Key
+
+                                val lp1 = vm.localPickedFiles[k1]
+                                val lp2 = vm.localPickedFiles[k2]
+                                if (lp1?.isCompressing == true || lp2?.isCompressing == true) {
+                                    Toast.makeText(context, "图片处理中，请稍候片刻再互换", Toast.LENGTH_SHORT).show()
+                                    return
+                                }
+
+                                // 偶数次点击：直接从互换前快照字节级还原，0 网络请求且完全可逆
+                                if (vm.pendingHelmetSwaps[pair] == true) {
+                                    val snaps = vm.preSwapSnapshots.remove(pair)
+                                    vm.pendingHelmetSwaps.remove(pair)
+                                    if (snaps != null) {
+                                        fun restoreSlot(k: String, snap: PreSwapSlotSnapshot) {
+                                            if (snap.picked != null) vm.localPickedFiles[k] = snap.picked else vm.localPickedFiles.remove(k)
+                                            if (snap.staged != null) vm.remoteStagedSlots[k] = snap.staged else vm.remoteStagedSlots.remove(k)
+                                            if (snap.wasDeletedInherited) vm.deletedInheritedKeys[k] = true else vm.deletedInheritedKeys.remove(k)
+                                            if (snap.flagOverride != null) vm.inheritedFlagOverrides[k] = snap.flagOverride else vm.inheritedFlagOverrides.remove(k)
+                                        }
+                                        restoreSlot(k1, snaps.first)
+                                        restoreSlot(k2, snaps.second)
+                                        return
+                                    }
+                                }
+
+                                val rs1 = vm.remoteStagedSlots[k1]
+                                val rs2 = vm.remoteStagedSlots[k2]
+                                val inh1 = if (k1 !in vm.deletedInheritedKeys) vm.inheritedSlots[k1] else null
+                                val inh2 = if (k2 !in vm.deletedInheritedKeys) vm.inheritedSlots[k2] else null
+                                val ov1 = vm.inheritedFlagOverrides[k1]
+                                val ov2 = vm.inheritedFlagOverrides[k2]
+                                if (lp1 == null && lp2 == null && rs1 == null && rs2 == null && inh1 == null && inh2 == null) {
+                                    return
+                                }
+
+                                // 拍下互换前快照（用于偶数次还原 & 防止草稿元数据保存泄漏乐观删除状态）
+                                vm.preSwapSnapshots[pair] = Pair(
+                                    PreSwapSlotSnapshot(
+                                        picked = lp1,
+                                        staged = rs1,
+                                        wasDeletedInherited = k1 in vm.deletedInheritedKeys,
+                                        flagOverride = ov1,
+                                    ),
+                                    PreSwapSlotSnapshot(
+                                        picked = lp2,
+                                        staged = rs2,
+                                        wasDeletedInherited = k2 in vm.deletedInheritedKeys,
+                                        flagOverride = ov2,
+                                    ),
+                                )
+
+                                fun inheritedToPreview(
+                                    inh: LiveryItemDetail,
+                                    ov: SlotFlagOverridePayload?,
+                                    dstSlotType: String,
+                                    dstKey: String,
+                                ): SubmissionSlotPreview {
+                                    val dispId = ov?.displayTeamId?.takeIf { it.isNotBlank() } ?: inh.displayTeamId
+                                    val dispName = ov?.displayTeamName?.takeIf { it.isNotBlank() }
+                                        ?: if (dispId.isNotBlank()) LiveryHistoryCatalog.constructorName(context, dispId) else inh.displayTeamName
+                                    val drvId = if (ov != null && ov.displayTeamId.isNotBlank() && ov.displayTeamId != inh.displayTeamId && ov.driverId.isBlank()) {
+                                        ""
+                                    } else {
+                                        ov?.driverId?.takeIf { it.isNotBlank() } ?: inh.driverId
+                                    }
+                                    val drvName = if (drvId.isBlank()) {
+                                        ""
+                                    } else {
+                                        ov?.driverName?.takeIf { it.isNotBlank() }
+                                            ?: LiveryHistoryCatalog.driverName(context, drvId).ifBlank { inh.driverName }
+                                    }
+                                    return SubmissionSlotPreview(
+                                        slotKey = dstKey,
+                                        era = inh.era,
+                                        teamId = inh.teamId,
+                                        teamName = targetTeamName,
+                                        slotType = dstSlotType,
+                                        slotLabel = LiveryConstants.slotDisplayLabel(dstSlotType, drvName),
+                                        paintMetallic = ov?.paintMetallic ?: inh.paintMetallic,
+                                        finishMatte = ov?.finishMatte ?: inh.finishMatte,
+                                        width = 1024,
+                                        height = 1024,
+                                        previewUrl = inh.previewUrl,
+                                        displayTeamId = dispId,
+                                        displayTeamName = dispName,
+                                        driverId = drvId,
+                                        driverName = drvName,
+                                    )
+                                }
+
+                                // 0ms 纯本地互换（不发任何网络请求；留到提交 / 保存草稿 / 后续单槽操作时再按需 flush 一次）
+                                val newStaged1: SubmissionSlotPreview? = when {
+                                    lp2 != null -> null
+                                    rs2 != null -> rs2.copy(
+                                        slotKey = k1,
+                                        slotType = LiveryConstants.SLOT_HELMET_1,
+                                        slotLabel = LiveryConstants.slotDisplayLabel(LiveryConstants.SLOT_HELMET_1, rs2.driverName),
+                                    )
+                                    inh2 != null -> inheritedToPreview(inh2, ov2, LiveryConstants.SLOT_HELMET_1, k1)
+                                    else -> null
+                                }
+                                val newStaged2: SubmissionSlotPreview? = when {
+                                    lp1 != null -> null
+                                    rs1 != null -> rs1.copy(
+                                        slotKey = k2,
+                                        slotType = LiveryConstants.SLOT_HELMET_2,
+                                        slotLabel = LiveryConstants.slotDisplayLabel(LiveryConstants.SLOT_HELMET_2, rs1.driverName),
+                                    )
+                                    inh1 != null -> inheritedToPreview(inh1, ov1, LiveryConstants.SLOT_HELMET_2, k2)
+                                    else -> null
+                                }
+
+                                if (lp2 != null) {
+                                    vm.localPickedFiles[k1] = lp2.copy(slotType = LiveryConstants.SLOT_HELMET_1)
+                                } else {
+                                    vm.localPickedFiles.remove(k1)
+                                }
+                                if (lp1 != null) {
+                                    vm.localPickedFiles[k2] = lp1.copy(slotType = LiveryConstants.SLOT_HELMET_2)
+                                } else {
+                                    vm.localPickedFiles.remove(k2)
+                                }
+
+                                if (newStaged1 != null) {
+                                    vm.remoteStagedSlots[k1] = newStaged1
+                                } else {
+                                    vm.remoteStagedSlots.remove(k1)
+                                }
+                                if (newStaged2 != null) {
+                                    vm.remoteStagedSlots[k2] = newStaged2
+                                } else {
+                                    vm.remoteStagedSlots.remove(k2)
+                                }
+
+                                val nowHas1 = lp2 != null || newStaged1 != null
+                                val nowHas2 = lp1 != null || newStaged2 != null
+                                if (nowHas1) {
+                                    vm.deletedInheritedKeys.remove(k1)
+                                } else if (k1 in vm.inheritedSlots) {
+                                    vm.deletedInheritedKeys[k1] = true
+                                }
+                                if (nowHas2) {
+                                    vm.deletedInheritedKeys.remove(k2)
+                                } else if (k2 in vm.inheritedSlots) {
+                                    vm.deletedInheritedKeys[k2] = true
+                                }
+                                vm.inheritedFlagOverrides.remove(k1)
+                                vm.inheritedFlagOverrides.remove(k2)
+                                vm.pendingHelmetSwaps[pair] = true
+                            }
+
+                            LiveryDynamicSlotGridCard(
+                                slotTypes = LIVERY_SLOT_ORDER,
+                                rowOverlay = { rowSlots, slotColumns ->
+                                    val idx1 = rowSlots.indexOf(LiveryConstants.SLOT_HELMET_1)
+                                    val idx2 = rowSlots.indexOf(LiveryConstants.SLOT_HELMET_2)
+                                    if (idx1 >= 0 && idx2 == idx1 + 1) {
+                                        val isActive = hasHelmet1 || hasHelmet2
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .layout { measurable, constraints ->
+                                                    val placeable = measurable.measure(
+                                                        constraints.copy(minWidth = 0, minHeight = 0),
+                                                    )
+                                                    val rowWidth = constraints.maxWidth
+                                                    val gapPx = 10.dp.roundToPx()
+                                                    val cellW = (rowWidth - gapPx * (slotColumns - 1)) / slotColumns.toFloat()
+                                                    val seamCenterX = ((idx1 + 1) * cellW + idx1 * gapPx + gapPx / 2f).toInt()
+                                                    layout(rowWidth, placeable.height) {
+                                                        placeable.placeRelative(
+                                                            x = seamCenterX - placeable.width / 2,
+                                                            y = 0,
+                                                        )
+                                                    }
+                                                },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = 40.dp, height = 24.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable(
+                                                        enabled = canSwapHelmets,
+                                                        role = Role.Button,
+                                                        onClick = { onSwapHelmetsClick() },
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(24.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isActive) {
+                                                                colorScheme.primary
+                                                            } else {
+                                                                colorScheme.secondaryContainer
+                                                            },
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = SwapHarpoonsIcon,
+                                                        contentDescription = "互换一号与二号车手头盔",
+                                                        tint = if (isActive) {
+                                                            Color.White
+                                                        } else {
+                                                            colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+                                                        },
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                            ) { slotType, cellModifier ->
                                 val sKey = LiveryConstants.slotKey(activeEditEra, curTeam.teamId, slotType)
                                 val picked = vm.localPickedFiles[sKey]
                                 val staged = vm.remoteStagedSlots[sKey]
@@ -2263,8 +2676,13 @@ fun LiveryUploadComposerScreen(
                                             ?: hOv?.driverId?.takeIf { it.isNotBlank() }
                                             ?: inherited?.driverId.orEmpty()
                                         val selIdx = driverOpts.indexOfFirst { it.id == curDriverId }
+                                        val shortNameCounts = driverOpts.groupingBy { LiveryConstants.driverShortName(it.name) }.eachCount()
+                                        val driverDisplayItems = driverOpts.map { opt ->
+                                            val short = LiveryConstants.driverShortName(opt.name)
+                                            if ((shortNameCounts[short] ?: 0) > 1) opt.name else short
+                                        }
                                         LiveryCompactSlotDropdown(
-                                            items = driverOpts.map { it.name },
+                                            items = driverDisplayItems,
                                             selectedIndex = selIdx,
                                             placeholder = "选择车手",
                                             enabled = !blockedByExistingPack,
@@ -2289,7 +2707,9 @@ fun LiveryUploadComposerScreen(
                                                         driverId = drv.id,
                                                         driverName = drv.name,
                                                     )
-                                                    triggerImmediateDraftSync { sid ->
+                                                    val teamPairForSync = activeEditEra to curTeam.teamId
+                                                    triggerImmediateDraftSync(skipMetaIfUnchanged = true) { sid ->
+                                                        vm.flushPendingHelmetSwaps(context, sid, onlyTeam = teamPairForSync, updateUi = false)
                                                         withContext(Dispatchers.IO) {
                                                             LiveryClient.updateDraftSlotFlags(
                                                                 sid,
@@ -2350,7 +2770,16 @@ fun LiveryUploadComposerScreen(
                                             triggerImmediateDraftSync()
                                         } else if (staged != null) {
                                             vm.remoteStagedSlots.remove(sKey)
+                                            if (sKey in vm.inheritedSlots) {
+                                                vm.deletedInheritedKeys[sKey] = true
+                                                vm.inheritedFlagOverrides.remove(sKey)
+                                            }
+                                            val teamPairForDel = activeEditEra to curTeam.teamId
+                                            val isHelmetForDel = isHelmetSlot
                                             triggerImmediateDraftSync { sid ->
+                                                if (isHelmetForDel) {
+                                                    vm.flushPendingHelmetSwaps(context, sid, onlyTeam = teamPairForDel, updateUi = false)
+                                                }
                                                 withContext(Dispatchers.IO) { LiveryClient.deleteDraftSlot(sid, sKey) }
                                             }
                                         } else if (inherited != null) {
@@ -2595,6 +3024,7 @@ fun LiveryUploadComposerScreen(
                                             val titleChanged = cat == "fictional" && (snap == null || resolvedTitle != snap.title.trim())
                                             val hasAnyChange = vm.localPickedFiles.isNotEmpty() ||
                                                 vm.remoteStagedSlots.isNotEmpty() ||
+                                                vm.pendingHelmetSwaps.isNotEmpty() ||
                                                 cleanDeletes.isNotEmpty() ||
                                                 cleanFlags.isNotEmpty() ||
                                                 vm.localProofFiles.isNotEmpty() ||
@@ -2789,6 +3219,8 @@ fun LiveryUploadComposerScreen(
                                 scope.launch {
                                     exitBusy = true
                                     try {
+                                        vm.pendingHelmetSwaps.clear()
+                                        vm.preSwapSnapshots.clear()
                                         vm.draftSaveMutex.withLock {
                                             val sid = vm.editingSubmissionId
                                             if (sid != null) {
@@ -2821,20 +3253,44 @@ fun LiveryUploadComposerScreen(
                                 vm.textAutoSaveJob?.cancel()
                                 scope.launch {
                                     exitBusy = true
+                                    var saveOk = true
                                     try {
+                                        val pendingBg = synchronized(vm.inFlightUploadJobs) { vm.inFlightUploadJobs.toList() }
+                                        if (pendingBg.isNotEmpty()) pendingBg.joinAll()
                                         vm.draftSaveMutex.withLock {
+                                            val existingSid = vm.editingSubmissionId
+                                            if (existingSid != null && vm.pendingHelmetSwaps.isNotEmpty()) {
+                                                val swapErr = vm.flushPendingHelmetSwaps(context, existingSid, updateUi = true)
+                                                if (swapErr != null) {
+                                                    Toast.makeText(context, "保存互换状态失败：$swapErr", Toast.LENGTH_LONG).show()
+                                                    saveOk = false
+                                                    return@withLock
+                                                }
+                                            }
                                             val sid = saveDraftMetadataLocked()
                                             if (sid != null) {
+                                                if (vm.pendingHelmetSwaps.isNotEmpty()) {
+                                                    val swapErr = vm.flushPendingHelmetSwaps(context, sid, updateUi = true)
+                                                    if (swapErr != null) {
+                                                        Toast.makeText(context, "保存互换状态失败：$swapErr", Toast.LENGTH_LONG).show()
+                                                        saveOk = false
+                                                        return@withLock
+                                                    }
+                                                }
                                                 withContext(Dispatchers.IO) { LiveryClient.commitDraftEdit(sid, sessionId = vm.lockSessionId) }
                                             }
                                         }
-                                        vm.releaseLockOnExit(alreadyReleasedOnServer = false)
+                                        if (saveOk) {
+                                            vm.releaseLockOnExit(alreadyReleasedOnServer = false)
+                                        }
                                     } finally {
                                         exitBusy = false
                                     }
-                                    exitDialogShow = false
-                                    LiveryStore.notifyRemoteMutated()
-                                    navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
+                                    if (saveOk) {
+                                        exitDialogShow = false
+                                        LiveryStore.notifyRemoteMutated()
+                                        navigator.setResult(RESULT_KEY_UPLOAD_CHANGED, true)
+                                    }
                                 }
                             },
                         )
@@ -2857,6 +3313,7 @@ fun LiveryUploadComposerScreen(
                     return@launch
                 }
                 val key = LiveryConstants.slotKey(target.first, target.second, target.third)
+                val isHelmetTarget = target.third == LiveryConstants.SLOT_HELMET_1 || target.third == LiveryConstants.SLOT_HELMET_2
                 val seq = vm.nextPickSeq()
                 vm.slotCompressJobs.remove(key)?.cancel()
 
@@ -2924,6 +3381,9 @@ fun LiveryUploadComposerScreen(
                         }
                         return@launch
                     }
+                    if (isHelmetTarget) {
+                        vm.flushPendingHelmetSwaps(context, sid, onlyTeam = target.first to target.second, updateUi = false)
+                    }
                     val currentPicked = vm.localPickedFiles[key]
                     if (currentPicked == null || currentPicked.pickSeq != seq) return@launch
                     val effDispTeamId = currentPicked.displayTeamId.ifBlank {
@@ -2943,6 +3403,7 @@ fun LiveryUploadComposerScreen(
                         )
                     }
                     if (upRes is LiveryClient.Result.Ok) {
+                        vm.uploadedPickSeqs[seq] = key
                         val latestAfterUp = vm.localPickedFiles[key]
                         if (latestAfterUp != null && latestAfterUp.pickSeq == seq) {
                             val bmp = latestAfterUp.previewBitmap
@@ -3151,6 +3612,16 @@ fun LiveryUploadPreviewScreen() {
                                             pendingBgJobs.joinAll()
                                         }
                                         payload.vm.draftSaveMutex.withLock {
+                                            val existingSid = payload.vm.editingSubmissionId
+                                            if (existingSid != null && payload.vm.pendingHelmetSwaps.isNotEmpty()) {
+                                                uploadStatusText = "正在同步互换的头盔槽位…"
+                                                val swapErr = payload.vm.flushPendingHelmetSwaps(context, existingSid, updateUi = true)
+                                                if (swapErr != null) {
+                                                    Toast.makeText(context, swapErr, Toast.LENGTH_LONG).show()
+                                                    return@withLock
+                                                }
+                                            }
+                                            val (syncedDeletes, syncedFlags) = payload.vm.computeServerAlignedDraftEdits()
                                             uploadStatusText = "正在同步审核草稿…"
                                             val draftRes = withContext(Dispatchers.IO) {
                                                 LiveryClient.createOrUpdateDraft(
@@ -3168,8 +3639,8 @@ fun LiveryUploadPreviewScreen() {
                                                     reviewNote = payload.reviewNote,
                                                     requireUpdateNote = payload.requireUpdateNote,
                                                     isOriginal = payload.isOriginal,
-                                                    deletedSlotKeys = payload.deletedSlotKeys,
-                                                    flagOverrides = payload.flagOverrides,
+                                                    deletedSlotKeys = syncedDeletes,
+                                                    flagOverrides = syncedFlags,
                                                     sessionId = payload.vm.lockSessionId,
                                                 )
                                             }
@@ -3179,6 +3650,14 @@ fun LiveryUploadPreviewScreen() {
                                             }
                                             val sid = (draftRes as LiveryClient.Result.Ok).data.submissionId
                                             payload.vm.editingSubmissionId = sid
+                                            if (payload.vm.pendingHelmetSwaps.isNotEmpty()) {
+                                                uploadStatusText = "正在同步互换的头盔槽位…"
+                                                val swapErr = payload.vm.flushPendingHelmetSwaps(context, sid, updateUi = true)
+                                                if (swapErr != null) {
+                                                    Toast.makeText(context, swapErr, Toast.LENGTH_LONG).show()
+                                                    return@withLock
+                                                }
+                                            }
 
                                             val pendingDelProofs = if (payload.targetPackId == null) payload.vm.deletedRemoteProofIds.toList() else emptyList()
                                             val pendingLocalProofs = if (payload.targetPackId == null) payload.vm.localProofFiles.toList() else emptyList()
@@ -3550,16 +4029,23 @@ private fun LiveryUploadSlotGridCell(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = LiveryConstants.slotLabel(slotType),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = LiveryConstants.slotLabel(slotType),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
