@@ -30,11 +30,11 @@
 #define MAX_DECODE_DIM          8192
 #define DECODE_WORKERS          3
 #define DECODE_CACHE_SLOTS      48
-#define DECODE_QUEUE_SLOTS      96
+#define DECODE_QUEUE_SLOTS      128
 #define DECODE_CACHE_MAX_BYTES  (192 * 1024 * 1024)
 #define RACE_CACHE_MAX_BYTES    (160 * 1024 * 1024)
-#define GPU_POOL_SLOTS          64
-#define TEX_CORNER_CACHE_SLOTS  96
+#define GPU_POOL_SLOTS          128
+#define TEX_CORNER_CACHE_SLOTS  192
 
 #define IL2CPP_STRING_LEN_OFF    0x10
 #define IL2CPP_STRING_CHARS_OFF  0x14
@@ -981,18 +981,20 @@ typedef struct {
     void     *tex;
     uint32_t  corners[4]; // RGBA8888 packed Color32[0..3] (bottom-left row 0)
     bool      valid;
+    bool      non_readable; // true if already uploaded via Apply(false, makeNoLongerReadable=true)
 } tex_corner_entry_t;
 
 static pthread_mutex_t    g_corner_lock = PTHREAD_MUTEX_INITIALIZER;
 static tex_corner_entry_t g_tex_corners[TEX_CORNER_CACHE_SLOTS];
 static uint32_t           g_tex_corner_next = 0;
 
-static void tex_corners_store(void *tex, const uint32_t corners[4]) {
+static void tex_corners_store_ex(void *tex, const uint32_t corners[4], bool non_readable) {
     if (tex == NULL || corners == NULL) return;
     pthread_mutex_lock(&g_corner_lock);
     for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
         if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
             memcpy(g_tex_corners[i].corners, corners, 16);
+            if (non_readable) g_tex_corners[i].non_readable = true;
             pthread_mutex_unlock(&g_corner_lock);
             return;
         }
@@ -1001,7 +1003,12 @@ static void tex_corners_store(void *tex, const uint32_t corners[4]) {
     g_tex_corners[idx].tex = tex;
     memcpy(g_tex_corners[idx].corners, corners, 16);
     g_tex_corners[idx].valid = true;
+    g_tex_corners[idx].non_readable = non_readable;
     pthread_mutex_unlock(&g_corner_lock);
+}
+
+static void tex_corners_store(void *tex, const uint32_t corners[4]) {
+    tex_corners_store_ex(tex, corners, false);
 }
 
 static bool tex_corners_lookup(void *tex, uint32_t out_corners[4]) {
@@ -1016,6 +1023,33 @@ static bool tex_corners_lookup(void *tex, uint32_t out_corners[4]) {
     }
     pthread_mutex_unlock(&g_corner_lock);
     return false;
+}
+
+static bool tex_is_uploaded_non_readable(void *tex) {
+    if (tex == NULL) return false;
+    pthread_mutex_lock(&g_corner_lock);
+    for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
+        if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
+            bool nr = g_tex_corners[i].non_readable;
+            pthread_mutex_unlock(&g_corner_lock);
+            return nr;
+        }
+    }
+    pthread_mutex_unlock(&g_corner_lock);
+    return false;
+}
+
+static void tex_corners_invalidate(void *tex) {
+    if (tex == NULL) return;
+    pthread_mutex_lock(&g_corner_lock);
+    for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
+        if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
+            g_tex_corners[i].valid = false;
+            g_tex_corners[i].non_readable = false;
+            g_tex_corners[i].tex = NULL;
+        }
+    }
+    pthread_mutex_unlock(&g_corner_lock);
 }
 
 // Android 11+ (API 30+) NDK AImageDecoder dynamic bindings (libjnigraphics.so).
@@ -1400,7 +1434,24 @@ typedef struct {
 static gpu_pool_entry_t g_gpu_pool[GPU_POOL_SLOTS];
 static atomic_int       g_gpu_pool_count = 0;
 static int32_t          g_gpu_active_era = -1;
-static int32_t          g_prewarmed_era = -1;
+static uint32_t         g_prewarmed_era_mask = 0;
+
+// Devices with >= 9 GiB total physical RAM (12GB+ phones) safely keep both GE + AA eras
+// resident in the 128-slot GPU pool (~780 MB peak), making Grand Festival match single-era
+// ~10ms race loads without evicting or re-decoding on mode/era switch. Lower-RAM devices
+// (6-8 GB) stay single-era in main menu and rely on dual-era race-load prefetch.
+static bool device_supports_dual_era_gpu_pool(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        long pages = sysconf(_SC_PHYS_PAGES);
+        long page_sz = sysconf(_SC_PAGESIZE);
+        uint64_t total_bytes = (pages > 0 && page_sz > 0)
+            ? ((uint64_t) pages * (uint64_t) page_sz) : 0ULL;
+        const uint64_t threshold = 9ULL * 1024ULL * 1024ULL * 1024ULL;
+        cached = (total_bytes >= threshold) ? 1 : 0;
+    }
+    return cached == 1;
+}
 
 static bool gpu_pool_contains(void *obj) {
     if (obj == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
@@ -1421,8 +1472,11 @@ static void gpu_pool_destroy_slot_on_unity_main(int i) {
     uint32_t gch = e->gch;
     memset(e, 0, sizeof(*e));
     atomic_fetch_sub(&g_gpu_pool_count, 1);
-    if (tex != NULL && g_obj_destroy_1_orig != NULL) {
-        g_obj_destroy_1_orig(tex, NULL);
+    if (tex != NULL) {
+        tex_corners_invalidate(tex);
+        if (g_obj_destroy_1_orig != NULL) {
+            g_obj_destroy_1_orig(tex, NULL);
+        }
     }
     if (gch != 0 && g_gchandle_free != NULL) {
         g_gchandle_free(gch);
@@ -1438,7 +1492,7 @@ static void gpu_pool_clear_all_on_unity_main(void) {
         }
     }
     g_gpu_active_era = -1;
-    g_prewarmed_era = -1;
+    g_prewarmed_era_mask = 0;
     atomic_store(&g_gpu_pool_clear_pending, false);
     if (freed > 0) {
         NLOGI("livery: GPU texture pool cleared (%d textures freed)", freed);
@@ -1474,7 +1528,7 @@ static void *gpu_pool_lookup_on_unity_main(const char *full_path, const struct s
             if (e->file_size == st->st_size &&
                 e->mtime_sec == (int64_t) st->st_mtim.tv_sec &&
                 e->mtime_nsec == (int64_t) st->st_mtim.tv_nsec) {
-                tex_corners_store(e->tex, e->corners);
+                tex_corners_store_ex(e->tex, e->corners, true);
                 if (!e->is_raw && !e->is_tga) {
                     atomic_store(&g_any_custom_injected, true);
                 }
@@ -1511,14 +1565,6 @@ static void gpu_pool_store_on_unity_main(void *tex, const char *full_path, const
     if (tex == NULL || full_path == NULL || st == NULL || g_gchandle_new == NULL) return;
     if (g_obj_destroy_1_stub == NULL || g_tex2d_apply_2_stub == NULL) return;
 
-    // Protect Texture2D from scene-change Resources.UnloadUnusedAssets()
-    if (g_obj_set_hideflags_mi != NULL) {
-        int32_t flags = 32; // HideFlags.DontUnloadUnusedAsset
-        void *args[1] = { &flags };
-        void *exc = NULL;
-        g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
-    }
-
     int slot = -1;
     for (int i = 0; i < GPU_POOL_SLOTS; i++) {
         if (g_gpu_pool[i].valid && strcmp(g_gpu_pool[i].full_path, full_path) == 0) {
@@ -1536,6 +1582,14 @@ static void gpu_pool_store_on_unity_main(void *tex, const char *full_path, const
 
     uint32_t gch = g_gchandle_new(tex, 0);
     if (gch == 0) return;
+
+    // Protect Texture2D from scene-change Resources.UnloadUnusedAssets() only after confirming pool admission.
+    if (g_obj_set_hideflags_mi != NULL) {
+        int32_t flags = 32; // HideFlags.DontUnloadUnusedAsset
+        void *args[1] = { &flags };
+        void *exc = NULL;
+        g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
+    }
 
     gpu_pool_entry_t *e = &g_gpu_pool[slot];
     memset(e, 0, sizeof(*e));
@@ -1566,7 +1620,8 @@ static size_t            g_dec_cached_bytes = 0;
 static uint64_t          g_dec_use_seq = 1;
 static bool              g_dec_workers_started = false;
 static atomic_bool       g_race_batch_mode = false;
-static atomic_int        g_race_era_hint = -1; // -1=unknown, 0=teams 0..9, 1=teams 10..19
+static atomic_bool       g_race_is_grand_festival = false;
+static atomic_int        g_race_era_hint = -1; // -1=unknown, 0=teams 0..9, 1=teams 10..20
 
 static void dec_entry_free_buf_locked(dec_cache_entry_t *e) {
     if (e->rgba != NULL) {
@@ -1724,9 +1779,11 @@ static bool decode_file_on_thread(const char *full_path, bool is_raw, bool is_tg
 
 static void *decode_worker_main(void *arg) {
     (void) arg;
-    // Run background image decoders at lower scheduling priority so UnityMain and
-    // UnityGfxDeviceWorker always retain big CPU cores and smooth 120fps framing.
-    setpriority(PRIO_PROCESS, 0, 10);
+    // Run background image decoders at lower scheduling priority in main menu so UnityMain
+    // and UnityGfxDeviceWorker retain big CPU cores for smooth 120fps; temporarily promote
+    // to normal priority during race loading screens so Grand Festival dual-era decodes fly.
+    int cur_nice = 10;
+    setpriority(PRIO_PROCESS, 0, cur_nice);
     for (;;) {
         pthread_mutex_lock(&g_dec_lock);
         int slot = -1;
@@ -1777,6 +1834,12 @@ static void *decode_worker_main(void *arg) {
             pthread_cond_wait(&g_dec_job_cv, &g_dec_lock);
         }
         pthread_mutex_unlock(&g_dec_lock);
+
+        int want_nice = atomic_load_explicit(&g_race_batch_mode, memory_order_relaxed) ? 0 : 10;
+        if (want_nice != cur_nice) {
+            setpriority(PRIO_PROCESS, 0, want_nice);
+            cur_nice = want_nice;
+        }
 
         uint8_t *rgba = NULL;
         size_t rgba_len = 0;
@@ -1904,9 +1967,10 @@ static void prefetch_slot_async(slot_kind_t kind, int32_t id, int32_t era, bool 
 
 static int count_era_active_slots(int32_t era) {
     int32_t base = (era == 1) ? 10 : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
     int n = 0;
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < team_count; i++) {
         int32_t t = base + i;
         if (g_trial_tbl.livery[t].active || g_equip_tbl.livery[t].active) n++;
         if (g_trial_tbl.suit[t].active || g_equip_tbl.suit[t].active) n++;
@@ -1927,18 +1991,21 @@ static void boot_predecode_initial_era(void) {
     if (era < 0) return;
 
     int32_t base = (era == 1) ? 10 : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
     // Focus team 0 FIRST so first main-menu frame hits RAM decode cache in ~5ms instead of 220ms
     prefetch_slot_async(SLOT_KIND_LIVERY, base, era, true);
-    for (int step = 1; step <= 5; step++) {
-        prefetch_slot_async(SLOT_KIND_LIVERY, base + (step % 10), era, true);
-        if (step < 5) {
-            prefetch_slot_async(SLOT_KIND_LIVERY, base + (10 - step), era, true);
+    int32_t half = team_count / 2;
+    for (int step = 1; step <= half; step++) {
+        prefetch_slot_async(SLOT_KIND_LIVERY, base + (step % team_count), era, true);
+        int32_t rev = (team_count - step) % team_count;
+        if (rev != (step % team_count)) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, base + rev, era, true);
         }
     }
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < team_count; i++) {
         prefetch_slot_async(SLOT_KIND_SUIT, base + i, era, true);
     }
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < team_count; i++) {
         int32_t t = base + i;
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
@@ -1946,65 +2013,113 @@ static void boot_predecode_initial_era(void) {
     NLOGI("livery: boot pre-decode queued for era=%d on %d low-prio workers", era, DECODE_WORKERS);
 }
 
-// Pre-warm the entire active era into GPU VRAM:
-//   Priority 0: all 10 liveries (0.005ms instant Garage team switching!)
-//   Priority 1/2: all 10 suits (1024x1024) + 20 helmets (0.01ms instant track loading!)
-// Decoded on 3 low-priority background threads and paced gently on UnityMain so main menu stays 120fps.
-static void prewarm_era_all_on_unity_main(int32_t era, int32_t focus_team) {
-    if (!has_aimagedecoder()) return;
-    if (era != 0 && era != 1) era = 0;
-
-    if (g_gpu_active_era >= 0 && g_gpu_active_era != era) {
-        dec_cache_clear_all();
-        gpu_pool_evict_other_era_on_unity_main(era);
-        g_prewarmed_era = -1;
-    }
-    g_gpu_active_era = era;
-    if (g_prewarmed_era == era) return;
-    g_prewarmed_era = era;
-
+static void queue_era_prewarm_jobs(int32_t era, int32_t focus_team) {
     int32_t base = (era == 1) ? 10 : 0;
-    int32_t rel = (focus_team >= base && focus_team < base + 10) ? (focus_team - base) : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
+    int32_t rel = (focus_team >= base && focus_team < base + team_count) ? (focus_team - base) : 0;
 
     // 1. Liveries outward from focus_team (+1, -1, +2, -2, ...)
-    for (int step = 1; step <= 5; step++) {
-        prefetch_slot_async(SLOT_KIND_LIVERY, base + ((rel + step) % 10), era, true);
-        if (step < 5) {
-            prefetch_slot_async(SLOT_KIND_LIVERY, base + ((rel + 10 - step) % 10), era, true);
+    int32_t half = team_count / 2;
+    for (int step = 1; step <= half; step++) {
+        int32_t fwd = (rel + step) % team_count;
+        int32_t bwd = (rel + team_count - step) % team_count;
+        prefetch_slot_async(SLOT_KIND_LIVERY, base + fwd, era, true);
+        if (bwd != fwd) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, base + bwd, era, true);
         }
     }
     prefetch_slot_async(SLOT_KIND_LIVERY, base + rel, era, true);
 
     // 2. Suits (1024x1024)
-    for (int i = 0; i < 10; i++) {
-        prefetch_slot_async(SLOT_KIND_SUIT, base + ((rel + i) % 10), era, true);
+    for (int i = 0; i < team_count; i++) {
+        prefetch_slot_async(SLOT_KIND_SUIT, base + ((rel + i) % team_count), era, true);
     }
 
     // 3. Helmets (1024x1024)
-    for (int i = 0; i < 10; i++) {
-        int32_t t = base + ((rel + i) % 10);
+    for (int i = 0; i < team_count; i++) {
+        int32_t t = base + ((rel + i) % team_count);
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
     }
+}
 
-    NLOGI("livery: pre-warming full era=%d (focus_team=%d) on %d low-prio workers", era, focus_team, DECODE_WORKERS);
+// Pre-warm the active era into GPU VRAM:
+//   Priority 0: all 10/11 liveries (0.005ms instant Garage team switching!)
+//   Priority 1/2: all 10/11 suits (1024x1024) + 20/22 helmets (0.01ms instant track loading!)
+// On >=9 GiB RAM devices, switching eras retains the previous era in the 128-slot GPU pool
+// and gently pre-warms the secondary era once the active era finishes (Grand Festival parity).
+static void prewarm_era_all_on_unity_main(int32_t era, int32_t focus_team) {
+    if (!has_aimagedecoder()) return;
+    if (era != 0 && era != 1) era = 0;
+
+    bool dual_era = device_supports_dual_era_gpu_pool();
+    if (!dual_era && g_gpu_active_era >= 0 && g_gpu_active_era != era) {
+        dec_cache_clear_all();
+        gpu_pool_evict_other_era_on_unity_main(era);
+        g_prewarmed_era_mask = 0;
+    }
+    g_gpu_active_era = era;
+    uint32_t bit = 1U << (uint32_t) era;
+    if ((g_prewarmed_era_mask & bit) != 0) return;
+    g_prewarmed_era_mask |= bit;
+
+    queue_era_prewarm_jobs(era, focus_team);
+    NLOGI("livery: pre-warming full era=%d (focus_team=%d, dual_era=%d) on %d low-prio workers",
+          era, focus_team, dual_era ? 1 : 0, DECODE_WORKERS);
+}
+
+static void maybe_prewarm_secondary_era_on_unity_main(void) {
+    if (!device_supports_dual_era_gpu_pool()) return;
+    if (atomic_load(&g_race_batch_mode) || atomic_load(&g_in_assign_materials)) return;
+    if (g_gpu_active_era != 0 && g_gpu_active_era != 1) return;
+    int32_t other = (g_gpu_active_era == 1) ? 0 : 1;
+    uint32_t bit = 1U << (uint32_t) other;
+    if ((g_prewarmed_era_mask & bit) != 0) return;
+    if (count_era_active_slots(other) <= 0) {
+        g_prewarmed_era_mask |= bit;
+        return;
+    }
+    g_prewarmed_era_mask |= bit;
+    int32_t base = (other == 1) ? 10 : 0;
+    queue_era_prewarm_jobs(other, base);
+    NLOGI("livery: pre-warming secondary era=%d in background for Grand Festival / instant era switch", other);
+}
+
+static void prefetch_era_race_slots(int32_t era, bool include_helmets, bool include_body) {
+    int32_t t_start = (era == 1) ? 10 : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
+    if (include_helmets) {
+        for (int32_t t = t_start; t < t_start + team_count; t++) {
+            prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
+            prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+        }
+    }
+    if (include_body) {
+        for (int32_t t = t_start; t < t_start + team_count; t++) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, t, era, true);
+            prefetch_slot_async(SLOT_KIND_SUIT, t, era, true);
+        }
+    }
 }
 
 static void prefetch_race_batch(bool include_helmets) {
     if (!has_aimagedecoder()) return;
     atomic_store(&g_race_batch_mode, true);
     int32_t hint = atomic_load(&g_race_era_hint);
-    int32_t era = (hint == 1) ? 1 : 0;
-    int32_t t_start = (era == 1) ? 10 : 0;
-    if (include_helmets) {
-        for (int32_t t = t_start; t < t_start + 10; t++) {
-            prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
-            prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+    int32_t primary_era = (hint == 1) ? 1 : 0;
+    bool is_gf = atomic_load(&g_race_is_grand_festival);
+    if (is_gf) {
+        int32_t other_era = 1 - primary_era;
+        // Grand Festival mixes GE + AA cars: prioritize missing-era helmets first (loaded during
+        // carModifier.Awake), then liveries + suits (loaded during AssignCorrectMaterials).
+        if (include_helmets) {
+            prefetch_era_race_slots(other_era, true, false);
+            prefetch_era_race_slots(primary_era, true, false);
         }
-    }
-    for (int32_t t = t_start; t < t_start + 10; t++) {
-        prefetch_slot_async(SLOT_KIND_LIVERY, t, era, true);
-        prefetch_slot_async(SLOT_KIND_SUIT, t, era, true);
+        prefetch_era_race_slots(other_era, false, true);
+        prefetch_era_race_slots(primary_era, false, true);
+    } else {
+        prefetch_era_race_slots(primary_era, include_helmets, true);
     }
 }
 
@@ -2134,7 +2249,7 @@ static void *upload_rgba_to_texture2d(const uint8_t *rgba, size_t rgba_len,
         }
     }
 
-    tex_corners_store(tex, corners);
+    tex_corners_store_ex(tex, corners, !defer_apply && make_non_readable);
     return tex;
 }
 
@@ -2237,13 +2352,17 @@ static void gpu_pool_pump_one_ready_on_unity_main(void) {
             s_batch_upload_ms = 0;
             s_batch_max_ms = 0;
             s_batch_start_ms = 0;
+            maybe_prewarm_secondary_era_on_unity_main();
+        } else if (!any_remaining) {
+            maybe_prewarm_secondary_era_on_unity_main();
         }
         return;
     }
 
     int64_t up_ms = 0;
+    bool dual_era = device_supports_dual_era_gpu_pool();
     if (!gpu_pool_has_path_stat(path, &fake_st) &&
-        (g_gpu_active_era < 0 || era < 0 || era == g_gpu_active_era)) {
+        (dual_era || g_gpu_active_era < 0 || era < 0 || era == g_gpu_active_era)) {
         int64_t t0 = monotonic_ms();
         void *tex = upload_rgba_to_texture2d(rgba, rgba_len, w, h, corners,
                                              false /*defer_apply*/, true /*non_readable*/);
@@ -2278,6 +2397,7 @@ static void gpu_pool_pump_one_ready_on_unity_main(void) {
         s_batch_upload_ms = 0;
         s_batch_max_ms = 0;
         s_batch_start_ms = 0;
+        maybe_prewarm_secondary_era_on_unity_main();
     }
 }
 
@@ -2773,6 +2893,7 @@ static void proxy_smm_assign_correct_materials(void *self, void *mi) {
     g_smm_assign_orig(self, mi);
     atomic_store(&g_in_assign_materials, false);
     atomic_store(&g_race_batch_mode, false);
+    atomic_store(&g_race_is_grand_festival, false);
 
     int64_t elapsed = monotonic_ms() - t0;
     NLOGI("livery: AssignCorrectMaterials done in %" PRId64 "ms (gpu_hits=%d dec_hits=%d compress_skip=%d fast_px32=%d fast_resize=%d fast_tga=%d pool=%d)",
@@ -2907,12 +3028,14 @@ static void proxy_object_destroy_1(void *obj, void *mi) {
     if (gpu_pool_contains(obj)) {
         return;
     }
+    tex_corners_invalidate(obj);
     g_obj_destroy_1_orig(obj, mi);
 }
 
-// 8. Suppress redundant Apply(true, true) on already-uploaded non-readable pooled GPU textures
+// 8. Suppress redundant Apply(true, true) on already-uploaded non-readable textures (pooled or overflowed)
+//    so Unity never throws UnityException("Texture is not readable") mid-AssignCorrectMaterials.
 static void proxy_tex2d_apply_2(void *self, uint8_t upd_mips, uint8_t non_read, void *mi) {
-    if (gpu_pool_contains(self)) {
+    if (gpu_pool_contains(self) || tex_is_uploaded_non_readable(self)) {
         return;
     }
     g_tex2d_apply_2_orig(self, upd_mips, non_read, mi);
@@ -4338,6 +4461,14 @@ static void refresh_live_scene_liveries_on_unity_main(void) {
 }
 
 static void proxy_event_system_update(void *self, void *mi) {
+    // EventSystem.Update and AssignCorrectMaterials both execute serially on UnityMain;
+    // reset stuck flags if AssignCorrectMaterials ever unwound via a managed exception.
+    if (atomic_load_explicit(&g_in_assign_materials, memory_order_relaxed)) {
+        atomic_store(&g_in_assign_materials, false);
+        atomic_store(&g_race_batch_mode, false);
+        atomic_store(&g_race_is_grand_festival, false);
+    }
+
     g_event_sys_update_orig(self, mi);
 
     static bool s_in_refresh = false;
@@ -4442,9 +4573,10 @@ void livery_notify_live_update(void) {
     atomic_store(&g_refresh_pending, true);
 }
 
-void livery_notify_race_scene_loading(void) {
+void livery_notify_race_scene_loading(bool is_grand_festival) {
     if (!g_hooks_installed) return;
-    // Queue any not-yet-resident textures for the active era (already-pooled ones are skipped in O(1))
+    atomic_store(&g_race_is_grand_festival, is_grand_festival);
+    // Queue any not-yet-resident textures (both eras when Grand Festival mixes GE + AA)
     prefetch_race_batch(true /*helmets first, then liveries+suits*/);
 }
 
@@ -4578,11 +4710,12 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
     sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
 
-    NLOGI("livery: hooks installed (base=0x%" PRIxPTR ", mediaDir=%s, live=%d, accel=%d, gpupool=%d, imgdec=%d, meta=%d)",
+    NLOGI("livery: hooks installed (base=0x%" PRIxPTR ", mediaDir=%s, live=%d, accel=%d, gpupool=%d, dual_era=%d, imgdec=%d, meta=%d)",
           base, g_media_dir,
           g_event_sys_update_stub != NULL ? 1 : 0,
           (g_tex2d_compress_stub != NULL && g_smm_assign_stub != NULL && g_gv_load_tga_stub != NULL) ? 1 : 0,
           (g_obj_destroy_1_stub != NULL && g_tex2d_apply_2_stub != NULL) ? 1 : 0,
+          device_supports_dual_era_gpu_pool() ? 1 : 0,
           has_aimagedecoder() ? 1 : 0,
           (g_get_resolved_team_stub != NULL && g_set_team_colors_stub != NULL) ? 1 : 0);
 

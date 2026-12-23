@@ -56,7 +56,7 @@ bool livery_install_hooks(const livery_hook_config_t *cfg);
 void livery_set_media_dir(const char *media_dir);
 void livery_reload_configs(void);
 void livery_notify_live_update(void);
-void livery_notify_race_scene_loading(void);
+void livery_notify_race_scene_loading(bool is_grand_festival);
 
 #ifdef __cplusplus
 }

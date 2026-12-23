@@ -887,8 +887,14 @@ static const char *fmt_lap_time(float seconds, char *buf, int buf_len) {
 // LLV 是 DontDestroyOnLoad 单例：正常一次游戏会话只触发一两次（启动/被销毁
 // 重建）。日志一条不会洪水。
 static void proxy_llv_awake(void *this, void *method_info) {
-    // 赛道场景载入初期即触发自定义涂装多线程后台预解码，与地图/物理初始化完全并行。
-    livery_notify_race_scene_loading();
+    // 提前解析模式信号以区分 Grand Festival（双年代混跑），赛道场景载入初期即触发多线程预解码。
+    resolve_il2cpp_api();
+    resolve_mode_signals();
+    uint8_t is_gf = 0;
+    if (g_f_gf != NULL && g_field_static_get_value != NULL) {
+        g_field_static_get_value(g_f_gf, &is_gf);
+    }
+    livery_notify_race_scene_loading(is_gf != 0);
     g_llv = this;
     // 新会话/场景重建：最佳圈 + 节流 + 模式门禁状态全部归零，赛道探测重跑。
     // g_track_name 不在此填值（trackToRace='MobileScene' 是废签）——真名由
