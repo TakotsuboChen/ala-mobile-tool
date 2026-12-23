@@ -20,6 +20,7 @@
 //      同时新增 1.5x SSAA + TAA 档位，切回「不修改」时自动还原原版着色器。
 // ═══════════════════════════════════════════════════════════════════════════
 #include "aa_hook.h"
+#include "res_hook.h"
 #include "crash_hook.h"
 #include "native_log.h"
 #include "shadowhook.h"
@@ -231,13 +232,6 @@ static int sanitize_aa_mode(int mode) {
     }
 }
 
-static int sanitize_res_pct(int pct) {
-    if (pct <= 0) return AA_RES_OVERRIDE_UNCHANGED;
-    if (pct < AA_RES_OVERRIDE_MIN) return AA_RES_OVERRIDE_MIN;
-    if (pct > AA_RES_OVERRIDE_MAX) return AA_RES_OVERRIDE_MAX;
-    return pct;
-}
-
 static inline int mode_to_msaa_samples(int mode) {
     if (mode == AA_MODE_MSAA_2X) return 2;
     if (mode == AA_MODE_MSAA_4X) return 4;
@@ -265,10 +259,6 @@ static atomic_int  g_aa_mode = AA_MODE_UNCHANGED;
 static atomic_uint g_aa_gen = 1;
 static atomic_bool g_msaa_dirty = false;
 
-static atomic_int  g_res_override_pct = AA_RES_OVERRIDE_UNCHANGED;
-static atomic_uint g_res_gen = 1;
-static atomic_int  g_last_game_chosen_res = -1;
-
 static atomic_uint g_fxaa_bypass_logged_gen = 0;
 static atomic_uint g_depth_aa_suppressed_logged_gen = 0;
 static atomic_uint g_sharpen_logged_gen = 0;
@@ -295,9 +285,6 @@ static void (*g_beautify_sharpen_orig)(void *self, float sharpen, void *mi) = NU
 
 static void *g_blit_mat_stub = NULL;
 static void (*g_blit_mat_orig)(void *src, void *dst, void *mat, void *mi) = NULL;
-
-static void *g_apply_chosen_res_stub = NULL;
-static void (*g_apply_chosen_res_orig)(int chosen_res, void *mi) = NULL;
 
 static void *g_set_jitter_transparent_stub = NULL;
 static void (*g_set_jitter_transparent_orig)(void *cam, uint8_t value, void *mi) = NULL;
@@ -670,28 +657,6 @@ static int g_scene_upgrade_countdown = 0;
 static int g_scene_recheck_countdown = 0;
 static bool g_diag_logged = false;
 
-// 渲染分辨率覆盖状态（仅 UnityMain）
-static int  g_native_w = 0;
-static int  g_native_h = 0;
-static int  g_orig_screen_w = 0;
-static int  g_orig_screen_h = 0;
-static bool g_res_override_was_applied = false;
-static unsigned int g_last_res_gen = 0;
-static int  g_res_apply_cooldown = 0;
-
-// 持久化真 SSAA 状态（仅 UnityMain）
-static managed_ref_t g_ssaa_rt_ref = {0};
-static int           g_ssaa_rt_w = 0;
-static int           g_ssaa_rt_h = 0;
-static int           g_ssaa_rt_fmt = -1;
-static managed_ref_t g_ssaa_present_go_ref = {0};
-static managed_ref_t g_ssaa_present_cam_ref = {0};
-static managed_ref_t g_ssaa_cmd_ref = {0};
-static managed_ref_t g_ssaa_bound_cam_ref = {0};
-static managed_ref_t g_ssaa_overlay_cam_refs[SSAA_MAX_OVERLAY_CAMS] = {0};
-static float         g_present_cam_depth = -999.0f;
-static bool          g_present_cam_enabled = false;
-
 // 线程局部上下文（仅 UnityMain）
 static _Thread_local int   g_in_internal_aa_apply = 0;
 static _Thread_local void *g_tls_fxaa_mat = NULL;
@@ -958,17 +923,7 @@ static void teardown_standalone_taa_cmd_on_unity_main(const char *reason) {
         LOGI("aa_hook: standalone DirectTAA CommandBuffer released (reason=%s)", reason);
     }
     // 若仍处于 >100% SSAA 模式，恢复 PresentCamera 直接 Blit(superResRT -> CameraTarget)
-    void *cur_rt = managed_ref_get_alive(&g_ssaa_rt_ref);
-    if (cur_rt != NULL && g_ssaa_cmd_ref.ptr != NULL &&
-        g_fn_cmdbuf_clear && g_fn_cmdbuf_blit_rti && g_fn_rti_ctor_tex && g_fn_rti_ctor_builtin) {
-        unity_rti_t src_rti, dst_rti;
-        memset(&src_rti, 0, sizeof(src_rti));
-        memset(&dst_rti, 0, sizeof(dst_rti));
-        g_fn_rti_ctor_tex(&src_rti, cur_rt, NULL);
-        g_fn_rti_ctor_builtin(&dst_rti, UNITY_BUILTIN_RT_CAMERA_TARGET, NULL);
-        g_fn_cmdbuf_clear(g_ssaa_cmd_ref.ptr, NULL);
-        g_fn_cmdbuf_blit_rti(g_ssaa_cmd_ref.ptr, &src_rti, &dst_rti, NULL);
-    }
+    res_restore_present_blit();
     g_taa_standalone_active = false;
 }
 
@@ -1185,20 +1140,22 @@ static bool run_direct_taa_blit_on_unity_main(void *src, void *dst) {
 // 零 Beautify 依赖、零 PostProcessLayer 开销，覆盖 100% 赛道/回放/拍照相机！
 static bool prepare_standalone_direct_taa_frame_on_unity_main(void *cam) {
     if (!g_taa_standalone_active) return false;
-    void *scene_rt = managed_ref_get_alive(&g_ssaa_rt_ref);
-    void *pcam     = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    void *pcmd     = g_ssaa_cmd_ref.ptr;
-    void *taa_mat  = ensure_direct_taa_material_on_unity_main();
-    if (!scene_rt || !pcam || !pcmd || !taa_mat) return false;
+    void *scene_rt = NULL;
+    void *pcam = NULL;
+    void *pcmd = NULL;
+    int w = 0, h = 0, raw_fmt = -1;
+    if (!res_get_scene_rt_state(&scene_rt, &w, &h, &raw_fmt, &pcam, &pcmd)) {
+        return false;
+    }
+    void *taa_mat = ensure_direct_taa_material_on_unity_main();
+    if (!taa_mat) return false;
     if (!g_fn_cmdbuf_ctor || !g_fn_cmdbuf_clear || !g_fn_cmdbuf_blit_rti ||
         !g_fn_cmdbuf_blit_rti_mat_pass || !g_fn_rti_ctor_tex || !g_fn_rti_ctor_builtin ||
         !g_fn_cam_add_cmdbuf || !g_il2cpp_object_new) {
         return false;
     }
 
-    int w = g_ssaa_rt_w;
-    int h = g_ssaa_rt_h;
-    int fmt = (g_ssaa_rt_fmt >= 0) ? g_ssaa_rt_fmt : UNITY_RT_FORMAT_ARGB32;
+    int fmt = (raw_fmt >= 0) ? raw_fmt : UNITY_RT_FORMAT_ARGB32;
     void *rt0 = NULL, *rt1 = NULL;
     if (!ensure_direct_taa_history_rts_on_unity_main(w, h, fmt, &rt0, &rt1)) {
         return false;
@@ -1311,439 +1268,18 @@ static bool sync_modern_taa_shader_on_ppr(void *ppr, bool use_modern) {
     }
 }
 
-// ── 渲染分辨率覆盖（50%..100% Backbuffer + 101%..200% 原生 Backbuffer + RT 超采）──
-
-static void capture_native_resolution_once(void) {
-    if (g_native_w > 0 && g_native_h > 0) return;
-
-    int sw = g_fn_screen_get_width ? g_fn_screen_get_width(NULL) : 0;
-    int sh = g_fn_screen_get_height ? g_fn_screen_get_height(NULL) : 0;
-    if (sw > 0 && sh > 0 && g_orig_screen_w == 0) {
-        g_orig_screen_w = sw;
-        g_orig_screen_h = sh;
-    }
-
-    int nw = 0, nh = 0;
-    if (g_fn_display_get_main && g_fn_display_sys_w && g_fn_display_sys_h) {
-        void *disp = g_fn_display_get_main(NULL);
-        if (disp != NULL) {
-            nw = g_fn_display_sys_w(disp, NULL);
-            nh = g_fn_display_sys_h(disp, NULL);
-        }
-    }
-    if (nw < 64 || nh < 64) {
-        nw = sw;
-        nh = sh;
-    }
-    if (nw >= 64 && nh >= 64) {
-        // 对齐游戏横屏方向（确保宽 >= 高）
-        if (sw >= sh && nw < nh) {
-            int tmp = nw; nw = nh; nh = tmp;
-        }
-        g_native_w = nw;
-        g_native_h = nh;
-        LOGI("aa_hook: native display resolution=%dx%d (current screen=%dx%d)",
-             g_native_w, g_native_h, sw, sh);
-    }
-}
-
-static void sync_resolution_override_on_unity_main(void) {
-    capture_native_resolution_once();
-    if (g_native_w < 64 || g_native_h < 64) return;
-    if (!g_fn_screen_set_res || !g_fn_screen_get_width || !g_fn_screen_get_height) return;
-
-    if (g_res_apply_cooldown > 0) {
-        g_res_apply_cooldown--;
-        return;
-    }
-
-    int pct = atomic_load_explicit(&g_res_override_pct, memory_order_acquire);
-    unsigned int rgen = atomic_load_explicit(&g_res_gen, memory_order_acquire);
-
-    if (pct <= 0) {
-        if (g_res_override_was_applied && rgen != g_last_res_gen) {
-            g_last_res_gen = rgen;
-            g_res_override_was_applied = false;
-            int chosen = atomic_load_explicit(&g_last_game_chosen_res, memory_order_acquire);
-            if (chosen >= 0 && g_apply_chosen_res_orig != NULL) {
-                g_apply_chosen_res_orig(chosen, NULL);
-                LOGI("aa_hook: restored game resolution via applyChosenResolution(%d)", chosen);
-            } else if (g_orig_screen_w >= 64 && g_orig_screen_h >= 64) {
-                g_fn_screen_set_res(g_orig_screen_w, g_orig_screen_h, 1, NULL);
-                LOGI("aa_hook: restored initial screen resolution %dx%d", g_orig_screen_w, g_orig_screen_h);
-            }
-            g_res_apply_cooldown = 15;
-        } else {
-            g_last_res_gen = rgen;
-        }
-        return;
-    }
-
-    // 50%..100% 直接设 Backbuffer；101%..200% 将 Backbuffer 锁死在 100% 原生（超采部分由 superResRT 承担）
-    int bb_pct = (pct > 100) ? 100 : pct;
-    int target_w = ((int) lroundf((float) g_native_w * (float) bb_pct / 100.0f)) & ~1;
-    int target_h = ((int) lroundf((float) g_native_h * (float) bb_pct / 100.0f)) & ~1;
-    if (target_w < 64 || target_h < 64) return;
-
-    int cur_w = g_fn_screen_get_width(NULL);
-    int cur_h = g_fn_screen_get_height(NULL);
-
-    if (cur_w != target_w || cur_h != target_h || rgen != g_last_res_gen) {
-        g_last_res_gen = rgen;
-        if (cur_w != target_w || cur_h != target_h) {
-            g_fn_screen_set_res(target_w, target_h, 1, NULL);
-            g_res_override_was_applied = true;
-            g_res_apply_cooldown = 15;
-            LOGI("aa_hook: Screen.SetResolution %dx%d -> %dx%d (override=%d%%, bb=%d%%, native=%dx%d)",
-                 cur_w, cur_h, target_w, target_h, pct, bb_pct, g_native_w, g_native_h);
-        } else {
-            g_res_override_was_applied = true;
-        }
-    }
-}
-
-// ── 持久化真 SSAA（superResRT + PresentCamera + CommandBuffer.Blit）─────────
-
-static void set_present_cam_enabled(bool enabled) {
-    void *pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    if (pcam == NULL) {
-        g_present_cam_enabled = false;
-        return;
-    }
-    if (g_present_cam_enabled == enabled) return;
-    if (g_fn_beh_set_enabled) {
-        g_fn_beh_set_enabled(pcam, enabled ? 1 : 0, NULL);
-    }
-    g_present_cam_enabled = enabled;
-}
-
-static void unbind_all_ssaa_overlay_cams(void *rt_alive) {
-    for (int i = 0; i < SSAA_MAX_OVERLAY_CAMS; i++) {
-        void *ocam = managed_ref_get_alive(&g_ssaa_overlay_cam_refs[i]);
-        if (ocam != NULL && g_fn_cam_set_target_tex) {
-            if (!g_fn_cam_get_target_tex || g_fn_cam_get_target_tex(ocam, NULL) == rt_alive) {
-                g_fn_cam_set_target_tex(ocam, NULL, NULL);
-            }
-        }
-        managed_ref_clear(&g_ssaa_overlay_cam_refs[i]);
-    }
-}
-
-static void teardown_ssaa_on_unity_main(const char *reason) {
-    // 铁律：先解绑所有相机（主相机 + 叠加相机）targetTexture，再 RemoveCommandBuffer，最后 Release/Destroy RT
-    // 全部经 managed_ref_get_alive 取回，彻底免疫 Boehm GC 回收复用！
-    void *bound_cam = managed_ref_get_alive(&g_ssaa_bound_cam_ref);
-    void *rt_alive  = managed_ref_get_alive(&g_ssaa_rt_ref);
-    unbind_all_ssaa_overlay_cams(rt_alive);
-    if (bound_cam != NULL && g_fn_cam_set_target_tex) {
-        if (!g_fn_cam_get_target_tex || g_fn_cam_get_target_tex(bound_cam, NULL) == rt_alive) {
-            g_fn_cam_set_target_tex(bound_cam, NULL, NULL);
-        }
-    }
-    managed_ref_clear(&g_ssaa_bound_cam_ref);
-
-    void *pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    if (pcam != NULL) {
-        if (g_ssaa_cmd_ref.ptr != NULL && g_fn_cam_remove_cmdbuf) {
-            g_fn_cam_remove_cmdbuf(pcam, UNITY_CAMERA_EVENT_AFTER_ALL, g_ssaa_cmd_ref.ptr, NULL);
-        }
-        set_present_cam_enabled(false);
-    }
-
-    if (g_ssaa_cmd_ref.ptr != NULL) {
-        if (g_fn_cmdbuf_release) g_fn_cmdbuf_release(g_ssaa_cmd_ref.ptr, NULL);
-        managed_ref_clear(&g_ssaa_cmd_ref);
-    }
-
-    if (g_ssaa_rt_ref.ptr != NULL) {
-        if (rt_alive != NULL) {
-            if (g_fn_rt_release) g_fn_rt_release(rt_alive, NULL);
-            if (g_fn_obj_destroy) g_fn_obj_destroy(rt_alive, NULL);
-        }
-        managed_ref_clear(&g_ssaa_rt_ref);
-        g_ssaa_rt_w = 0;
-        g_ssaa_rt_h = 0;
-        g_ssaa_rt_fmt = -1;
-        LOGI("aa_hook: SSAA torn down (reason=%s)", reason);
-    }
-}
-
-static bool ensure_present_camera_on_unity_main(void) {
-    if (managed_ref_get_alive(&g_ssaa_present_cam_ref) != NULL &&
-        managed_ref_get_alive(&g_ssaa_present_go_ref) != NULL) {
-        return true;
-    }
-    managed_ref_clear(&g_ssaa_present_cam_ref);
-    managed_ref_clear(&g_ssaa_present_go_ref);
-    g_present_cam_enabled = false;
-
-    ensure_il2cpp_types_on_unity_main();
-    if (!g_cls_go || !g_type_camera || !g_il2cpp_object_new || !g_il2cpp_string_new ||
-        !g_fn_go_ctor_name || !g_fn_go_add_comp || !g_fn_obj_dont_destroy) {
-        return false;
-    }
-
-    void *go = g_il2cpp_object_new(g_cls_go);
-    if (!go) return false;
-    void *name = g_il2cpp_string_new("__AlaSSAA_PresentCam");
-    g_fn_go_ctor_name(go, name, NULL);
-    if (!is_unity_obj_alive(go)) return false;
-    g_fn_obj_dont_destroy(go, NULL);
-
-    void *pcam = g_fn_go_add_comp(go, g_type_camera, NULL);
-    if (!is_unity_obj_alive(pcam)) return false;
-
-    if (g_fn_cam_set_culling_mask) g_fn_cam_set_culling_mask(pcam, 0, NULL);
-    if (g_fn_cam_set_target_tex)   g_fn_cam_set_target_tex(pcam, NULL, NULL);
-    // ClearFlags=Nothing: 随后 CommandBuffer.Blit 全屏覆写 Backbuffer，省去每帧 1 次无意义全屏 Clear 写带宽！
-    if (g_fn_cam_set_clear_flags)  g_fn_cam_set_clear_flags(pcam, UNITY_CAMERA_CLEAR_NOTHING, NULL);
-    if (g_fn_cam_set_bg_color)     g_fn_cam_set_bg_color(pcam, 0.0f, 0.0f, 0.0f, 1.0f, NULL);
-    if (g_fn_cam_set_allow_hdr)    g_fn_cam_set_allow_hdr(pcam, 0, NULL);
-    if (g_fn_cam_set_allow_msaa)   g_fn_cam_set_allow_msaa(pcam, 0, NULL);
-    if (g_fn_cam_set_occlusion)    g_fn_cam_set_occlusion(pcam, 0, NULL);
-    if (g_fn_cam_set_depth)        g_fn_cam_set_depth(pcam, 50.0f, NULL);
-    if (g_fn_beh_set_enabled)      g_fn_beh_set_enabled(pcam, 0, NULL);
-
-    managed_ref_set(&g_ssaa_present_go_ref, go);
-    managed_ref_set(&g_ssaa_present_cam_ref, pcam);
-    g_present_cam_depth = 50.0f;
-    g_present_cam_enabled = false;
-    LOGI("aa_hook: created persistent PresentCamera go=%p cam=%p", go, pcam);
-    return true;
-}
-
-// 将依赖主相机画面作为底图的叠加相机（clearFlags == Depth(3) / Nothing(4)，如 level1
-// 车手选择界面的 AnimatedDriversMenuCluster/Camera，depth=0.0, HDR=True, clear=Nothing）
-// 同样绑定到同一张 superResRT，并把 PresentCamera.depth 移至所有叠加相机之后：
-// 防止叠加相机在独立空黑 HDR 缓冲上渲染并覆盖掉 PresentCamera 已输出到 Backbuffer 的车库底图！
-static void sync_ssaa_overlay_cameras(void *main_cam, void *pcam, void *cur_rt, bool cam_hdr) {
-    float max_depth = g_fn_cam_get_depth ? g_fn_cam_get_depth(main_cam, NULL) : 0.0f;
-
-    // 先清理已失效/已禁用的旧叠加相机引用
-    bool has_bound_overlay = false;
-    for (int i = 0; i < SSAA_MAX_OVERLAY_CAMS; i++) {
-        void *ocam = managed_ref_get_alive(&g_ssaa_overlay_cam_refs[i]);
-        if (ocam == NULL) continue;
-        bool active = !g_fn_beh_is_active_enabled || (g_fn_beh_is_active_enabled(ocam, NULL) != 0);
-        if (!active) {
-            if (g_fn_cam_set_target_tex &&
-                (!g_fn_cam_get_target_tex || g_fn_cam_get_target_tex(ocam, NULL) == cur_rt)) {
-                g_fn_cam_set_target_tex(ocam, NULL, NULL);
-            }
-            managed_ref_clear(&g_ssaa_overlay_cam_refs[i]);
-        } else {
-            has_bound_overlay = true;
-        }
-    }
-
-    // 快速路径：仅有 MainCamera + PresentCamera 时无需分配 Camera[] 数组
-    int all_cnt = g_fn_cam_get_all_count ? g_fn_cam_get_all_count(NULL) : 0;
-    if ((all_cnt > 2 || has_bound_overlay) && g_fn_cam_get_all_cameras && g_fn_cam_get_clear_flags) {
-        void *arr = g_fn_cam_get_all_cameras(NULL);
-        if (arr != NULL) {
-            uint32_t len = *(uint32_t *) ((uintptr_t) arr + OFF_ARRAY_LENGTH);
-            void **elems = (void **) ((uintptr_t) arr + OFF_ARRAY_DATA);
-            float main_depth = max_depth;
-            for (uint32_t i = 0; i < len; i++) {
-                void *c = elems[i];
-                if (!is_unity_obj_alive(c) || c == main_cam || c == pcam) continue;
-                int cf = g_fn_cam_get_clear_flags(c, NULL);
-                if (cf != UNITY_CAMERA_CLEAR_DEPTH && cf != UNITY_CAMERA_CLEAR_NOTHING) continue;
-                float d = g_fn_cam_get_depth ? g_fn_cam_get_depth(c, NULL) : 0.0f;
-                if (d < main_depth) continue;
-                void *tt = g_fn_cam_get_target_tex ? g_fn_cam_get_target_tex(c, NULL) : NULL;
-                if (tt != NULL && tt != cur_rt) continue;
-
-                // 绑定到同一张 superResRT，并同步 HDR/MSAA 防止 Unity 另开空白 HDR RT
-                if (g_fn_cam_set_allow_msaa) g_fn_cam_set_allow_msaa(c, 0, NULL);
-                if (g_fn_cam_set_allow_hdr)  g_fn_cam_set_allow_hdr(c, cam_hdr ? 1 : 0, NULL);
-                if (tt != cur_rt) {
-                    g_fn_cam_set_target_tex(c, cur_rt, NULL);
-                    // 记录到 GCHandle 槽位以便退出/卸载时安全解绑
-                    bool recorded = false;
-                    for (int s = 0; s < SSAA_MAX_OVERLAY_CAMS; s++) {
-                        if (g_ssaa_overlay_cam_refs[s].ptr == c) { recorded = true; break; }
-                    }
-                    if (!recorded) {
-                        for (int s = 0; s < SSAA_MAX_OVERLAY_CAMS; s++) {
-                            if (g_ssaa_overlay_cam_refs[s].ptr == NULL) {
-                                managed_ref_set(&g_ssaa_overlay_cam_refs[s], c);
-                                break;
-                            }
-                        }
-                    }
-                    LOGI("aa_hook: bound SSAA overlay cam=%p (depth=%.1f clear=%d) to shared superResRT",
-                         c, d, cf);
-                }
-                if (d > max_depth) max_depth = d;
-            }
-        }
-    }
-
-    float want_present_depth = max_depth + 0.5f;
-    if (pcam != NULL && g_fn_cam_set_depth && fabsf(g_present_cam_depth - want_present_depth) > 0.01f) {
-        g_fn_cam_set_depth(pcam, want_present_depth, NULL);
-        g_present_cam_depth = want_present_depth;
-        LOGI("aa_hook: updated PresentCamera depth -> %.1f", want_present_depth);
-    }
-}
+// ── 渲染分辨率覆盖与超采 RT 已解耦交由 res_hook.c 独占管理 ────────────────────
 
 static float compute_effective_ssaa_scale(int res_pct) {
-    // SSAA RT 仅在「覆盖渲染分辨率 > 100%」时启用；常规 50%~100% 零 SSAA 零开销
     float over100 = (res_pct > 100) ? ((float) res_pct / 100.0f) : 1.0f;
     if (over100 > 2.0f) over100 = 2.0f;
     return over100;
 }
 
-static void sync_ssaa_on_camera(void *cam, int res_pct, bool force_scene_rt) {
-    float scale = compute_effective_ssaa_scale(res_pct);
-    if (scale <= 1.01f && !force_scene_rt) {
-        if (g_ssaa_rt_ref.ptr != NULL || g_ssaa_bound_cam_ref.ptr != NULL) {
-            teardown_ssaa_on_unity_main("no_ssaa");
-        }
-        return;
-    }
-    if (scale < 1.0f) scale = 1.0f;
-
-    void *pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    if (!is_unity_obj_alive(cam) || cam == pcam) {
-        set_present_cam_enabled(false);
-        return;
-    }
-    if (!g_fn_screen_get_width || !g_fn_screen_get_height || !g_fn_rt_ctor_5 || !g_fn_rt_create ||
-        !g_fn_cmdbuf_ctor || !g_fn_cmdbuf_blit_rti || !g_fn_rti_ctor_builtin || !g_fn_rti_ctor_tex ||
-        !g_fn_cam_set_target_tex || !g_fn_cam_add_cmdbuf || !g_il2cpp_object_new) {
-        return;
-    }
-
-    int sw = g_fn_screen_get_width(NULL);
-    int sh = g_fn_screen_get_height(NULL);
-    if (sw < 64 || sh < 64) return;
-
-    int tw = (int) lroundf((float) sw * scale);
-    int th = (int) lroundf((float) sh * scale);
-    int max_tex = g_fn_sysinfo_max_tex ? g_fn_sysinfo_max_tex(NULL) : 4096;
-    if (max_tex < 2048) max_tex = 2048;
-    if (tw > max_tex || th > max_tex) {
-        float clamp_ratio = (float) max_tex / (float) (tw > th ? tw : th);
-        tw = (int) ((float) tw * clamp_ratio);
-        th = (int) ((float) th * clamp_ratio);
-    }
-    tw &= ~1;
-    th &= ~1;
-    if (tw < 64 || th < 64) return;
-
-    // 决定 RT 格式：匹配相机 HDR 时优先 32-bit RGB111110Float (fmt=22，带宽比 64-bit DefaultHDR 省一半！)
-    bool cam_hdr = g_fn_cam_get_allow_hdr ? (g_fn_cam_get_allow_hdr(cam, NULL) != 0) : false;
-    int fmt = UNITY_RT_FORMAT_ARGB32;
-    if (cam_hdr && g_fn_sysinfo_supports_rt_fmt) {
-        if (g_fn_sysinfo_supports_rt_fmt(UNITY_RT_FORMAT_RGB111110FLOAT, NULL)) {
-            fmt = UNITY_RT_FORMAT_RGB111110FLOAT;
-        } else if (g_fn_sysinfo_supports_rt_fmt(UNITY_RT_FORMAT_DEFAULT_HDR, NULL)) {
-            fmt = UNITY_RT_FORMAT_DEFAULT_HDR;
-        }
-    }
-
-    void *cur_rt = managed_ref_get_alive(&g_ssaa_rt_ref);
-    bool rt_ok = (cur_rt != NULL) &&
-                 (!g_fn_rt_is_created || g_fn_rt_is_created(cur_rt, NULL) != 0) &&
-                 g_ssaa_rt_w == tw && g_ssaa_rt_h == th && g_ssaa_rt_fmt == fmt &&
-                 g_ssaa_cmd_ref.ptr != NULL && pcam != NULL;
-
-    if (!rt_ok) {
-        teardown_ssaa_on_unity_main("rebuild");
-        if (!ensure_present_camera_on_unity_main()) return;
-        pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-        if (pcam == NULL) return;
-        ensure_il2cpp_types_on_unity_main();
-        if (!g_cls_rt || !g_cls_cmdbuf) return;
-
-        void *rt = g_il2cpp_object_new(g_cls_rt);
-        if (!rt) return;
-        g_fn_rt_ctor_5(rt, tw, th, 24, fmt, UNITY_RT_READWRITE_DEFAULT, NULL);
-        if (!is_unity_obj_alive(rt)) return;
-
-        if (g_fn_rt_set_aa)         g_fn_rt_set_aa(rt, 1, NULL);
-        if (g_fn_rt_set_use_mipmap) g_fn_rt_set_use_mipmap(rt, 0, NULL);
-        if (g_fn_rt_set_auto_mips)  g_fn_rt_set_auto_mips(rt, 0, NULL);
-        if (g_fn_tex_set_filter)    g_fn_tex_set_filter(rt, 1, NULL); // Bilinear
-        if (g_fn_tex_set_wrap)      g_fn_tex_set_wrap(rt, UNITY_TEX_WRAP_CLAMP, NULL);
-
-        if (!g_fn_rt_create(rt, NULL)) {
-            LOGE("aa_hook: superResRT.Create() failed (%dx%d fmt=%d)", tw, th, fmt);
-            if (g_fn_obj_destroy) g_fn_obj_destroy(rt, NULL);
-            return;
-        }
-
-        void *cmd = g_il2cpp_object_new(g_cls_cmdbuf);
-        if (!cmd) {
-            if (g_fn_rt_release) g_fn_rt_release(rt, NULL);
-            if (g_fn_obj_destroy) g_fn_obj_destroy(rt, NULL);
-            return;
-        }
-        g_fn_cmdbuf_ctor(cmd, NULL);
-
-        unity_rti_t src_rti;
-        unity_rti_t dst_rti;
-        memset(&src_rti, 0, sizeof(src_rti));
-        memset(&dst_rti, 0, sizeof(dst_rti));
-        g_fn_rti_ctor_tex(&src_rti, rt, NULL);
-        g_fn_rti_ctor_builtin(&dst_rti, UNITY_BUILTIN_RT_CAMERA_TARGET, NULL);
-        g_fn_cmdbuf_blit_rti(cmd, &src_rti, &dst_rti, NULL);
-
-        g_fn_cam_add_cmdbuf(pcam, UNITY_CAMERA_EVENT_AFTER_ALL, cmd, NULL);
-
-        managed_ref_set(&g_ssaa_rt_ref, rt);
-        managed_ref_set(&g_ssaa_cmd_ref, cmd);
-        g_ssaa_rt_w = tw;
-        g_ssaa_rt_h = th;
-        g_ssaa_rt_fmt = fmt;
-        cur_rt = rt;
-
-        LOGI("aa_hook: SSAA RT ready %dx%d (screen=%dx%d scale=%.2fx fmt=%d maxTex=%d)",
-             tw, th, sw, sh, scale, fmt, max_tex);
-    }
-
-    // 绑定到当前 3D 主相机（若切换了场景/相机，先安全解绑旧相机）
-    void *prev_bound = managed_ref_get_alive(&g_ssaa_bound_cam_ref);
-    if (prev_bound != cam) {
-        if (prev_bound != NULL) {
-            if (!g_fn_cam_get_target_tex || g_fn_cam_get_target_tex(prev_bound, NULL) == cur_rt) {
-                g_fn_cam_set_target_tex(prev_bound, NULL, NULL);
-            }
-        }
-        if (g_fn_cam_set_allow_msaa) {
-            g_fn_cam_set_allow_msaa(cam, 0, NULL);
-        }
-        g_fn_cam_set_target_tex(cam, cur_rt, NULL);
-        managed_ref_set(&g_ssaa_bound_cam_ref, cam);
-
-        float main_depth = g_fn_cam_get_depth ? g_fn_cam_get_depth(cam, NULL) : 0.0f;
-        if (g_fn_cam_set_depth && pcam) {
-            g_fn_cam_set_depth(pcam, main_depth + 0.5f, NULL);
-            g_present_cam_depth = main_depth + 0.5f;
-        }
-        set_present_cam_enabled(true);
-
-        LOGI("aa_hook: bound SSAA RT %dx%d to cam=%p (presentDepth=%.1f)",
-             g_ssaa_rt_w, g_ssaa_rt_h, cam, main_depth + 0.5f);
-    } else {
-        if (g_fn_cam_get_target_tex && g_fn_cam_get_target_tex(cam, NULL) != cur_rt) {
-            g_fn_cam_set_target_tex(cam, cur_rt, NULL);
-        }
-        set_present_cam_enabled(true);
-    }
-
-    // 同步绑定所有活跃叠加相机（如车手选择界面的 AnimatedDriversMenuCluster/Camera）到同一 superResRT
-    sync_ssaa_overlay_cameras(cam, pcam, cur_rt,
-                              fmt == UNITY_RT_FORMAT_RGB111110FLOAT || fmt == UNITY_RT_FORMAT_DEFAULT_HDR);
-}
-
 // ── PPv2 SMAA / 现代工业 TAA 同步 ────────────────────────────────────────────
 
 static void sync_ppv2_on_camera(void *cam, int mode, int res_pct, unsigned int gen) {
-    void *pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    if (!is_unity_obj_alive(cam) || cam == pcam) return;
+    if (!is_unity_obj_alive(cam) || res_is_present_camera(cam)) return;
     if (!g_fn_comp_get_go || !g_fn_go_get_comp || !g_fn_beh_set_enabled) return;
 
     bool want_ppv2 = mode_uses_ppv2(mode);
@@ -2149,8 +1685,8 @@ static void log_diag_once_on_unity_main(void *cam) {
     int hdr = g_fn_cam_get_allow_hdr ? (int) g_fn_cam_get_allow_hdr(cam, NULL) : -1;
     int dm = g_fn_cam_get_depth_mode ? g_fn_cam_get_depth_mode(cam, NULL) : -1;
     int hdr_rt = g_fn_sysinfo_supports_rt_fmt ? (int) g_fn_sysinfo_supports_rt_fmt(UNITY_RT_FORMAT_DEFAULT_HDR, NULL) : -1;
-    LOGI("aa_hook: diag screen=%dx%d native=%dx%d gfxDeviceType=%d maxTex=%d camHDR=%d depthMode=%d supportsDefaultHDR=%d",
-         sw, sh, g_native_w, g_native_h, gfx, max_tex, hdr, dm, hdr_rt);
+    LOGI("aa_hook: diag screen=%dx%d gfxDeviceType=%d maxTex=%d camHDR=%d depthMode=%d supportsDefaultHDR=%d",
+         sw, sh, gfx, max_tex, hdr, dm, hdr_rt);
 }
 
 static void apply_msaa_on_unity_main(int mode, const char *reason) {
@@ -2193,17 +1729,6 @@ static void proxy_set_jitter_transparent(void *cam, uint8_t value, void *mi) {
         atomic_store_explicit(&g_diag_tr_jitter, (int) value, memory_order_relaxed);
     }
     g_set_jitter_transparent_orig(cam, out, mi);
-}
-
-static void proxy_apply_chosen_resolution(int chosen_res, void *mi) {
-    atomic_store_explicit(&g_last_game_chosen_res, chosen_res, memory_order_release);
-    int pct = atomic_load_explicit(&g_res_override_pct, memory_order_acquire);
-    if (pct > 0) {
-        LOGI("aa_hook: intercepted GlobalVariables.applyChosenResolution(%d) (override=%d%%)", chosen_res, pct);
-        atomic_fetch_add_explicit(&g_res_gen, 1, memory_order_acq_rel);
-        return;
-    }
-    g_apply_chosen_res_orig(chosen_res, mi);
 }
 
 static void proxy_set_quality_level_1(int index, void *mi) {
@@ -2256,8 +1781,7 @@ static void apply_direct_taa_precull_for_cam(void *cam) {
     }
 
     void *main_cam = g_fn_camera_get_main(NULL);
-    void *pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    if (cam != main_cam || cam == pcam) return;
+    if (cam != main_cam || res_is_present_camera(cam)) return;
     if (g_fn_cam_get_ortho && g_fn_cam_get_ortho(cam, NULL)) return;
     if (ensure_direct_taa_material_on_unity_main() == NULL) return;
 
@@ -2526,9 +2050,7 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
         g_config = *config;
     }
     int mode = sanitize_aa_mode(g_config.initial_mode);
-    int res_pct = sanitize_res_pct(g_config.initial_res_pct);
     atomic_store_explicit(&g_aa_mode, mode, memory_order_release);
-    atomic_store_explicit(&g_res_override_pct, res_pct, memory_order_release);
 
     if (atomic_load_explicit(&g_hooks_installed, memory_order_acquire)) {
         if (new_bundle_arrived) {
@@ -2538,7 +2060,6 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
         if (mode != AA_MODE_UNCHANGED) {
             atomic_store_explicit(&g_msaa_dirty, true, memory_order_release);
         }
-        atomic_fetch_add_explicit(&g_res_gen, 1, memory_order_acq_rel);
         return true;
     }
 
@@ -2738,15 +2259,6 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
     }
     crash_hook_register("Graphics.Blit(Tex,RT,Mat)", (void *) t_blit_mat);
 
-    if (g_config.apply_chosen_resolution_offset != 0) {
-        uintptr_t t_res = base + g_config.apply_chosen_resolution_offset;
-        g_apply_chosen_res_stub = shadowhook_hook_sym_addr(
-                (void *) t_res, (void *) proxy_apply_chosen_resolution, (void **) &g_apply_chosen_res_orig);
-        if (g_apply_chosen_res_stub != NULL) {
-            crash_hook_register("GlobalVariables.applyChosenResolution", (void *) t_res);
-        }
-    }
-
     if (g_config.camera_set_use_jittered_transparent_offset != 0) {
         uintptr_t t_jit = base + g_config.camera_set_use_jittered_transparent_offset;
         g_set_jitter_transparent_stub = shadowhook_hook_sym_addr(
@@ -2810,7 +2322,7 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
     atomic_store_explicit(&g_hooks_installed, true, memory_order_release);
 
     LOGI("aa_hook: installed v12 DirectTAAv10 (mode=%d, resPct=%d, bundle=%s, firePC=%d, firePR=%d, planar=%d, depthReproj=%d, hideFlags=%d)",
-         mode, res_pct,
+         mode, res_get_override_pct(),
          g_config.taa_bundle_path[0] ? g_config.taa_bundle_path : "(none)",
          (g_cam_fire_precull_stub != NULL) ? 1 : 0,
          (g_cam_fire_postrender_stub != NULL) ? 1 : 0,
@@ -2832,7 +2344,6 @@ void aa_uninstall_hooks(void) {
     if (g_beautify_postrender_stub != NULL) { shadowhook_unhook(g_beautify_postrender_stub); g_beautify_postrender_stub = NULL; g_beautify_postrender_orig = NULL; }
     if (g_beautify_precull_stub != NULL) { shadowhook_unhook(g_beautify_precull_stub); g_beautify_precull_stub = NULL; g_beautify_precull_orig = NULL; }
     if (g_set_jitter_transparent_stub != NULL) { shadowhook_unhook(g_set_jitter_transparent_stub); g_set_jitter_transparent_stub = NULL; g_set_jitter_transparent_orig = NULL; }
-    if (g_apply_chosen_res_stub != NULL) { shadowhook_unhook(g_apply_chosen_res_stub); g_apply_chosen_res_stub = NULL; g_apply_chosen_res_orig = NULL; }
     if (g_blit_mat_stub != NULL) { shadowhook_unhook(g_blit_mat_stub); g_blit_mat_stub = NULL; g_blit_mat_orig = NULL; }
     if (g_beautify_sharpen_stub != NULL) { shadowhook_unhook(g_beautify_sharpen_stub); g_beautify_sharpen_stub = NULL; g_beautify_sharpen_orig = NULL; }
     if (g_beautify_update_stub != NULL) { shadowhook_unhook(g_beautify_update_stub); g_beautify_update_stub = NULL; g_beautify_update_orig = NULL; }
@@ -2843,8 +2354,8 @@ void aa_uninstall_hooks(void) {
     g_fn_get_aa = NULL;
     g_fn_blit_2 = NULL;
     atomic_store_explicit(&g_aa_mode, AA_MODE_UNCHANGED, memory_order_release);
-    atomic_store_explicit(&g_res_override_pct, AA_RES_OVERRIDE_UNCHANGED, memory_order_release);
     atomic_store_explicit(&g_msaa_dirty, false, memory_order_release);
+    res_set_force_scene_rt(false);
 }
 
 void aa_set_mode(int mode) {
@@ -2859,43 +2370,27 @@ void aa_set_mode(int mode) {
     }
 }
 
-void aa_set_resolution_override(int pct) {
-    int clean = sanitize_res_pct(pct);
-    int prev = atomic_exchange_explicit(&g_res_override_pct, clean, memory_order_acq_rel);
-    if (prev != clean) {
-        atomic_fetch_add_explicit(&g_res_gen, 1, memory_order_acq_rel);
-        LOGI("aa_hook: resolution override changed %d%% -> %d%% (queued for UnityMain)", prev, clean);
-    }
-}
-
 void aa_on_unity_main_tick(void) {
     if (!atomic_load_explicit(&g_hooks_installed, memory_order_acquire)) return;
 
     flush_pending_msaa_on_unity_main("EventSystem.Update");
 
-    // 0) 渲染分辨率覆盖（50%..100% Backbuffer，101%..200% 锁真 100% Backbuffer）
-    sync_resolution_override_on_unity_main();
-
     if (!g_fn_camera_get_main) return;
     void *cam = g_fn_camera_get_main(NULL);
-    void *pcam = managed_ref_get_alive(&g_ssaa_present_cam_ref);
-    bool cam_active = is_unity_obj_alive(cam) && cam != pcam &&
+    bool cam_active = is_unity_obj_alive(cam) && !res_is_present_camera(cam) &&
                       (!g_fn_beh_is_active_enabled || g_fn_beh_is_active_enabled(cam, NULL) != 0);
 
-    // 关键修复：车手选择等界面会禁用 Main Camera，此时必须立刻关闭 PresentCamera，
-    // 防止其 SolidColor(黑) 覆盖在 Layer 27 车手相机下方造成背景纯黑！
     if (!cam_active) {
-        set_present_cam_enabled(false);
         return;
     }
 
     log_diag_once_on_unity_main(cam);
 
     int mode = atomic_load_explicit(&g_aa_mode, memory_order_acquire);
-    int res_pct = atomic_load_explicit(&g_res_override_pct, memory_order_acquire);
+    int res_pct = res_get_override_pct();
     unsigned int gen = atomic_load_explicit(&g_aa_gen, memory_order_acquire);
 
-    // 1) 判断主相机是否有活跃 Beautify；赛道禁用 Beautify 时自动启用独立 DirectTAA v7 管线（复用 sceneRT + PresentCamera）
+    // 1) 判断主相机是否有活跃 Beautify；赛道禁用 Beautify 时自动启用独立 DirectTAA 管线（复用 res_hook 的 sceneRT + PresentCamera）
     bool beautify_active = is_beautify_active_on_camera(cam);
     bool want_standalone_taa = mode_uses_taa(mode) && !beautify_active &&
                                (g_cam_fire_precull_stub != NULL) &&
@@ -2910,8 +2405,11 @@ void aa_on_unity_main_tick(void) {
     }
     g_taa_standalone_active = want_standalone_taa;
 
-    // 1b) 持久化真 SSAA / 独立赛道 DirectTAA sceneRT（仅 resPct > 100% 或赛道无 Beautify 时启用）
-    sync_ssaa_on_camera(cam, res_pct, want_standalone_taa);
+    // 1b) 通知 res_hook 是否需要为独立赛道 DirectTAA 强制维持 sceneRT + PresentCamera
+    res_set_force_scene_rt(want_standalone_taa);
+    if (want_standalone_taa) {
+        res_ensure_scene_rt_for_camera(cam);
+    }
 
     // 2) PPv2 SMAA / 现代工业 TAA（含 4x/8x 硬件 MSAA + 现代 TAA 同开）
     if (mode_uses_ppv2(mode) || g_managed_ppl_ref.ptr != NULL ||
@@ -2930,23 +2428,18 @@ void aa_on_unity_main_tick(void) {
         int dm = g_fn_cam_get_depth_mode ? g_fn_cam_get_depth_mode(cam, NULL) : -1;
         void *ppl_alive = managed_ref_get_alive(&g_managed_ppl_ref);
         int ppl_aa = ppl_alive ? *(int32_t *) ((uintptr_t) ppl_alive + OFF_PPL_AA_MODE) : 0;
-        int ov_cnt = 0;
-        for (int i = 0; i < SSAA_MAX_OVERLAY_CAMS; i++) {
-            if (g_ssaa_overlay_cam_refs[i].ptr != NULL) ov_cnt++;
-        }
+        int rt_w = 0, rt_h = 0;
+        res_get_scene_rt_state(NULL, &rt_w, &rt_h, NULL, NULL, NULL);
         atomic_store_explicit(&g_diag_screen_w, sw, memory_order_relaxed);
         atomic_store_explicit(&g_diag_screen_h, sh, memory_order_relaxed);
-        atomic_store_explicit(&g_diag_native_w, g_native_w, memory_order_relaxed);
-        atomic_store_explicit(&g_diag_native_h, g_native_h, memory_order_relaxed);
         atomic_store_explicit(&g_diag_actual_msaa, actual_msaa, memory_order_relaxed);
         atomic_store_explicit(&g_diag_cam_msaa, cam_msaa, memory_order_relaxed);
         atomic_store_explicit(&g_diag_cam_hdr, cam_hdr, memory_order_relaxed);
         atomic_store_explicit(&g_diag_depth_mode, dm, memory_order_relaxed);
         atomic_store_explicit(&g_diag_ppl_aa, ppl_aa, memory_order_relaxed);
         atomic_store_explicit(&g_diag_modern_taa, g_modern_taa_active ? 1 : 0, memory_order_relaxed);
-        atomic_store_explicit(&g_diag_ssaa_w, g_ssaa_rt_w, memory_order_relaxed);
-        atomic_store_explicit(&g_diag_ssaa_h, g_ssaa_rt_h, memory_order_relaxed);
-        atomic_store_explicit(&g_diag_overlay_cnt, ov_cnt, memory_order_relaxed);
+        atomic_store_explicit(&g_diag_ssaa_w, rt_w, memory_order_relaxed);
+        atomic_store_explicit(&g_diag_ssaa_h, rt_h, memory_order_relaxed);
     }
 
     // 3) 赛道/场景贴图过滤升级 + 方向盘 SDF 微调 + 静态网格 Camera MV 瘦身
@@ -2980,18 +2473,15 @@ void aa_on_unity_main_tick(void) {
 void aa_format_diag_status(char *buf, unsigned long buf_size) {
     if (buf == NULL || buf_size == 0) return;
     int mode = atomic_load_explicit(&g_aa_mode, memory_order_relaxed);
-    int res_pct = atomic_load_explicit(&g_res_override_pct, memory_order_relaxed);
+    int res_pct = res_get_override_pct();
     snprintf(buf, buf_size,
-             "mode=%d resPct=%d screen=%dx%d native=%dx%d ssaa=%dx%d(ov=%d) "
+             "mode=%d resPct=%d screen=%dx%d ssaa=%dx%d "
              "msaa=%d(camMSAA=%d) camHDR=%d dm=%d pplAA=%d modernTAA=%d dTaa=%d pc=%d fps=%.1f trJit=%d sdfMat=%d mvS=%d mvD=%d",
              mode, res_pct,
              atomic_load_explicit(&g_diag_screen_w, memory_order_relaxed),
              atomic_load_explicit(&g_diag_screen_h, memory_order_relaxed),
-             atomic_load_explicit(&g_diag_native_w, memory_order_relaxed),
-             atomic_load_explicit(&g_diag_native_h, memory_order_relaxed),
              atomic_load_explicit(&g_diag_ssaa_w, memory_order_relaxed),
              atomic_load_explicit(&g_diag_ssaa_h, memory_order_relaxed),
-             atomic_load_explicit(&g_diag_overlay_cnt, memory_order_relaxed),
              atomic_load_explicit(&g_diag_actual_msaa, memory_order_relaxed),
              atomic_load_explicit(&g_diag_cam_msaa, memory_order_relaxed),
              atomic_load_explicit(&g_diag_cam_hdr, memory_order_relaxed),

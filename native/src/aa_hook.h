@@ -163,10 +163,7 @@ void aa_uninstall_hooks(void);
 /** 运行时切换抗锯齿模式（线程安全，下帧 UnityMain 自动生效）。 */
 void aa_set_mode(int mode);
 
-/** 运行时切换渲染分辨率覆盖（0=不修改，50..200=自定义百分比；线程安全）。 */
-void aa_set_resolution_override(int pct);
-
-/** 由 UnityMain 每帧轻探（EventSystem.Update），同步分辨率 / MSAA / PPv2 / SSAA / 贴图 / MV。 */
+/** 由 UnityMain 每帧轻探（EventSystem.Update），同步 MSAA / PPv2 / DirectTAA / 贴图 / MV。 */
 void aa_on_unity_main_tick(void);
 
 /** 线程安全读取最近一次 UnityMain 采样的运行态诊断指纹，供写入 ala_tool.log 核验。 */

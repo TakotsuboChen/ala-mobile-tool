@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -1147,7 +1148,7 @@ fun ConfigureMiscScreen(
             ) {
                 Column {
                     SliderPreference(
-                        title = "渲染分辨率",
+                        title = "分辨率",
                         value = uiState.renderResolutionPercent.toFloat(),
                         onValueChange = { v ->
                             actions.setRenderResolutionPercent(v.roundToInt())
@@ -1166,6 +1167,20 @@ fun ConfigureMiscScreen(
                     )
                 }
             }
+            SwitchPreference(
+                title = "去除照相模式的 Logo",
+                summary = "隐藏右上角的 ALA MOBILE 标志",
+                startAction = {
+                    Icon(
+                        Icons.Rounded.HideImage,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                checked = uiState.hidePhotoModeLogo,
+                onCheckedChange = actions::setHidePhotoModeLogo
+            )
             OverlayDropdownPreference(
                 title = "抗锯齿覆盖",
                 summary = "替换游戏原生的软件抗锯齿",

@@ -943,20 +943,16 @@ object NativeBridge {
         try { setForce120Fps(active) } catch (e: Throwable) { Logger.w(TAG, "setForce120Fps failed", e) }
     }
 
-    /** 渲染分辨率覆盖 + 抗锯齿覆盖 native JNI 入口（v3：现代 TAA Shader + 真 SSAA + 50~200% 分辨率）。 */
+    /** 抗锯齿覆盖 native JNI 入口（DirectTAA / SMAA / MSAA；渲染分辨率与 superResRT 由 res_hook 独占管理）。 */
     @JvmStatic
     external fun initHardwareAa(
         initialMode: Int,
-        initialResPct: Int,
         taaBundlePath: String,
         offsets: LongArray
     ): Boolean
 
     @JvmStatic
     external fun setHardwareAaMode(mode: Int)
-
-    @JvmStatic
-    external fun setRenderResolutionOverride(pct: Int)
 
     @JvmStatic
     external fun getAaDiagStatus(): String
@@ -998,8 +994,7 @@ object NativeBridge {
     @JvmStatic
     fun initHardwareAaSafe(
         context: Context?,
-        mode: tools.alamobile.mod.config.ModConfig.HardwareAaMode,
-        renderResolutionPct: Int = 0
+        mode: tools.alamobile.mod.config.ModConfig.HardwareAaMode
     ): Boolean {
         if (!isAvailable) return false
         return try {
@@ -1123,7 +1118,7 @@ object NativeBridge {
                 OffsetTable.UNITY_GL_GET_GPU_PROJECTION_MATRIX,           // 115
                 OffsetTable.UNITY_CMDBUF_SET_GLOBAL_TEX_SUB_ID            // 116
             )
-            initHardwareAa(mode.nativeCode, renderResolutionPct, bundlePath, offsets)
+            initHardwareAa(mode.nativeCode, bundlePath, offsets)
         } catch (e: Throwable) {
             Logger.w(TAG, "initHardwareAa failed", e)
             false
@@ -1134,12 +1129,6 @@ object NativeBridge {
     fun setHardwareAaModeSafe(mode: tools.alamobile.mod.config.ModConfig.HardwareAaMode) {
         if (!isAvailable) return
         try { setHardwareAaMode(mode.nativeCode) } catch (e: Throwable) { Logger.w(TAG, "setHardwareAaMode failed", e) }
-    }
-
-    @JvmStatic
-    fun setRenderResolutionOverrideSafe(pct: Int) {
-        if (!isAvailable) return
-        try { setRenderResolutionOverride(pct) } catch (e: Throwable) { Logger.w(TAG, "setRenderResolutionOverride failed", e) }
     }
 
     @JvmStatic
@@ -1349,5 +1338,136 @@ object NativeBridge {
             introLogoManagerStart,
             audioSourceSetVolumeReal
         )
+    }
+
+    /** 渲染分辨率覆盖（50%..200%，0=不修改）+ 照相模式输出分辨率对齐与去 Logo。 */
+    @JvmStatic
+    external fun initRenderResolution(
+        offsets: LongArray,
+        initialResPct: Int,
+        initialHidePhotoLogo: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun setRenderResolutionOverride(resPct: Int)
+
+    @JvmStatic
+    external fun setHidePhotoModeLogo(hide: Boolean)
+
+    @JvmStatic
+    external fun getRenderResolutionDiagStatus(): String
+
+    fun initRenderResolutionSafe(
+        initialResPct: Int,
+        initialHidePhotoLogo: Boolean = false
+    ): Boolean {
+        if (!isAvailable) return false
+        return try {
+            val offsets = longArrayOf(
+                OffsetTable.GLOBAL_VARIABLES_APPLY_CHOSEN_RESOLUTION,
+                OffsetTable.UNITY_SCREEN_GET_WIDTH,
+                OffsetTable.UNITY_SCREEN_GET_HEIGHT,
+                OffsetTable.UNITY_SCREEN_SET_RESOLUTION,
+                OffsetTable.UNITY_DISPLAY_GET_MAIN,
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_WIDTH,
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_HEIGHT,
+                OffsetTable.UNITY_SYSINFO_MAX_TEX_SIZE,
+                OffsetTable.UNITY_SYSINFO_SUPPORTS_RT_FMT,
+                OffsetTable.UNITY_CAMERA_GET_MAIN,
+                OffsetTable.UNITY_CAMERA_GET_TARGET_TEXTURE,
+                OffsetTable.UNITY_CAMERA_SET_TARGET_TEXTURE,
+                OffsetTable.UNITY_CAMERA_GET_DEPTH,
+                OffsetTable.UNITY_CAMERA_SET_DEPTH,
+                OffsetTable.UNITY_CAMERA_SET_CULLING_MASK,
+                OffsetTable.UNITY_CAMERA_GET_CLEAR_FLAGS,
+                OffsetTable.UNITY_CAMERA_SET_CLEAR_FLAGS,
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS_COUNT,
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS,
+                OffsetTable.UNITY_CAMERA_SET_BACKGROUND_COLOR,
+                OffsetTable.UNITY_CAMERA_SET_OCCLUSION_CULLING,
+                OffsetTable.UNITY_CAMERA_GET_ALLOW_HDR,
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_HDR,
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_MSAA,
+                OffsetTable.UNITY_CAMERA_ADD_COMMAND_BUFFER,
+                OffsetTable.UNITY_CAMERA_REMOVE_COMMAND_BUFFER,
+                OffsetTable.UNITY_GAME_OBJECT_CTOR_NAME,
+                OffsetTable.UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE,
+                OffsetTable.UNITY_BEHAVIOUR_SET_ENABLED,
+                OffsetTable.UNITY_BEHAVIOUR_GET_IS_ACTIVE_AND_ENABLED,
+                OffsetTable.UNITY_OBJECT_DESTROY_1,
+                OffsetTable.UNITY_OBJECT_DONT_DESTROY_ON_LOAD,
+                OffsetTable.UNITY_RT_CTOR_5,
+                OffsetTable.UNITY_RT_CREATE,
+                OffsetTable.UNITY_RT_IS_CREATED,
+                OffsetTable.UNITY_RT_RELEASE,
+                OffsetTable.UNITY_RT_SET_AA,
+                OffsetTable.UNITY_RT_SET_USE_MIPMAP,
+                OffsetTable.UNITY_RT_SET_AUTO_GENERATE_MIPS,
+                OffsetTable.UNITY_TEXTURE_SET_FILTER_MODE,
+                OffsetTable.UNITY_TEXTURE_SET_WRAP_MODE,
+                OffsetTable.UNITY_CMDBUF_CTOR,
+                OffsetTable.UNITY_CMDBUF_BLIT_RTI,
+                OffsetTable.UNITY_CMDBUF_RELEASE,
+                OffsetTable.UNITY_RTI_CTOR_BUILTIN,
+                OffsetTable.UNITY_RTI_CTOR_TEX,
+                OffsetTable.REPLAY_UI_HANDLING_START,
+                OffsetTable.REPLAY_UI_HANDLING_TAKE_PICTURE,
+                OffsetTable.REPLAY_UI_HANDLING_MB_MOVENEXT,
+                OffsetTable.UNITY_SCREEN_CAPTURE_AS_TEXTURE,
+                OffsetTable.UNITY_SCREEN_CAPTURE_INTO_RT,
+                OffsetTable.NATIVE_GALLERY_SAVE_IMAGE_TEX,
+                OffsetTable.UNITY_GRAPHICS_BLIT_2,
+                OffsetTable.UNITY_GRAPHICS_EXECUTE_CMDBUF,
+                OffsetTable.UNITY_CMDBUF_CLEAR,
+                OffsetTable.UNITY_CMDBUF_BLIT_TEX_INJECTED,
+                OffsetTable.UNITY_RT_GET_ACTIVE,
+                OffsetTable.UNITY_RT_SET_ACTIVE,
+                OffsetTable.UNITY_RT_GET_TEMPORARY_5,
+                OffsetTable.UNITY_RT_RELEASE_TEMPORARY,
+                OffsetTable.UNITY_TEXTURE2D_CTOR_4,
+                OffsetTable.UNITY_TEXTURE2D_READ_PIXELS_4,
+                OffsetTable.UNITY_TEXTURE2D_APPLY_2,
+                OffsetTable.UNITY_TEXTURE2D_GET_WRITABLE_DATA,
+                OffsetTable.UNITY_TEXTURE2D_GET_RAW_DATA_SIZE,
+                OffsetTable.UNITY_GAME_OBJECT_SET_ACTIVE,
+                OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_SELF,
+                OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_IN_HIERARCHY,
+                OffsetTable.UNITY_GAME_OBJECT_GET_TRANSFORM,
+                OffsetTable.UNITY_GAME_OBJECT_GET_COMPONENT_TYPE,
+                OffsetTable.UNITY_RECT_TRANSFORM_GET_WORLD_CORNERS,
+                OffsetTable.UNITY_UI_IMAGE_GET_SPRITE,
+                OffsetTable.UNITY_SPRITE_GET_TEXTURE,
+            )
+            initRenderResolution(offsets, initialResPct, initialHidePhotoLogo)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun setRenderResolutionOverrideSafe(resPct: Int) {
+        if (!isAvailable) return
+        try {
+            setRenderResolutionOverride(resPct)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
+
+    fun setHidePhotoModeLogoSafe(hide: Boolean) {
+        if (!isAvailable) return
+        try {
+            setHidePhotoModeLogo(hide)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
+
+    fun getRenderResolutionDiagStatusSafe(): String {
+        if (!isAvailable) return "native_unavailable"
+        return try {
+            getRenderResolutionDiagStatus()
+        } catch (_: UnsatisfiedLinkError) {
+            "symbol_missing"
+        }
     }
 }

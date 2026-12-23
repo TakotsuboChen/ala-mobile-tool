@@ -38,6 +38,7 @@ add_library(
     src/aliv_crypto.c
     src/livery_hook.c
     src/race_length_hook.c
+    src/res_hook.c
     src/aa_hook.c
 )
 

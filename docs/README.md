@@ -176,7 +176,7 @@
 | [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别 |
 | [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 已归档 | **DLC 护栏机制（已退役）**：8.0.6–8.1.0 Fix 3 启动卡加载与重开竞态的逆向档案；8.1.0 Fix 4 已离线全量内置 DLC，模块 `dlc_guard_hook` 已于 `1.0.6 Beta 4` 彻底删除 |
 | [`notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md) | 活跃 | **8.1.0 Fix 4/5 离线全量 DLC 与极速零卡顿开屏转场**：自动化 DLC 烘焙与 7 处 `libil2cpp.so` 原地修补、`boot.config` `-2.23s` 冷启根因、纯白遮罩、硬件 `SurfaceView` Z 序/单层淡黑/`150ms` 缓冲刷新、全内存 V10 与 Flyme Cirrus `51ms` 哑音实证、`ForceUpdateGate` 本地秒放行+后台异步+`isIl2CppLoaded` 轮询与 `fps_unlock` 早期禁调 Unity ICall 闪退实证（11 条已否决死路） |
-| [`notes/LIVERY_FAST_LOAD.md`](notes/LIVERY_FAST_LOAD.md) | 活跃 | **自定义涂装零延迟加载架构（v3.2）**：原版 5 处主线程瓶颈反汇编、128 槽常驻 GPU `Texture2D` 池（≥9 GiB 双年代常驻 / 低内存 Grand Festival `nice(0)` 并行预解）、非池不可读纹理 `Apply` 防护（根治 Grand Festival 重开白模变色）、开屏 3 低优核预解码 + 帧节流上传与 `aliv_secure_zero` `memset` 屏障优化 |
+| [`notes/LIVERY_FAST_LOAD.md`](notes/LIVERY_FAST_LOAD.md) | 活跃 | **自定义涂装零延迟加载架构（v3.3）**：原版 5 处主线程瓶颈反汇编、128 槽常驻 GPU `Texture2D` 池（≥9 GiB 双年代常驻 / 低内存 Grand Festival `nice(0)` 并行预解）、非池不可读纹理 `Apply` 防护、`IRDS.UI.sharedMaterialsManager` 命名空间与 GPU 池精准按需解绑（根治赛道变黑并打通赛道热换装）、开屏 3 低优核预解码 + 帧节流上传与 `aliv_secure_zero` `memset` 屏障优化 |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
 | [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、`8.1.0 Fix 2/3` §16 `:npatch_splash` 双解压修复（已实机闭合 `[V]`）、§17 Bug F（外置框架注入 `:npatch_splash` 死循环 Toast → 零清单直载 + `InstanceMode` + 自退出）与 §18 Bug G（`8.1.0 Fix 6`：`NPatch-LogFlusher` 与 `libc.__openat` inline hook 启动竞态 `SIGILL` → `FLUSHER_ALLOWED` 门闩） |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
@@ -189,6 +189,7 @@
 | [`notes/MIUIX_095_UPGRADE.md`](notes/MIUIX_095_UPGRADE.md) | 活跃 | **MIUIX 0.9.5-rc06 / miuix-nav 升级笔记**：工具链全量对齐（Gradle 9.9.3/AGP 9.5.3/Kotlin 2.5.0/compileSdk 37.2/JVM 21）、`GlassTopAppBar` + 标准 `GlassNavigationBar` 定案、`Route` `@Serializable` 崩溃、顶栏穿透修复与已否决的 iOS 液态玻璃方案 |
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
 | [`notes/RACE_LENGTH_ONE_LAP.md`](notes/RACE_LENGTH_ONE_LAP.md) | 活跃 | **游戏内比赛长度新增「1 laps」选项（`race_length_hook`）**：31 处 `GetRaceLengthSetting` 调用方审计、UI 索引 `0` ↔ 存储哨兵 `8` ↔ 全局投影 `0` 映射、`StandingsLogic.Awake` `lapsCount[0]=1` 与 `prerunHandler` 标签/变动检测协同 |
+| [`notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`](notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md) | 活跃 | **渲染分辨率覆盖、照相模式超清对齐与去 Logo（`res_hook`）及抗锯齿（`DirectTAA` / `MSAA`）逆向实测**：Unity 2022.3.62f3 Vulkan 车库/赛道管线真相、50%–200% 覆盖与车手叠加相机防黑屏、照相模式快门开/关 >100% 直取 `superResRT`（含 `Hidden/MotionBlur/Apply` Y-flip 抵消与 GPU sRGB 加速）与 `SafePanelReplay/Watermark` 显隐/合成，以及暂存 `feat/aa-override` 分支的 `DirectTAA v4–v10` 探索、Adreno 740 Scene 功耗边界与 11 条已否决死路 |
 
 ### 设计契约（`design/`）
 

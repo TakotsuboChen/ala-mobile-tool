@@ -617,6 +617,7 @@ class AlaMobileModule : XposedModule() {
         val renderResPctEarly = if (settings != null) {
             ModConfig.effectiveRenderResolutionPct(settings.renderResolutionMode, settings.renderResolutionPercent)
         } else 0
+        val hidePhotoModeLogoEarly = settings?.hidePhotoModeLogo ?: ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
 
         // forceLoad + initUnlock（deferred 后同步执行，ShadowHook 已 init）
         // 启动门控：激活时跳过早期 unlock/intro hooks。登录门控（evaluateLoginGate
@@ -675,6 +676,7 @@ class AlaMobileModule : XposedModule() {
                         enableForce120Fps = enableForce120Fps,
                         hardwareAaModeEarly = hardwareAaModeEarly,
                         renderResPctEarly = renderResPctEarly,
+                        hidePhotoModeLogoEarly = hidePhotoModeLogoEarly,
                         mainHandler = mainHandler,
                     )
                     return
@@ -699,6 +701,7 @@ class AlaMobileModule : XposedModule() {
         enableForce120Fps: Boolean,
         hardwareAaModeEarly: ModConfig.HardwareAaMode,
         renderResPctEarly: Int,
+        hidePhotoModeLogoEarly: Boolean,
         mainHandler: Handler,
     ) {
         // ★ 最高优先级：第一个装 initIntro（IntroLogoManager.Start() 是游戏冷启最早触发的 C# 方法；
@@ -767,8 +770,10 @@ class AlaMobileModule : XposedModule() {
             if (NativeBridge.isAvailable) {
                 NativeBridge.initFpsUnlockSafe(enableForce120Fps)
                 logX(Log.INFO, TAG, "Early fps-unlock hooks installed (force120=$enableForce120Fps)")
-                val aaReady = NativeBridge.initHardwareAaSafe(getAppContext(), hardwareAaModeEarly, renderResPctEarly)
-                logX(Log.INFO, TAG, "Early hardware-AA hooks installed (ready=$aaReady, mode=$hardwareAaModeEarly, resPct=$renderResPctEarly)")
+                val resReady = NativeBridge.initRenderResolutionSafe(renderResPctEarly, hidePhotoModeLogoEarly)
+                logX(Log.INFO, TAG, "Early render-resolution hooks installed (ready=$resReady, resPct=$renderResPctEarly, hidePhotoLogo=$hidePhotoModeLogoEarly)")
+                val aaReady = NativeBridge.initHardwareAaSafe(getAppContext(), hardwareAaModeEarly)
+                logX(Log.INFO, TAG, "Early hardware-AA hooks installed (ready=$aaReady, mode=$hardwareAaModeEarly)")
             } else {
                 logX(Log.ERROR, TAG, "Early fps-unlock: NativeBridge not available after forceLoad")
             }
@@ -965,6 +970,7 @@ class AlaMobileModule : XposedModule() {
         val renderResPct = if (liveSettings != null) {
             ModConfig.effectiveRenderResolutionPct(liveSettings.renderResolutionMode, liveSettings.renderResolutionPercent)
         } else 0
+        val hidePhotoModeLogo = liveSettings?.hidePhotoModeLogo ?: ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
         val enableManualShift = liveSettings?.enableManualShift ?: false
         val disableAutoGear = enableManualShift
         val enableTc = liveSettings?.enableTc ?: true
@@ -1068,12 +1074,20 @@ class AlaMobileModule : XposedModule() {
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setForce120Fps failed: ${e.message}")
                     }
-                    // 渲染分辨率与抗锯齿覆盖：早期路径已安装 hook，主初始化兜底安装并同步最新配置。
+                    // 渲染分辨率覆盖 & 去除照相模式 Logo：早期路径已安装 hook，主初始化兜底安装并同步最新配置。
                     try {
-                        NativeBridge.initHardwareAaSafe(ctx, hardwareAaMode, renderResPct)
-                        NativeBridge.setHardwareAaModeSafe(hardwareAaMode)
+                        NativeBridge.initRenderResolutionSafe(renderResPct, hidePhotoModeLogo)
                         NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
-                        logX(Log.INFO, TAG, "setHardwareAaMode $hardwareAaMode, renderResPct=$renderResPct | aa_diag: ${NativeBridge.getAaDiagStatusSafe()}")
+                        NativeBridge.setHidePhotoModeLogoSafe(hidePhotoModeLogo)
+                        logX(Log.INFO, TAG, "setRenderResolutionOverride=$renderResPct% hidePhotoLogo=$hidePhotoModeLogo | res_diag: ${NativeBridge.getRenderResolutionDiagStatusSafe()}")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "setRenderResolutionOverride failed: ${e.message}")
+                    }
+                    // 抗锯齿覆盖（DirectTAA / SMAA / MSAA）：早期路径已安装 hook，主初始化兜底安装并同步最新配置。
+                    try {
+                        NativeBridge.initHardwareAaSafe(ctx, hardwareAaMode)
+                        NativeBridge.setHardwareAaModeSafe(hardwareAaMode)
+                        logX(Log.INFO, TAG, "setHardwareAaMode $hardwareAaMode | aa_diag: ${NativeBridge.getAaDiagStatusSafe()}")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setHardwareAaMode failed: ${e.message}")
                     }

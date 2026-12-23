@@ -83,6 +83,8 @@ object ModConfig {
     const val RENDER_RESOLUTION_MAX_PERCENT = 200
     /** 硬件抗锯齿覆盖默认值：默认不修改（完全透传游戏原生行为）。 */
     val DEFAULT_HARDWARE_AA_MODE = HardwareAaMode.UNCHANGED
+    /** 去除照相模式的 Logo 默认值：默认关闭。 */
+    const val DEFAULT_HIDE_PHOTO_MODE_LOGO = false
 
     const val KEY_DISABLE_AUTO_GEAR = "disable_auto_gear"
     const val KEY_ENABLE_MANUAL_SHIFT = "enable_manual_shift"
@@ -121,10 +123,11 @@ object ModConfig {
     // 覆盖渲染分辨率：覆写游戏原生 80% 渲染分辨率上限，支持 50% ~ 200% 整数百分比。
     const val KEY_RENDER_RESOLUTION_MODE = "render_resolution_mode"
     const val KEY_RENDER_RESOLUTION_PERCENT = "render_resolution_percent"
-
     // 硬件抗锯齿覆盖：替换游戏原生软件抗锯齿（FXAA3 + Beautify 深度 AA）并覆写
     // Unity QualitySettings.antiAliasing（0 / 2 / 4 / 8）。默认不修改。
     const val KEY_HARDWARE_AA_MODE = "hardware_aa_mode"
+    // 去除照相模式的 Logo：隐藏右上角 ALA MOBILE 标志（SafePanelReplay/Watermark）。
+    const val KEY_HIDE_PHOTO_MODE_LOGO = "hide_photo_mode_logo"
 
     // 隐藏游戏原生油门和刹车按钮（不隐藏离合）。
     // native 层通过 IRDSUIMobileControls 单例遍历布局 GameObject 子物体，
@@ -379,30 +382,6 @@ object ModConfig {
      * - [SSAA_1_5X]：1.5x SSAA 超采样渲染下采样（关锐化 + Trilinear/Aniso16）。
      * - [SSAA_2X]：2.0x SSAA 超采样渲染下采样（关锐化 + Trilinear/Aniso16）。
      */
-    /**
-     * 覆盖渲染分辨率模式：
-     * - [UNCHANGED]：不修改，透传游戏自身分辨率设置；
-     * - [CUSTOM]：按 [Settings.renderResolutionPercent]（50% ~ 200%，默认 100%）覆写渲染分辨率。
-     */
-    enum class RenderResolutionMode(val value: String) {
-        UNCHANGED("unchanged"),
-        CUSTOM("custom");
-
-        companion object {
-            fun from(value: String?): RenderResolutionMode {
-                return entries.find { it.value == value } ?: UNCHANGED
-            }
-        }
-    }
-
-    /** 将配置态渲染分辨率模式与百分比折算为 native 参数（0=不修改，50..200=自定义百分比）。 */
-    fun effectiveRenderResolutionPct(mode: RenderResolutionMode, percent: Int): Int =
-        if (mode == RenderResolutionMode.CUSTOM) {
-            percent.coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT)
-        } else {
-            0
-        }
-
     enum class HardwareAaMode(val value: String, val nativeCode: Int) {
         UNCHANGED("unchanged", -1),
         OFF("off", 0),
@@ -471,6 +450,30 @@ object ModConfig {
             }
         }
     }
+
+    /**
+     * 覆盖渲染分辨率模式：
+     * - [UNCHANGED]：不修改，透传游戏自身分辨率设置；
+     * - [CUSTOM]：按 [Settings.renderResolutionPercent]（50% ~ 200%，默认 100%）覆写渲染分辨率。
+     */
+    enum class RenderResolutionMode(val value: String) {
+        UNCHANGED("unchanged"),
+        CUSTOM("custom");
+
+        companion object {
+            fun from(value: String?): RenderResolutionMode {
+                return entries.find { it.value == value } ?: UNCHANGED
+            }
+        }
+    }
+
+    /** 将配置态渲染分辨率模式与百分比折算为 native 参数（0=不修改，50..200=自定义百分比）。 */
+    fun effectiveRenderResolutionPct(mode: RenderResolutionMode, percent: Int): Int =
+        if (mode == RenderResolutionMode.CUSTOM) {
+            percent.coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT)
+        } else {
+            0
+        }
 
     /**
      * TC 调节模式。
@@ -867,6 +870,7 @@ object ModConfig {
         val RENDER_RESOLUTION_MODE = DEFAULT_RENDER_RESOLUTION_MODE
         const val RENDER_RESOLUTION_PERCENT = DEFAULT_RENDER_RESOLUTION_PERCENT
         val HARDWARE_AA_MODE = DEFAULT_HARDWARE_AA_MODE
+        const val HIDE_PHOTO_MODE_LOGO = DEFAULT_HIDE_PHOTO_MODE_LOGO
         // 隐藏游戏原生油门和刹车按钮默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 同上，引用外层 public 常量。
         const val HIDE_GAME_PEDALS = DEFAULT_HIDE_GAME_PEDALS
@@ -1028,6 +1032,10 @@ object ModConfig {
                 hardwareAaMode = HardwareAaMode.from(
                     json.optString(KEY_HARDWARE_AA_MODE, Defaults.HARDWARE_AA_MODE.value)
                 ),
+                hidePhotoModeLogo = json.optBoolean(
+                    KEY_HIDE_PHOTO_MODE_LOGO,
+                    Defaults.HIDE_PHOTO_MODE_LOGO
+                ),
                 hideGamePedals = json.optBoolean(
                     KEY_HIDE_GAME_PEDALS,
                     Defaults.HIDE_GAME_PEDALS
@@ -1132,6 +1140,7 @@ object ModConfig {
         put(KEY_RENDER_RESOLUTION_MODE, settings.renderResolutionMode.value)
         put(KEY_RENDER_RESOLUTION_PERCENT, settings.renderResolutionPercent)
         put(KEY_HARDWARE_AA_MODE, settings.hardwareAaMode.value)
+        put(KEY_HIDE_PHOTO_MODE_LOGO, settings.hidePhotoModeLogo)
         put(KEY_HIDE_GAME_PEDALS, settings.hideGamePedals)
         put(KEY_ENABLE_TC_ABS_INDICATOR, settings.enableTcAbsIndicator)
         put(KEY_SLIP_FEEDBACK_MODE, settings.slipFeedbackMode.value)
@@ -1476,10 +1485,20 @@ object ModConfig {
                 absPressure = absPressure,
                 enableMusicReplace = j.optBoolean(KEY_ENABLE_MUSIC_REPLACE, Defaults.ENABLE_MUSIC_REPLACE),
                 enableV10Sound = j.optBoolean(KEY_ENABLE_V10_SOUND, Defaults.ENABLE_V10_SOUND),
-                renderResolutionMode = RenderResolutionMode.from(j.optString(KEY_RENDER_RESOLUTION_MODE, Defaults.RENDER_RESOLUTION_MODE.value)),
-                renderResolutionPercent = j.optInt(KEY_RENDER_RESOLUTION_PERCENT, Defaults.RENDER_RESOLUTION_PERCENT)
-                    .coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
-                hardwareAaMode = HardwareAaMode.from(j.optString(KEY_HARDWARE_AA_MODE, Defaults.HARDWARE_AA_MODE.value)),
+                renderResolutionMode = RenderResolutionMode.from(
+                    j.optString(KEY_RENDER_RESOLUTION_MODE, Defaults.RENDER_RESOLUTION_MODE.value)
+                ),
+                renderResolutionPercent = j.optInt(
+                    KEY_RENDER_RESOLUTION_PERCENT,
+                    Defaults.RENDER_RESOLUTION_PERCENT
+                ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
+                hardwareAaMode = HardwareAaMode.from(
+                    j.optString(KEY_HARDWARE_AA_MODE, Defaults.HARDWARE_AA_MODE.value)
+                ),
+                hidePhotoModeLogo = j.optBoolean(
+                    KEY_HIDE_PHOTO_MODE_LOGO,
+                    Defaults.HIDE_PHOTO_MODE_LOGO
+                ),
                 hideGamePedals = j.optBoolean(KEY_HIDE_GAME_PEDALS, Defaults.HIDE_GAME_PEDALS),
                 enableTcAbsIndicator = j.optBoolean(KEY_ENABLE_TC_ABS_INDICATOR, Defaults.ENABLE_TC_ABS_INDICATOR),
                 slipFeedbackMode = SlipFeedbackMode.from(j.optString(KEY_SLIP_FEEDBACK_MODE, Defaults.SLIP_FEEDBACK_MODE.value)),
@@ -1716,6 +1735,7 @@ object ModConfig {
             renderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
             renderResolutionPercent = Defaults.RENDER_RESOLUTION_PERCENT,
             hardwareAaMode = Defaults.HARDWARE_AA_MODE,
+            hidePhotoModeLogo = Defaults.HIDE_PHOTO_MODE_LOGO,
             hideGamePedals = Defaults.HIDE_GAME_PEDALS,
             enableTcAbsIndicator = Defaults.ENABLE_TC_ABS_INDICATOR,
             slipFeedbackMode = Defaults.SLIP_FEEDBACK_MODE,
@@ -1783,6 +1803,7 @@ object ModConfig {
         val renderResolutionMode: RenderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
         val renderResolutionPercent: Int = Defaults.RENDER_RESOLUTION_PERCENT,
         val hardwareAaMode: HardwareAaMode = Defaults.HARDWARE_AA_MODE,
+        val hidePhotoModeLogo: Boolean = Defaults.HIDE_PHOTO_MODE_LOGO,
         val hideGamePedals: Boolean = Defaults.HIDE_GAME_PEDALS,
         val pedalDeadzone: Float,
         val pedalTransition: Float,

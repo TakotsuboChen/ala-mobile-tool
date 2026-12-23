@@ -259,7 +259,7 @@ class ConfigReceiver : BroadcastReceiver() {
             tools.alamobile.mod.IntroSoundPlayer.setEnabled(enableV10Sound)
             Logger.i(TAG, "ConfigReceiver: IntroSoundPlayer.setEnabled=$enableV10Sound")
 
-            // 实时同步渲染分辨率覆盖与抗锯齿覆盖——下帧 UnityMain 自动刷新分辨率、SSAA 与现代 TAA。
+            // 实时同步渲染分辨率覆盖、去照相模式 Logo 与抗锯齿覆盖——下帧 UnityMain 自动刷新。
             val renderResMode = ModConfig.RenderResolutionMode.from(
                 incoming.optString(ModConfig.KEY_RENDER_RESOLUTION_MODE, ModConfig.DEFAULT_RENDER_RESOLUTION_MODE.value)
             )
@@ -268,13 +268,18 @@ class ConfigReceiver : BroadcastReceiver() {
                 ModConfig.DEFAULT_RENDER_RESOLUTION_PERCENT
             )
             val renderResPct = ModConfig.effectiveRenderResolutionPct(renderResMode, renderResPctRaw)
+            val hidePhotoModeLogo = incoming.optBoolean(
+                ModConfig.KEY_HIDE_PHOTO_MODE_LOGO,
+                ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
+            )
             val hardwareAaMode = ModConfig.HardwareAaMode.from(
                 incoming.optString(ModConfig.KEY_HARDWARE_AA_MODE, ModConfig.DEFAULT_HARDWARE_AA_MODE.value)
             )
             if (tools.alamobile.mod.NativeBridge.isAvailable) {
                 tools.alamobile.mod.NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
+                tools.alamobile.mod.NativeBridge.setHidePhotoModeLogoSafe(hidePhotoModeLogo)
                 tools.alamobile.mod.NativeBridge.setHardwareAaModeSafe(hardwareAaMode)
-                Logger.i(TAG, "ConfigReceiver: setRenderResolutionOverride=$renderResPct%, setHardwareAaMode=$hardwareAaMode")
+                Logger.i(TAG, "ConfigReceiver: setRenderResolutionOverride=$renderResPct% hidePhotoLogo=$hidePhotoModeLogo setHardwareAaMode=$hardwareAaMode")
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     if (tools.alamobile.mod.NativeBridge.isAvailable) {
                         Logger.i(TAG, "aa_diag: ${tools.alamobile.mod.NativeBridge.getAaDiagStatusSafe()}")

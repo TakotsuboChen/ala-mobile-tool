@@ -365,7 +365,7 @@ val ResponseCurveIcon: ImageVector = svgIconMulti(
 )
 
 // ── 杂项（Miscellaneous.svg）───
-// viewBox="2 3 28 26"，非零原点 (2,3) 走 group 平移，宽高比 28:26 → 24×22.29dp 等比不拉伸。
+// viewBox="2 3 28 26"，10 条 path，非零原点 (2,3) 走 group 平移，宽 28 / 高 26 → 24×22.29dp 等比不拉伸。
 val MiscIcon: ImageVector = svgIconMulti(
     "MiscIcon", 28f, 26f,
     listOf(

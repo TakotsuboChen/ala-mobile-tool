@@ -81,6 +81,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 renderResolutionMode = s.renderResolutionMode,
                 renderResolutionPercent = s.renderResolutionPercent,
                 hardwareAaMode = s.hardwareAaMode,
+                hidePhotoModeLogo = s.hidePhotoModeLogo,
                 hideGamePedals = s.hideGamePedals,
                 enableTcAbsIndicator = s.enableTcAbsIndicator,
                 slipFeedbackMode = s.slipFeedbackMode,
@@ -129,6 +130,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             renderResolutionMode = s.renderResolutionMode,
             renderResolutionPercent = s.renderResolutionPercent,
             hardwareAaMode = s.hardwareAaMode,
+            hidePhotoModeLogo = s.hidePhotoModeLogo,
             hideGamePedals = s.hideGamePedals,
             enableTcAbsIndicator = s.enableTcAbsIndicator,
             slipFeedbackMode = s.slipFeedbackMode,
@@ -202,6 +204,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
         scheduleSave()
     }
     fun setHardwareAaMode(v: ModConfig.HardwareAaMode) { _uiState.value = _uiState.value.copy(hardwareAaMode = v); scheduleSave() }
+    fun setHidePhotoModeLogo(v: Boolean) { _uiState.value = _uiState.value.copy(hidePhotoModeLogo = v); scheduleSave() }
     fun setHideGamePedals(v: Boolean) { _uiState.value = _uiState.value.copy(hideGamePedals = v); scheduleSave() }
     fun setEnableTcAbsIndicator(v: Boolean) { _uiState.value = _uiState.value.copy(enableTcAbsIndicator = v); scheduleSave() }
     // 滑移率反馈三 setter。起振点与强度都是"只在对应模式下才展示"的
@@ -269,6 +272,7 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
     val renderResolutionMode: ModConfig.RenderResolutionMode,
     val renderResolutionPercent: Int,
     val hardwareAaMode: ModConfig.HardwareAaMode,
+    val hidePhotoModeLogo: Boolean,
     val hideGamePedals: Boolean,
     // TC/ABS 介入指示灯开关。
     val enableTcAbsIndicator: Boolean,
@@ -321,6 +325,7 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
         renderResolutionMode = renderResolutionMode,
         renderResolutionPercent = renderResolutionPercent,
         hardwareAaMode = hardwareAaMode,
+        hidePhotoModeLogo = hidePhotoModeLogo,
         hideGamePedals = hideGamePedals,
         enableTcAbsIndicator = enableTcAbsIndicator,
         slipFeedbackMode = slipFeedbackMode,
