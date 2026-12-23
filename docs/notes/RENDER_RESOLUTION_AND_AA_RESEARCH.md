@@ -1,7 +1,7 @@
 # 渲染分辨率覆盖与抗锯齿（DirectTAA / MSAA）逆向与实测研究
 
-> 状态：**活跃** · 最后编纂：2026-12-23
-> 一句话结论：Ala Mobile 8.1.0（Unity 2022.3.62f3 Built-in Forward / Vulkan）原生将渲染分辨率封顶在 80% 且赛道关闭 Beautify 直绘 Backbuffer；`main` 已合入低开销「覆盖渲染分辨率（50%–200%）」、照相模式快门开/关输出分辨率全量对齐以及「去除照相模式的 Logo」开关（`res_hook.c`），抗锯齿覆盖与 `DirectTAA v4–v10` 全量实验暂存于本地分支 `feat/aa-override`（`fa2af67`）。
+> 状态：**活跃** · 最后编纂：2026-12-24
+> 一句话结论：Ala Mobile 8.1.0（Unity 2022.3.62f3 Built-in Forward / Vulkan）原生将渲染分辨率封顶在 80% 且赛道关闭 Beautify 直绘 Backbuffer；`main` 已合入低开销「覆盖渲染分辨率（50%–200%）」、照相模式快门开/关输出分辨率全量对齐、「去除照相模式的 Logo」开关（`res_hook.c`）以及解耦协作的「抗锯齿覆盖（实验性）」（不修改 / 关闭抗锯齿 / `DirectTAA v1`，`aa_hook.c`）。
 
 ---
 
@@ -29,6 +29,10 @@
    - **为何 `>100%` 脱节**：`res_hook` 在 `101%–200%` 将 Backbuffer 锁死在 100% 原生，超采画面只存在 `superResRT`，故原版两条路径输出均封顶 100%。
    - **Vulkan Y-flip 关键实证**：`Hidden/MotionBlur/Apply`（`globalgamemanagers.assets` pid=11）的 Fragment Shader 无条件硬写了 `uv.y = 1.0 - uv.y`（抵消 Vulkan 下 `CaptureScreenshotIntoRenderTexture` 倒置特性）。因此快门关直读 `superResRT`（正向）经 `Graphics.Blit` → `ReadPixels` 即为正向；快门开将 `superResRT` 喂给 `rt2` 时必须用 `CommandBuffer.Blit_Texture_Injected(scale=(1,-1), offset=(0,1))` 预先 Y-flip，经 `Hidden/MotionBlur/Apply` 二次翻转后输出正向。
    - **右上角 ALA MOBILE 标志**：位于 `MobileControlManager(Canvas renderMode=Overlay) / SafePanelReplay / Watermark`（`ReplayUIHandling.gameLogo` `+0x58`，`UnityEngine.UI.Image`，`Sprite = ala_logo` `512×256` ETC2_RGBA8，`m_Color = (1, 1, 1, 0.427)`）。开启去 Logo 时直接 `GameObject.SetActive(false)`；关闭去 Logo 且处于 `>100%` 时，因 `superResRT` 不含 Overlay Canvas，需按 `RectTransform.GetWorldCorners` 的屏幕安全区坐标与 `m_Color` 合成到最终超清图右上角。
+6. **`res_hook` / `aa_hook` 解耦架构与 `>100%` 照相模式 `DirectTAA` 成品接管（2026-12-24 实证）** `[V]`：
+   - `res_hook` 独占分辨率覆写（`applyChosenResolution`）、`superResRT`、`PresentCamera` 与照相模式拦截，通过 6 个内部协作接口（`res_set_force_scene_rt` / `res_ensure_scene_rt_for_camera` / `res_get_scene_rt_state` / `res_restore_present_blit` / `res_set_photo_source_rt` / `res_is_present_camera`）供 `aa_hook` 复用，彻底消除重复 hook 与双 `PresentCamera` 冲突。
+   - 赛道/关特效照相模式走 `standaloneTAA=1` 时，`MainCamera` 先将**未抗锯齿的原始抖动帧**渲染到 `superResRT`，再由 `BeforeImageEffects` 将多帧融合结果写入 `hist_write` 交 `PresentCamera` 呈现；若 `>100%` 照相模式直读 `superResRT`，拍出的超清照片会彻底绕过 `DirectTAA`。必须在每帧 `prepare_standalone_direct_taa_frame_on_unity_main` 中将 `hist_write` 登记至 `res_set_photo_source_rt(hist_write)`（退出/销毁时清零），使快门开/关拍照优先读 `taaRT`（开特效 `beautifyActive=1` 时 `Beautify` 本身将 `DirectTAA` 写回 `superResRT`，自然回落读 `superResRT`）。
+   - `DirectTAA v1` 采用实测整体抗锯齿效果最佳的 `v11 DirectTAAv9` 完整算法与 `0.94 / 0.87` 混合权重（独立 Shader 名 `Hidden/AlaMobile/DirectTAAv1`、唯一 CAB/Hash128 与缓存名 `ala_taa_direct_v1.bundle` 防旧 PSO 缓存碰撞），同时保留 32-bit `RGB111110Float` HDR RT + `PresentCamera Clear Nothing` 零画质代价省电优化。
 
 ---
 
@@ -49,6 +53,9 @@
 - `v7`（12-tap Catmull-Rom）与 `v8`（7-tap 无分支）A/B 实测帧率（`95.4 vs 96.4 FPS`）、GPU（`95.0% vs 93.8%`）、DDR（`5,798 vs 5,832 Mbps`）与功耗（`6.16 vs 6.25 W`）几乎重合，证实瓶颈并非 TAA Fragment Shader，而是 `DepthTextureMode.Depth | MotionVectors (5)` 强迫 Built-in Forward 额外执行 1,939 物体 Depth Pre-Pass + 224 物体动态 MV Pass（`+41 MB/帧` 带宽）。
 - `il2cpp-dumps/v8.1.0-release/dump.cs` 与 `libil2cpp.so` 反汇编确认：`GlobalVariables.applyChosenResolution`（`0x18F1EAC`，四档倍率 `0.35/0.50/0.65/0.80`，全 `.so` 唯一 `Screen.SetResolution` 调用方）、`ReplayUIHandling.Start`（`0x18D4044`）、`ReplayUIHandling.takePicture`（`0x18D4BFC`）、`ReplayUIHandling.<CaptureMotionBlurScreenshot>d__43.MoveNext`（`0x18D54C4`）、`ScreenCapture.CaptureScreenshotAsTexture`（`0x33D42B8`）、`ScreenCapture.CaptureScreenshotIntoRenderTexture`（`0x33D4330`）、`NativeGallery.SaveImageToGallery(Texture2D)`（`0x2ACE678`）、`CommandBuffer.Blit_Texture_Injected`（`0x3381578`）、`Texture2D.GetWritableImageData`（`0x334A8C0`）、`RectTransform.GetWorldCorners`（`0x3372C34`）、`Camera.FireOnPreCull`（`0x3320698`）、`Camera.FireOnPostRender`（`0x3320770`）。
 - `MEIZU_20` 实机验收（`1.0.7 Alpha 3`，2026-12-23）：覆盖分辨率 `>100%` 下快门开/关拍照输出尺寸、正向画面、色彩及「去除照相模式的 Logo」开关热切显隐均已由用户确认测试正常 `[V]`。
+- `MEIZU_20` 实机日志实证（`1.0.7 Alpha 4`，2026-12-24）：
+  - `pid=28763`（关特效 `beautifyActive=0, standaloneTAA=1, 200% 4800×2160`）：`44.3–50.6 FPS`，修复前 `00:01:33` / `00:04:24` 拍照日志实证误抓裸 `superResRT` 导致静态对比几乎无抗锯齿；修复为 `res_set_photo_source_rt(hist_write)` 后 `libala-core.so` 命中 `taaRT` 路径。
+  - `pid=3935`（开特效 `beautifyActive=1, standaloneTAA=0, 200% 4800×2160, fmt=22, dm=1`）：`DirectTAA v1` 经 Beautify FXAA3 槽位持续运行（`preCull=2682 dTaa=2682`），受 200% + Beautify 全套 HDR 后处理 + `dm=1` Depth Pre-Pass 叠加影响帧率为 `6.5–9.4 FPS`，`00:14:05` 照相模式成片抗锯齿效果经用户实测确认通过 `[V]`。
 
 ---
 
@@ -67,9 +74,16 @@
   - `AlaMobileModule.kt`（早期 + 主初始化）与 `ConfigReceiver.kt`（实时广播热同步）。
 - **日志指纹**：`res_hook: installed (resPct=%d%%, hidePhotoLogo=%d, hooks=...)`、`res_hook: photo(shutter=off) captured superResRT ...`、`res_hook: photo(shutter=on) upgraded motion-blur RTs ...`、`res_hook: photo(shutter=on) finalized GPU sRGB ...`、`res_hook: photo logo visibility -> ...`。
 
-### 3.2 本地实验分支 `feat/aa-override`（`fa2af67`）
+### 3.2 已合入 `main`：抗锯齿覆盖（实验性）与 `DirectTAA v1`（`1.0.7 Alpha 4`）
 
-- 完整保留 `native/src/aa_hook.c/.h`、`app/src/main/assets/ala_taa_modern.bundle`（`Hidden/AlaMobile/DirectTAAv10`，Unity 2022.3.62f3 Vulkan SMOL-V + `P18` `PGlobals` 补丁，生成脚本位于 scratch `build_taa_bundle_v4.py`）、`AntiAliasingIcon` 与全部 117 项偏移。
+- **Native 与着色器资产**：`native/src/aa_hook.h`、`native/src/aa_hook.c`（由 `native/src/ala_core.c` 暴露 `initHardwareAa` / `setHardwareAaMode` / `getAaDiagStatus`，传入 117 项偏移；在 `livery_hook.c` 的 `EventSystem.Update` 中紧随 `res_on_unity_main_tick()` 后调 `aa_on_unity_main_tick()`），配套 `app/src/main/assets/ala_taa_modern.bundle`（`29,078 B`，`Hidden/AlaMobile/DirectTAAv1`，Vulkan SMOL-V + GLES3 双后端，解压缓存名 `ala_taa_direct_v1.bundle`）。
+- **核心策略**：
+  - 与 `res_hook.c` 解耦：`aa_hook` 不再 hook `applyChosenResolution` 或自建 `PresentCamera`/`superResRT`，通过 `res_hook.h` 6 个协作接口共享 `sceneRT` 与拍照源 `taaRT`。
+  - `DirectTAA v1` 还原 `v11 DirectTAAv9` 完整算法（5-tap Cross + 亚像素多项式钟形重建 + 零 Pre-Pass 硬件深度重投影 + 座舱双假设锁 `d > 0.02` + `thinPad=0.42` + 高频防闪锁 + `0.94 / 0.87` 混合权重），保留 32-bit `RGB111110Float` + `PresentCamera Clear Nothing` 零画质代价优化、方向盘 SDF 增强（`0.18 / 0.28 / 0.35`）与 `Trilinear + Aniso 4x`。
+- **Kotlin 配置与 UI**：
+  - `ModConfig.kt`：`HardwareAaMode` 精简为 3 档：`UNCHANGED`（不修改）、`OFF`（关闭抗锯齿）、`TAA`（DirectTAA v1）；旧测试版 SMAA/MSAA/SSAA 配置值在 `from()` 安全回落至 `UNCHANGED`。
+  - `ConfigurePagerMiuix.kt`：杂项页「去除照相模式的 Logo」下方展示「抗锯齿覆盖（实验性）」（副标题 `替换游戏原生的软件抗锯齿`，图标 `AntiAliasingIcon`），从其他档位切至 `DirectTAA v1` 时弹出 `⚠️ DirectTAA v1 说明` 双按钮确认弹窗（取消 / 确认开启），说明 Unity 2022.3.62f3 Built-in Forward 局限、自研原理与 120 FPS 功耗增幅 ~30% / 轻微拖影软化代价。
+- **日志指纹**：`aa_hook: installed DirectTAA v1`、`aa_hook: DirectTAA v1 preCull jitter active`、`aa_hook: DirectTAA v1 active[beautify|standalone]`、`res_hook: photo(shutter=off) captured taaRT|superResRT`。
 
 ---
 
@@ -86,6 +100,7 @@
 9. **TAA Shader 中用 `disocc` 将 `clipDist>0` 的 `blend` 打 3.5 折（压到 `0.18`）+ `CAS 0.65`** → 专门关闭锯齿边缘的时域累积并将边缘重新锐化，抗锯齿效果退化至接近 MSAA `[V]`。不要再试。
 10. **在 120 FPS 下试图把 3-Pass TAA 功耗压回与原生 1-Pass（`4.18 W @ 220 MHz 72.8%`）持平** → 物理上不可达 `[V]`——原生 220 MHz 余量不足 10%，任何额外离屏 RenderPass 必然触发 Adreno 升频至 `295+ MHz`。不要再试。
 11. **快门开启路径直接将 `superResRT` 无翻转 `Graphics.Blit` 进 `rt2`，或保留原版 5 张 `ARGBFloat` RT + C# 逐像素 `GetPixel`/`powf`/`SetPixel` 跑 200% 超采** → 前者会被 `Hidden/MotionBlur/Apply` 无条件 `uv.y = 1.0 - uv.y` 翻成倒图，后者在 200%（`4800×2160`）下占 ~830 MB 显存并在主线程卡死 1000 万次 `powf` `[V]`。必须预 Y-flip + `ARGBHalf` + GPU Linear→sRGB 读回。不要再试。
+12. **在 `res_hook` 与 `aa_hook` 并存时重复 hook `applyChosenResolution` / 双建 `PresentCamera`，或在独立 `DirectTAA`（`standaloneTAA=1`）下让 `>100%` 照相模式直读 `superResRT`** → 前者引发双重拦截与相机目标互相覆盖，后者抓到的是 `DirectTAA` 处理前的原始抖动帧，导致 `>100%` 静态拍照几乎无抗锯齿 `[V]`。必须由 `res_hook` 独占分辨率与 `PresentCamera`，并由 `aa_hook` 每帧经 `res_set_photo_source_rt(hist_write)` 登记融合后成品 `taaRT`。不要再试。
 
 ---
 
