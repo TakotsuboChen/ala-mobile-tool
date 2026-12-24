@@ -245,8 +245,11 @@ class ConfigActivity : ComponentActivity() {
                             // 配置 Hub 的四个二级页（2026-10-06）。push 进来后
                             // NavDisplay 只渲染栈顶，MainScreen（含底栏）整页让位，
                             // 故不需要底栏内边距 → bottomInnerPadding = 0.dp。
-                            entry<Route.ConfigureNativeFeatures>(swipeDismiss = swipeDismiss) {
-                                tools.alamobile.mod.ui.screen.configure.ConfigureNativeFeaturesPager(0.dp)
+                            entry<Route.ConfigureGeneral>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureGeneralPager(0.dp)
+                            }
+                            entry<Route.ConfigureControls>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureControlsPager(0.dp)
                             }
                             entry<Route.ConfigureOverlay>(swipeDismiss = swipeDismiss) {
                                 tools.alamobile.mod.ui.screen.configure.ConfigureOverlayPager(0.dp)
