@@ -23,6 +23,7 @@
 #include "crash_hook.h"
 #include "livery_hook.h"
 #include "race_length_hook.h"
+#include "settings_defaults_hook.h"
 #include "res_hook.h"
 #include "aa_hook.h"
 
@@ -968,6 +969,20 @@ Java_tools_alamobile_mod_NativeBridge_initRaceLength(JNIEnv *env, jclass clazz,
         .tmp_dropdown_refresh_shown_offset = (uintptr_t) dd_refresh_shown,
     };
     return race_length_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+// 游戏「新安装默认设置」覆写（无存档时 initializeSettingValuesForOpenGl/Vulkan 之后覆写 sV）
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initSettingsDefaults(JNIEnv *env, jclass clazz,
+                                                           jlong init_gl_offset,
+                                                           jlong init_vk_offset) {
+    (void) env;
+    (void) clazz;
+    settings_defaults_config_t cfg = {
+        .initialize_settings_opengl_offset = (uintptr_t) init_gl_offset,
+        .initialize_settings_vulkan_offset = (uintptr_t) init_vk_offset,
+    };
+    return settings_defaults_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }
 
 // 渲染分辨率覆盖（50%..200%，0=不修改）+ 照相模式输出分辨率对齐与去 Logo

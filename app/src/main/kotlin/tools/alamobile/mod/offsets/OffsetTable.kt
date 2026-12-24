@@ -189,6 +189,11 @@ object OffsetTable {
     const val TMP_DROPDOWN_SET_VALUE: Long = 0x329C820L
     const val TMP_DROPDOWN_REFRESH_SHOWN_VALUE: Long = 0x329C4ACL
 
+    // ── 游戏「新安装默认设置」覆写（settings_defaults_hook）──────────────
+    // 无存档时游戏调用这两个函数灌入 settingsValues 初值；hook 在 orig 后覆写。
+    const val GLOBAL_VARIABLES_INITIALIZE_SETTINGS_OPENGL: Long = 0x18F1D5CL
+    const val GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN: Long = 0x18F1E08L
+
     // ── 渲染分辨率覆盖（res_hook）与抗锯齿覆盖（aa_hook）────────────────────
     // 8.1.0 正式版 (200155) 实证：50%..100% Backbuffer 覆盖 + 101%..200% 超采 RT +
     // 照相模式超清对齐与去 Logo + DirectTAA / SMAA / MSAA 抗锯齿覆盖。

@@ -891,6 +891,24 @@ object NativeBridge {
         }
     }
 
+    /** 游戏「新安装默认设置」覆写（无存档时 initializeSettingValues 后覆写 sV）。 */
+    @JvmStatic
+    external fun initSettingsDefaults(initGl: Long, initVk: Long): Boolean
+
+    @JvmStatic
+    fun initSettingsDefaultsSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initSettingsDefaults(
+                initGl = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_OPENGL,
+                initVk = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initSettingsDefaults failed", e)
+            false
+        }
+    }
+
     /**
      * 解除最大转向角度限制 hooks 安装安全包装。native 不可用 / 加载失败时静默降级 ——
      * 等价于功能不生效（游戏照常按车速限角），不影响游戏。
