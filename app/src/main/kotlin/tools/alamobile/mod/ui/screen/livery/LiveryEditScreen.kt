@@ -1,5 +1,6 @@
 package tools.alamobile.mod.ui.screen.livery
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -69,6 +71,7 @@ import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -78,6 +81,7 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -180,6 +184,13 @@ fun LiveryEditEraScreen(era: Int) {
     var localPickTarget by remember { mutableStateOf<SlotPickerTarget?>(null) }
     var localPickerTrigger by remember { mutableIntStateOf(0) }
     var localBusy by remember { mutableStateOf(false) }
+    // 「漆面材质」弹窗（仅车贴槽位）：选好本地图片后先选 色漆层/清漆层 再落盘。
+    var paintTarget by remember { mutableStateOf<SlotPickerTarget?>(null) }
+    var paintUri by remember { mutableStateOf<Uri?>(null) }
+    var paintMetallicSel by remember { mutableIntStateOf(0) }
+    var paintMatteSel by remember { mutableIntStateOf(0) }
+    var paintDialogMounted by remember { mutableStateOf(false) }
+    var paintDialogShow by remember { mutableStateOf(false) }
     val driverMetaCheckedPacks = remember { mutableSetOf<String>() }
 
     suspend fun ensureMetaForPack(packId: String) {
@@ -209,32 +220,52 @@ fun LiveryEditEraScreen(era: Int) {
         }
     }
 
+    suspend fun equipLocalWithMaterial(
+        target: SlotPickerTarget,
+        uri: Uri,
+        paintMetallic: Int,
+        finishMatte: Int,
+    ) {
+        if (localBusy) return
+        localBusy = true
+        try {
+            val err = withContext(Dispatchers.IO) {
+                LiveryStore.equipLocalSlot(
+                    context = context,
+                    era = target.team.era,
+                    teamId = target.team.teamId,
+                    slotType = target.slotType,
+                    uri = uri,
+                    paintMetallic = paintMetallic,
+                    finishMatte = finishMatte,
+                )
+            }
+            if (err == null) {
+                equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
+            } else {
+                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            }
+        } finally {
+            localBusy = false
+        }
+    }
+
     LiveryPngPickerHost(
         requestTrigger = localPickerTrigger,
         title = "选择本地图片",
         onPicked = { uri ->
             if (localBusy) return@LiveryPngPickerHost
             val target = localPickTarget ?: return@LiveryPngPickerHost
-            scope.launch {
-                localBusy = true
-                try {
-                    val err = withContext(Dispatchers.IO) {
-                        LiveryStore.equipLocalSlot(
-                            context = context,
-                            era = target.team.era,
-                            teamId = target.team.teamId,
-                            slotType = target.slotType,
-                            uri = uri,
-                        )
-                    }
-                    if (err == null) {
-                        equippedMap = withContext(Dispatchers.IO) { LiveryStore.loadEquippedMap(context) }
-                    } else {
-                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                    }
-                } finally {
-                    localBusy = false
-                }
+            if (target.slotType == LiveryConstants.SLOT_LIVERY) {
+                // 车贴槽位：先弹「漆面材质」选择色漆层/清漆层，确认后再装配。
+                paintTarget = target
+                paintUri = uri
+                paintMetallicSel = 0
+                paintMatteSel = 0
+                paintDialogMounted = true
+                paintDialogShow = true
+            } else {
+                scope.launch { equipLocalWithMaterial(target, uri, 0, 0) }
             }
         },
     )
@@ -464,6 +495,73 @@ fun LiveryEditEraScreen(era: Int) {
             },
         )
     }
+
+    // 「漆面材质」弹窗（仅车贴槽位）：色漆层（实色/金属）+ 清漆层（亮面/哑光）。
+    if (paintDialogMounted && paintTarget != null) {
+        OverlayDialog(
+            show = paintDialogShow,
+            title = "漆面材质",
+            onDismissRequest = { paintDialogShow = false },
+            onDismissFinished = {
+                paintDialogMounted = false
+                paintTarget = null
+                paintUri = null
+            },
+            content = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .heightIn(max = liveryDialogBodyMaxHeight())
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        // 弹窗内 dropdown 渲染到当前（弹窗所在）宿主，避免被弹窗遮挡或错位。
+                        OverlaySpinnerPreference(
+                            items = remember { listOf("实色", "金属").map { DropdownItem(text = it) } },
+                            selectedIndex = paintMetallicSel,
+                            title = "色漆层",
+                            onSelectedIndexChange = { paintMetallicSel = it },
+                            renderInRootScaffold = false,
+                        )
+                        OverlaySpinnerPreference(
+                            items = remember { listOf("亮面", "哑光").map { DropdownItem(text = it) } },
+                            selectedIndex = paintMatteSel,
+                            title = "清漆层",
+                            onSelectedIndexChange = { paintMatteSel = it },
+                            renderInRootScaffold = false,
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        TextButton(
+                            text = "取消",
+                            onClick = { paintDialogShow = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(20.dp))
+                        TextButton(
+                            text = "确认",
+                            onClick = {
+                                val target = paintTarget ?: return@TextButton
+                                val uri = paintUri ?: return@TextButton
+                                val metallic = paintMetallicSel
+                                val matte = paintMatteSel
+                                paintDialogShow = false
+                                scope.launch {
+                                    equipLocalWithMaterial(target, uri, metallic, matte)
+                                }
+                            },
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -512,7 +610,7 @@ private fun LiveryEditSlotGridCell(
                         contentDescription = equipped.packTitle,
                     )
                 }
-                if (slotType == LiveryConstants.SLOT_LIVERY && !equipped.isLocal) {
+                if (slotType == LiveryConstants.SLOT_LIVERY) {
                     val finishBadge = "${if (equipped.paintMetallic == 1) "金属" else "实色"}/${if (equipped.finishMatte == 1) "哑光" else "亮面"}"
                     Box(
                         modifier = Modifier

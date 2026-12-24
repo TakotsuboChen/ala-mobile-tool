@@ -842,6 +842,8 @@ object LiveryStore {
 
     /**
      * 为指定槽位直接装配本地图片（不做尺寸/比例/大小/格式门槛校验；非 PNG/JPEG 格式自动转码 PNG 以便游戏 LoadImage）。
+     * @param paintMetallic 色漆层：0=实色，1=金属
+     * @param finishMatte 清漆层：0=亮面，1=哑光
      * @return null 表示成功；非 null 为面向用户的错误提示。
      */
     fun equipLocalSlot(
@@ -850,6 +852,8 @@ object LiveryStore {
         teamId: Int,
         slotType: String,
         uri: Uri,
+        paintMetallic: Int = 0,
+        finishMatte: Int = 0,
     ): String? {
         val rawBytes = try {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -983,8 +987,8 @@ object LiveryStore {
                 teamId = teamId,
                 slotType = slotType,
                 carOrDriverId = LiveryConstants.carOrDriverId(teamId, slotType),
-                paintMetallic = 0,
-                finishMatte = 0,
+                paintMetallic = paintMetallic.coerceIn(0, 1),
+                finishMatte = finishMatte.coerceIn(0, 1),
                 itemId = "local_${era}_${teamId}_${slotType}_$stamp",
                 packId = "",
                 packTitle = "（本地）$fileName",
