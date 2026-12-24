@@ -196,14 +196,9 @@ class OverlayManager(context: Context) {
     private fun resolveLatestSettings(): ModConfig.Settings {
         val json = latestConfigJson
         if (json != null) {
-            // 从本地 externalFilesDir 读 position 字段，合并进广播 JSON。
-            val dir = appContext.getExternalFilesDir(null)
-            val localJson = if (dir != null) {
-                val file = java.io.File(dir, "ala_tool_config.json")
-                if (file.exists()) {
-                    try { file.readText() } catch (_: Throwable) { null }
-                } else null
-            } else null
+            // 从本地 externalFilesDir（+ 位置信箱，清数据恢复用）读 position 字段，
+            // 合并进广播 JSON。
+            val localJson = ModConfig.localConfigJsonWithMailboxPositions(appContext)
             val merged = ModConfig.mergePositionFromLocalPublic(json, localJson)
             return ModConfig.fromJson(merged)
         }

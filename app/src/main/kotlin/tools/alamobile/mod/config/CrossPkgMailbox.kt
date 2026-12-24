@@ -137,6 +137,28 @@ object CrossPkgMailbox {
         false
     }
 
+    /** 把任意本地文件原子复制到信箱（供 GameMirror 回填镜像文件）。 */
+    fun copyFromFile(pkg: String, name: String, src: File): Boolean = try {
+        if (!src.isFile || src.length() == 0L) {
+            false
+        } else {
+            val dst = file(pkg, name)
+            dst.parentFile?.mkdirs()
+            val tmp = File(dst.parentFile, dst.name + ".tmp")
+            src.inputStream().use { inp ->
+                tmp.outputStream().use { out -> inp.copyTo(out) }
+            }
+            if (!tmp.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox copyFromFile failed $pkg $name: ${e.message}")
+        false
+    }
+
     /** 读信箱。文件不存在/无权限 → null。 */
     fun read(pkg: String, name: String): String? = try {
         val f = file(pkg, name)

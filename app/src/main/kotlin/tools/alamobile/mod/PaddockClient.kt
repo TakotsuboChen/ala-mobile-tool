@@ -928,6 +928,7 @@ object PaddockClient {
             arr.put(item)
             while (arr.length() > QUEUE_MAX) arr.remove(0)
             queueFile().writeText(arr.toString())
+            mirrorQueueToMailbox(arr)
         } catch (e: Throwable) {
             Logger.log(Log.WARN, TAG, "enqueue failed: ${e.message}")
         }
@@ -937,9 +938,44 @@ object PaddockClient {
     private fun readQueue(): org.json.JSONArray {
         return try {
             val f = queueFile()
-            if (f.exists()) org.json.JSONArray(f.readText()) else org.json.JSONArray()
+            if (f.exists()) {
+                org.json.JSONArray(f.readText())
+            } else {
+                // 清游戏数据后：模块进程已把镜像队列回填到游戏媒体目录的信箱，
+                // 游戏进程这里把它恢复进自己的 externalFilesDir。
+                restoreQueueFromMailbox()
+                if (f.exists()) org.json.JSONArray(f.readText()) else org.json.JSONArray()
+            }
         } catch (e: Throwable) {
             org.json.JSONArray()
+        }
+    }
+
+    /** 游戏进程写队列时同步一份到游戏媒体目录信箱（模块进程唤醒时拉进镜像）。 */
+    private fun mirrorQueueToMailbox(arr: org.json.JSONArray) {
+        val ctx = appContext ?: return
+        if (!isGameProcess(ctx)) return
+        try {
+            CrossPkgMailbox.writeAtomic(ctx.packageName, QUEUE_FILE, arr.toString())
+            tools.alamobile.mod.config.GameMirror.requestSyncFromGameProcess(ctx)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 游戏进程读队列时，本地缺失则从媒体目录信箱回填到本地 externalFilesDir。 */
+    private fun restoreQueueFromMailbox() {
+        val ctx = appContext ?: return
+        if (!isGameProcess(ctx)) return
+        try {
+            val txt = CrossPkgMailbox.read(ctx.packageName, QUEUE_FILE) ?: return
+            if (txt.isBlank()) return
+            val arr = org.json.JSONArray(txt)
+            if (arr.length() == 0) return
+            queueFile().parentFile?.mkdirs()
+            queueFile().writeText(txt)
+            Logger.log(Log.INFO, TAG, "pending queue restored from mailbox (${arr.length()} item(s))")
+        } catch (e: Throwable) {
+            Logger.log(Log.WARN, TAG, "restoreQueueFromMailbox failed: ${e.message}")
         }
     }
 
@@ -997,6 +1033,7 @@ object PaddockClient {
             // 非重试的 4xx：明确拒绝，丢弃且不计入成功（避免日志谎报 drained）
         }
         queueFile().writeText(remaining.toString())
+        mirrorQueueToMailbox(remaining)
         return ok
     }
 

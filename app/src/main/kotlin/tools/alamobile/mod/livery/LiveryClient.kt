@@ -1084,6 +1084,11 @@ object LiveryClient {
                             CrossPkgMailbox.copyLocal(pkg, srcRel, targetRelPath)
                         }
                         if (copiedAll) {
+                            tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(
+                                context,
+                                CrossPkgMailbox.GAME_PACKAGES.first(),
+                                targetRelPath,
+                            )
                             relPath = targetRelPath
                             reusedCount++
                         }

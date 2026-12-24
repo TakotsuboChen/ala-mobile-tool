@@ -272,6 +272,59 @@ object LiveryStore {
         _badges.update { it.copy(downloadedCount = list.size, downloadUpdates = updates) }
     }
 
+    /**
+     * 密文是否存在：游戏媒体目录或模块私有镜像任一有即可（2026-12-25）。
+     * 游戏媒体目录会被「清除游戏数据」删掉，镜像不受影响。
+     */
+    private fun blobExistsInGameOrMirror(context: Context, relPath: String): Boolean {
+        if (relPath.isBlank()) return false
+        if (CrossPkgMailbox.GAME_PACKAGES.any { CrossPkgMailbox.fileLength(it, relPath) > 0L }) return true
+        val mf = tools.alamobile.mod.config.GameMirror.mirrorFile(context, relPath)
+        return mf.isFile && mf.length() > 0L
+    }
+
+    /**
+     * 清理「索引还在、密文已丢」的孤儿记录（2026-12-25 定案）。
+     *
+     * 清游戏数据会把 `Android/media/<游戏包>/liveries/` 下的密文一起删掉，而模块
+     * 私有索引（downloads / equipped）不受影响；镜像功能只保护写入之后的数据，
+     * 镜像安装前已丢失的密文无法恢复。这类记录在 UI 里显示"已下载/已装配"，
+     * 实际装上会回退原厂 —— 直接清掉索引，不显示。
+     *
+     * 仅在模块进程 + 已授 AFA 时执行（否则无法判断密文是否真的不存在）。
+     */
+    fun reconcileMissingBlobs(context: Context): Boolean = synchronized(lock) {
+        if (!tools.alamobile.mod.config.GameMirror.isModuleProcess(context)) return false
+        if (!AllFilesPermission.isGranted()) return false
+        var changed = false
+
+        val downloads = loadDownloads(context)
+        val keptDownloads = downloads.filter { p ->
+            p.items.all { blobExistsInGameOrMirror(context, it.blobRelPath) }
+        }
+        if (keptDownloads.size != downloads.size) {
+            val removed = downloads.filter { it !in keptDownloads }
+            saveDownloadsLocked(context, keptDownloads)
+            val updates = keptDownloads.count { it.remoteVersion > it.downloadedVersion }
+            _badges.update { it.copy(downloadedCount = keptDownloads.size, downloadUpdates = updates) }
+            Logger.i(TAG, "reconcileMissingBlobs: dropped ${removed.size} pack(s) with missing blobs: ${removed.joinToString { it.title }}")
+            changed = true
+        }
+
+        val equipped = loadEquippedMap(context)
+        val keptEquipped = equipped.filter { (_, rec) ->
+            if (rec.isStockOverride) true
+            else blobExistsInGameOrMirror(context, rec.blobRelPath)
+        }
+        if (keptEquipped.size != equipped.size) {
+            val removed = equipped.filterKeys { it !in keptEquipped.keys }
+            saveEquippedMapLocked(context, keptEquipped)
+            Logger.i(TAG, "reconcileMissingBlobs: dropped ${removed.size} equipped slot(s) with missing blobs")
+            changed = true
+        }
+        changed
+    }
+
     private fun computeUploadAlertsLocked(
         context: Context,
         submissions: List<MySubmissionInfo>,
@@ -656,6 +709,7 @@ object LiveryStore {
                 allOk = false
             }
         }
+        if (allOk) tools.alamobile.mod.config.GameMirror.writeBytes(appContext, relPath, encryptedBytes)
         return if (allOk) relPath else null
     }
 
@@ -670,6 +724,7 @@ object LiveryStore {
             for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                 CrossPkgMailbox.clear(pkg, relPath)
             }
+            tools.alamobile.mod.config.GameMirror.delete(context, relPath)
         }
     }
 
@@ -804,6 +859,7 @@ object LiveryStore {
             for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                 CrossPkgMailbox.clear(pkg, rec.blobRelPath)
             }
+            tools.alamobile.mod.config.GameMirror.delete(appContext, rec.blobRelPath)
         }
         if (rec.previewUrl.isNotBlank()) {
             localPreviewCache.remove(rec.previewUrl)
@@ -977,6 +1033,7 @@ object LiveryStore {
             thumb.recycle()
             return "写入游戏目录失败，请确认所有文件访问权限"
         }
+        tools.alamobile.mod.config.GameMirror.writeBytes(context, relPath, finalBytes)
 
         synchronized(lock) {
             val map = loadEquippedMap(context).toMutableMap()
@@ -1002,6 +1059,7 @@ object LiveryStore {
                 for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                     CrossPkgMailbox.clear(pkg, relPath)
                 }
+                tools.alamobile.mod.config.GameMirror.delete(context, relPath)
                 previewFile.delete()
                 thumb.recycle()
                 return "写入游戏目录失败，请确认所有文件访问权限"
@@ -1044,6 +1102,9 @@ object LiveryStore {
                     map[key] = rec.copy(blobRelPath = newRel)
                     oldRelPathsToClean += oldRel
                     migrated++
+                    for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                        tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(context, pkg, newRel)
+                    }
                 }
             }
             if (migrated > 0 && saveEquippedMapLocked(context, map)) {
@@ -1051,6 +1112,7 @@ object LiveryStore {
                     for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                         CrossPkgMailbox.clear(pkg, oldRel)
                     }
+                    tools.alamobile.mod.config.GameMirror.delete(context, oldRel)
                 }
                 Logger.i(TAG, "Migrated $migrated legacy local livery file(s) to .aloc")
             }
@@ -1252,6 +1314,7 @@ object LiveryStore {
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             if (!CrossPkgMailbox.writeAtomic(pkg, MAILBOX_TRIAL_JSON, payload)) ok = false
         }
+        if (ok) tools.alamobile.mod.config.GameMirror.writeText(appContext, MAILBOX_TRIAL_JSON, payload)
         pruneUnreferencedTrialBlobs(entries.map { it.blobRelPath }.toSet())
         if (ok) {
             _activeTrialState.value = submissionId to title
@@ -1272,6 +1335,7 @@ object LiveryStore {
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             if (!CrossPkgMailbox.writeBytes(pkg, relPath, encryptedBytes)) ok = false
         }
+        if (ok) tools.alamobile.mod.config.GameMirror.writeBytes(appContext, relPath, encryptedBytes)
         return if (ok) relPath else null
     }
 
@@ -1368,6 +1432,12 @@ object LiveryStore {
                 }
             }
         }
+        for (name in tools.alamobile.mod.config.GameMirror.listSubdirFiles(appContext, "liveries/trial_blobs")) {
+            if (name.endsWith(".tmp")) continue
+            if (name !in keepNames) {
+                tools.alamobile.mod.config.GameMirror.delete(appContext, "liveries/trial_blobs/$name")
+            }
+        }
     }
 
     fun clearTrialOverride() {
@@ -1377,6 +1447,8 @@ object LiveryStore {
             CrossPkgMailbox.clear(pkg, MAILBOX_TRIAL_JSON)
             CrossPkgMailbox.clearSubdir(pkg, "liveries/trial_blobs")
         }
+        tools.alamobile.mod.config.GameMirror.delete(appContext, MAILBOX_TRIAL_JSON)
+        tools.alamobile.mod.config.GameMirror.deleteSubdir(appContext, "liveries/trial_blobs")
         _activeTrialState.value = null
         if (hadActiveTrial) {
             notifyLiveriesChanged(appContext)
@@ -1744,6 +1816,7 @@ object LiveryStore {
             }
         }
         if (syncOk) {
+            tools.alamobile.mod.config.GameMirror.writeText(context, MAILBOX_ACTIVE_JSON, mailboxPayload)
             notifyLiveriesChanged(context)
         }
         return syncOk

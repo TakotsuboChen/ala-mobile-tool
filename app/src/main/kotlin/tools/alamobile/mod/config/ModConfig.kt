@@ -1300,6 +1300,9 @@ object ModConfig {
             val json = if (file.exists()) JSONObject(file.readText()) else JSONObject()
             json.put(key, position.toJson())
             file.writeText(json.toString(2))
+            // 同步一份位置信箱（游戏进程写自己包 media 目录，无需权限）：模块进程
+            // 被唤醒时把它拉进私有镜像，清游戏数据后由模块进程回填（见 GameMirror）。
+            writePositionsMailbox(context, json)
             // 低频诊断日志（拖拽结束才落盘，非高频路径）：本路径 2026-10-28 前
             // 零日志，排查「本地配置被谁改新了」只能靠排除法。
             Logger.i(
@@ -1311,6 +1314,86 @@ object ModConfig {
         } catch (e: Throwable) {
             // Storage may not be writable from the target game process; ignore.
             Logger.w(TAG, "position save failed: $key", e)
+        }
+    }
+
+    /** 把配置 JSON 里的 POSITION_KEYS 抽出来写到游戏媒体目录的信箱文件（仅游戏进程）。 */
+    private fun writePositionsMailbox(context: Context, configJson: JSONObject) {
+        if (context.packageName == MODULE_PACKAGE) return
+        val positions = JSONObject()
+        for (key in POSITION_KEYS) {
+            if (configJson.has(key)) positions.put(key, configJson[key])
+        }
+        if (positions.length() == 0) return
+        CrossPkgMailbox.write(
+            context.packageName,
+            GameMirror.POSITIONS_MAILBOX_FILE,
+            positions.toString()
+        )
+        GameMirror.requestSyncFromGameProcess(context)
+    }
+
+    /** 读游戏媒体目录的位置信箱（仅游戏进程；模块进程读不到自己包外的路径语义不同）。 */
+    private fun readPositionsMailbox(context: Context): String? {
+        if (context.packageName == MODULE_PACKAGE) return null
+        return try {
+            CrossPkgMailbox.read(context.packageName, GameMirror.POSITIONS_MAILBOX_FILE)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 清游戏数据后恢复：模块进程已把镜像里的位置信箱回填到游戏媒体目录，
+     * 这里在游戏启动读取配置时把它合并进游戏本地 externalFilesDir 的配置文件
+     * （本地缺的 position 键用信箱补），保证后续 saveOverlayPosition 不回丢旧位置。
+     */
+    private fun restorePositionsFromMailbox(context: Context) {
+        if (context.packageName == MODULE_PACKAGE) return
+        val mb = readPositionsMailbox(context) ?: return
+        try {
+            val mbObj = JSONObject(mb)
+            if (mbObj.length() == 0) return
+            val file = getConfigFile(context)
+            val json = if (file.exists()) {
+                try { JSONObject(file.readText()) } catch (_: Throwable) { JSONObject() }
+            } else JSONObject()
+            var changed = false
+            for (key in POSITION_KEYS) {
+                if (!json.has(key) && mbObj.has(key)) {
+                    json.put(key, mbObj[key])
+                    changed = true
+                }
+            }
+            if (changed) {
+                file.parentFile?.mkdirs()
+                file.writeText(json.toString(2))
+                Logger.i(TAG, "positions restored from mailbox into local config")
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "restorePositionsFromMailbox failed: ${e.message}")
+        }
+    }
+
+    /** 游戏本地 externalFilesDir 配置 JSON，并用媒体目录位置信箱补缺失的 position 键。 */
+    fun localConfigJsonWithMailboxPositions(context: Context): String? {
+        val dir = context.getExternalFilesDir(null)
+        val local = if (dir != null) {
+            val file = File(dir, FILE_NAME)
+            if (file.exists()) {
+                try { file.readText() } catch (_: Throwable) { null }
+            } else null
+        } else null
+        val mb = readPositionsMailbox(context) ?: return local
+        return try {
+            val mbObj = JSONObject(mb)
+            val base = if (local != null) JSONObject(local) else JSONObject()
+            for (key in POSITION_KEYS) {
+                if (!base.has(key) && mbObj.has(key)) base.put(key, mbObj[key])
+            }
+            base.toString()
+        } catch (_: Throwable) {
+            local
         }
     }
 
@@ -1402,6 +1485,9 @@ object ModConfig {
 
         val providerJson = fetchProvider()
         val mailboxJson = fetchMailbox()
+        // 清游戏数据后：游戏媒体目录的位置信箱已由模块进程回填，这里先把缺失的
+        // position 键合并回游戏本地 externalFilesDir 配置（仅游戏进程生效）。
+        restorePositionsFromMailbox(context)
         val localJson = fetchLocal()
 
         val providerTs = savedAt(providerJson)
@@ -1430,11 +1516,17 @@ object ModConfig {
                 mailboxJson -> "mailbox"
                 else -> "local file"
             } + " (ts: provider=$providerTs mailbox=$mailboxTs local=$localTs)"
-            val settings = fromJson(mergePositionFromLocalPublic(bestJson, localJson))
+            val settings = fromJson(mergePositionFromLocalPublic(bestJson, localConfigJsonWithMailboxPositions(context)))
             Logger.i(TAG, "Config via freshness arbitration, winner=$winner pedalMode=${settings.pedalMode}")
             return settings
         }
 
+        val localWithPositions = localConfigJsonWithMailboxPositions(context)
+        if (localWithPositions != null) {
+            val settings = fromJson(localWithPositions)
+            Logger.i(TAG, "No upstream config; using local config + mailbox positions")
+            return settings
+        }
         Logger.i(TAG, "No config (provider+mailbox+local all empty), using defaults")
         return defaultSettings()
     }

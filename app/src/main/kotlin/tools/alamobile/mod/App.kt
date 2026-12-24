@@ -37,7 +37,16 @@ class App : Application() {
             val appCtx = context.applicationContext
             if (appCtx.packageName != BuildConfig.APPLICATION_ID) return
             if (!AllFilesPermission.isGranted()) return
+            tools.alamobile.mod.livery.LiveryStore.bindAppContext(appCtx)
             mailboxSyncExecutor.execute {
+                try {
+                    // 游戏外部目录镜像：先拉取游戏侧小文件进镜像，再回填缺失文件
+                    // （清游戏数据后涂装密文/位置/待传队列靠这里恢复）。
+                    tools.alamobile.mod.config.GameMirror.syncAllMailboxToMirror(appCtx)
+                    tools.alamobile.mod.config.GameMirror.restoreAllToMailbox(appCtx)
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "syncMailboxAsync: game mirror sync/restore failed: ${e.message}")
+                }
                 try {
                     PaddockClient.flushAuthToMailbox()
                 } catch (e: Throwable) {
@@ -52,6 +61,12 @@ class App : Application() {
                     tools.alamobile.mod.livery.LiveryStore.migrateLegacyLocalExtensions(appCtx)
                 } catch (e: Throwable) {
                     Logger.w(TAG, "syncMailboxAsync: migrateLegacyLocalExtensions failed: ${e.message}")
+                }
+                try {
+                    // 清理「索引还在、密文已丢」的孤儿记录（清数据后无处恢复的旧数据）。
+                    tools.alamobile.mod.livery.LiveryStore.reconcileMissingBlobs(appCtx)
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "syncMailboxAsync: reconcileMissingBlobs failed: ${e.message}")
                 }
                 try {
                     tools.alamobile.mod.livery.LiveryStore.backfillLocalAndSyncEquippedMeta(appCtx)

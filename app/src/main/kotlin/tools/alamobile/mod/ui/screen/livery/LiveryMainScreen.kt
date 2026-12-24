@@ -214,6 +214,7 @@ internal class LiveryMainViewModel : ViewModel() {
             if (checkDownloadUpdates) {
                 launch {
                     delay(180)
+                    withContext(Dispatchers.IO) { LiveryStore.reconcileMissingBlobs(appContext) }
                     withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
                     withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(appContext) }
                     withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
@@ -348,6 +349,7 @@ internal class LiveryMainViewModel : ViewModel() {
                         withContext(Dispatchers.IO) { LiveryClient.fetchQuota() }
                     }
                     launch {
+                        withContext(Dispatchers.IO) { LiveryStore.reconcileMissingBlobs(appContext) }
                         withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
                         withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(appContext) }
                         withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
