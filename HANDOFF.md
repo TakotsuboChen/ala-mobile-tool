@@ -1,67 +1,66 @@
 # HANDOFF — 读全文再开始干活
 
-生成时间: 2026-12-24T20:56:00+08:00 · Git HEAD: `2577886`
+生成时间: 2026-12-25T01:04:41+08:00 · Git HEAD: `fbae132`
 信任规则: [V] = 交接时已用命令验证；[?] = 继承/仅记忆未复核，当线索对待；[X] = 已证伪，别用。
 
 ## 0. 复核（下一会话先做）
-- 锚点（`ala-mobile-tool`）: `main` @ `2577886` (2026-12-24T20:56:00+08:00)
-- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `2577886`——HEAD 必是本次 handoff 提交，其 parent 才是本文记录的 SHA；同时跑 `git status --porcelain`、`git branch -vv`、`git log --oneline -5`
-- 姊妹仓 `../ala-mobile-paddock`: `main` @ `0e73f37` `[V]`（本会话提交并推送，工作区 clean）；线上 `paddock-api:2.0.0-welcome-msg` `[V]`
-- 本地分支状态（继承）`[?]`: `feat/aa-override` @ `8c2968f`（已合并入 main，待确认是否删除）、未推送 `feat/camera-adjust` @ `5d1f8cc`、`feat/engine-sound` @ `b4c0bb1`
-- 待重探的 `[?]`: 内测群 `1.0.7 Alpha 4` 实测反馈（「抗锯齿覆盖（实验性）」`DirectTAA v1` 车库/赛道/照相模式画质与发热功耗）；平板 `OPD2413` 同步装机（`8.1.0 Fix 6` + `1.0.7 Alpha 4`）与分辨率/照相模式/DirectTAA 验收；DirectTAA 后续优化（`CopyTexture` 替 `PresentCamera Blit` 等）；低内存（6–8 GB RAM）与 Android ≤10/12 在 Grand Festival 下稳定性；Android 17（OnePlus `PKG110`）本地涂装复测；`NPatch-Sweep` 竞态；Xiaomi `M2105K81AC` 复核；线上 `paddock-api:2.0.0-welcome-msg` 新人拦截文案实测（群内新人未发「我知道了」时发指令）
-- 先读: `CLAUDE.md`（按索引）、`docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`、`docs/notes/LIVERY_FAST_LOAD.md`
+- 锚点（`ala-mobile-tool`）: `main` @ `fbae132` (2026-12-25T01:04:41+08:00)
+- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `fbae132`——HEAD 必是本次 handoff 提交，其 parent 才是本文记录的 SHA；同时跑 `git status --porcelain`、`git log --oneline -6`
+- 姊妹仓 `../ala-mobile-paddock`: 上次交接 `main` @ `0e73f37` `[?]`（本会话未动姊妹仓）；线上 `paddock-api:2.0.0-welcome-msg` `[?]`
+- 待重探的 `[?]`: 内测群 `1.0.7 Alpha 4` 实测反馈（`DirectTAA v1`、配置页六卡、默认设置、漆面材质）；已有存档用户升级后默认设置不生效确认；`OPD2413` 平板 6 卡单列；`ConfigProvider` 被拦机型清数据恢复路径；Android 17 本地涂装复测；`NPatch-Sweep` 竞态
+- 先读: `CLAUDE.md`（按索引）、`docs/notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md`、`docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`
 
 ## 1. 当前目标
-本会话：把 paddock QQ/TG 机器人在「新人未发送『我知道了』时拦截」的回复文案改为带 `您尚未对新人提醒作出回应，无法使用任何指令。` 前缀的新版（仅拦指令/消息时生效，入群欢迎语不变），并构建部署上线。目标已达成。
+本会话完成三项用户需求并修复「清游戏数据后涂装/位置丢失」问题：① 本地车贴装配前「漆面材质」弹窗（色漆层/清漆层）；② 游戏新安装默认设置覆写（`settings_defaults_hook`）；③ 配置页改六张入口卡片（手机两列正方形/平板单列）并拆分「常规」「操控」二级页；④ `GameMirror` 游戏外部目录镜像与清数据自动恢复 + 孤儿索引清理 + 同步节流。全部已提交推送并实机装机。
 
 ## 2. 已验证状态 — 工作实际停在哪
-- **`../ala-mobile-paddock` 工作切片 `0e73f37` 已推送 `origin/main`** `[V]`（`go test ./service/ -run 'TestFormatWelcome' -count=1` → ok；`go vet ./service/` → exit 0）：
-  - `service/bot_welcome.go`：新增 `welcomeUnackedPrefix` 常量与 `formatWelcomeBlockedMessage(remaining)`（`前缀 + "\n\n" + formatWelcomeMessage(false, remaining)`）；`HandleNewMemberMessage` 的普通消息拦截分支改为 `plainResp(formatWelcomeBlockedMessage(next))`。入群欢迎语 `formatWelcomeMessage`、`我知道了` 消除回复均未改；仍每次扣减一次剩余次数并显示扣减后值。
-  - `service/bot_welcome_audit_test.go`：新增 `TestFormatWelcomeBlockedMessage` 覆盖新文案。
-- **线上部署 `paddock-api:2.0.0-welcome-msg`** `[V]`：本地 `DOCKER_BUILDKIT=1 docker build --network=host`（`VERSION` 仍 `2.0.0`，未升版）；部署前 Postgres 备份 `~/paddock/backups/pre-welcome-msg-20261224205001.dump`（2.7M）；只改 `~/paddock/.env` 的 `PADDOCK_IMAGE`（备份 `.env.bak-pre-welcome-msg`），`docker-compose.vps.yml` 未动；VPS 容器二进制 `grep -c '您尚未对新人提醒作出回应' /usr/local/bin/paddock-api` → `1`；`/v1/health` → 200 `{"status":"ok","version":"2.0.0"}`，`/api/status` → 200，`/v1/leaderboard/points?version=200151` → 200；启动日志 `Paddock 2.0.0 ... listening on 0.0.0.0:8080`。
-- **`ala-mobile-tool` 本仓无代码改动**；仅 HANDOFF 与本轮记忆固化。旧 HANDOFF 已归档 `.handoffs/20261224205436-handoff.md`。
-- **记忆索引瘦身** `[V]`：`~/.claude/projects/-home-takotsubo-projects-ala-mobile-tool/memory/MEMORY.md` 由 161 行 / 23,270 B 降至 **139 行 / 20,378 B**；22 条历史/已退役（旧 NPatch 外置管理器、8.0.4 迁移、DLC 旧护栏、旧发布）或 paddock Rust/LTO 构建基准调研条目移入同目录 `_archive-index.md`（主题文件未删）。
-
-### 测试/build 输出（本次交接 run 的真实输出，含退出码）
-```
-$ cd ../ala-mobile-paddock && go vet ./service/ && go test ./service/ -run 'TestFormatWelcome' -count=1
-ok  github.com/TakotsuboChen/ala-mobile-paddock/service  0.005s
-exit=0
-$ cd ../ala-mobile-paddock && go test ./service/ -count=1
-ok  github.com/TakotsuboChen/ala-mobile-paddock/service  10.574s
-$ cd ../ala-mobile-paddock && go build ./...
-build exit=0
-docker build -> docker.io/library/paddock-api:2.0.0-welcome-msg (18MB gz)
-grep -c '您尚未对新人提醒作出回应' /usr/local/bin/paddock-api -> 1 (镜像与线上容器均命中)
-```
+- **工作区干净**，`main` @ `fbae132`，本会话 5 个工作切片 + 1 个固化切片已推送 `[V]`（`git status --short --branch` → 无改动；`git log --oneline -6` → `fbae132` docs → `fd8afcf` mirror → `1141201` configure → `dda713e` settings → `b6d2630` livery paint）：
+  - `b6d2630` feat(livery): 漆面材质弹窗（`LiveryEditScreen.kt` 车贴槽位选完本地图弹「漆面材质」`OverlayDialog`，`LiveryStore.equipLocalSlot` 加 `paintMetallic/finishMatte`）。
+  - `dda713e` feat(settings): `native/src/settings_defaults_hook.c/.h` + `OffsetTable` 两偏移 + `NativeBridge.initSettingsDefaultsSafe()` + `AlaMobileModule` 早期与 15s 块接线。
+  - `1141201` refactor(configure): 六张卡片（`ConfigureHubCard` 手机两列 `aspectRatio(1f)` / 平板单列 `ArrowPreference`）、新增 `ConfigureGeneral`/`ConfigureControls`、删 `ConfigureNativeFeatures`、`ToggleSettingsIcon`、`README.md` 配置页行。
+  - `fd8afcf` feat(mirror): 新增 `config/GameMirror.kt`；`LiveryStore`/`LiveryClient`/`ModConfig`/`PaddockClient`/`App`/`ConfigProvider`/`CrossPkgMailbox`/`OverlayManager`/`LiveryMainScreen` 接线；`reconcileMissingBlobs`；`requestSyncFromGameProcess` 3s 节流。
+  - `fbae132` docs: `CLAUDE.md`（dev 只做本地检查不装真机、配置页六卡、清数据行为、默认设置 hook）+ `docs/README.md` 索引 + 新增 `docs/notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md`。项目记忆新增 `game-data-clear-mirror-recovery.md`、`new-install-settings-defaults.md`。
+- **实机验证（`MEIZU_20`，`1.0.7 Alpha 4` release 构建 `2026-12-24 20:56:14` / `9958805`）** `[V]`：
+  - 默认设置：清数据后 native 日志 `settings_defaults: hooked ...OpenGl @ 0x72f71b2d5c` / `...Vulkan @ 0x72f71b2e08` → `GlobalVariables.sV field resolved` → `applied custom new-install defaults to sV=0x...`。
+  - 清数据恢复：模块日志 `GameMirror: restored 3 small file(s) to game mailbox` + `restored 87 file(s)` + `synced 86 mailbox file(s) into mirror`；游戏日志 `positions restored from mailbox into local config`；native `livery: equipped config synced (exists=1 active=84 diff=1)` + GPU 预热 `pool=84`，无 `falling back to stock`。
+  - 孤儿清理：`reconcileMissingBlobs: dropped 6 pack(s) with missing blobs` / `dropped 84 equipped slot(s)`（清数据前已丢密文的旧索引）。
+  - 节流：一次拖拽 `position saved` 79 次、模块 `synced 1 small mailbox` 仅 3 次（~3s 间隔）。
+  - 构建：`:app:compileDevKotlin` 0 ✅、`:app:lint` 无新增 error（57 warnings/5 hints 同基线）✅、`:app:assembleRelease -x :app:lintVitalAnalyzeRelease -x :app:lintVitalRelease` ✅、`adb install -r --no-streaming` Success ✅；APK dex 含 `game_mirror`/`ala_tool_positions.json`/`sync_mirror`/`reconcileMissingBlobs`，native 含 `settings_defaults`。
+- **磁盘现状**（交接时只读检查）`[V]`：媒体目录 `liveries/blobs/` 84 个 `.aliv`，`ala_tool_positions.json` 259B（single_pedal x≈0.7958 y≈0.0574 w≈0.1392 h≈0.6398，tool_button 原值），镜像 `game_mirror/liveries/blobs/` 84 个、`game_mirror/ala_tool_positions.json` 与媒体目录 md5 一致（`5edf5acd...`）；游戏外部 `Android/data/.../files/ala_tool_config.json` 322B 含恢复后的 position。
+- ⚠️ **未验证/遗留**：配置页 UI（六卡正方形、常规/操控页）与「漆面材质」弹窗本会话未在手机上点过（用户未反馈 UI 异常）；已有存档用户升级后默认设置不生效未专门实测；`reconcileMissingBlobs` 在「密文只丢一半/权限异常」时可能误删（判据为 `fileLength>0` 或镜像存在）。
 
 ## 3. 决策与理由
-- **新文案只用于「未回应且发消息被拦」的分支，入群欢迎语保持原样** `[V]`（用户 AskUserQuestion 确认）——入群第一条仍是 @ 新人 + 欢迎语，只有新人未发「我知道了」就尝试发指令/消息时才加前缀。
-- **被拦截仍消耗一次剩余次数、显示扣减后值** `[V]`（用户确认，维持现状）——与既有「累计 3 次未发送踢出」逻辑一致。
-- **URL 与「如已知晓」之间保留一个空行** `[V]`（用户确认，「以截图为可见版面为准」）——`formatWelcomeBlockedMessage` 复用 `formatWelcomeMessage(false, remaining)`，与其内部格式一致。
-- **未升版本号** `[V]`——`VERSION` 保持 `2.0.0`，镜像 tag 仅追加描述后缀 `welcome-msg`；遵守「版本号须用户同意」红线。
-- 前序已拍板决策 `[?]`（继承）：`>100%` 照相模式直取 RT + GPU Linear→sRGB + 预 Y-flip；内测公告严格单版增量；涂装 GPU 池 128 槽按需 detach；涂装市场短名与审核预览口径；双 TMP 强调位交换；比赛长度 `1 laps`；`Fix 6` `FLUSHER_ALLOWED` 门闩；涂装四态默认不修改与 `.aloc`；审核历史不可变事件表；`PADDOCK_VERSION_CODE=200151`；离线 DLC + 硬件 `SurfaceView` 开屏；`miuix 0.9.5-rc06`。
+- **默认设置 hook `initializeSettingValuesForOpenGl/Vulkan`，orig 后原地写 `GlobalVariables.sV`** `[V]`——该函数只在无存档时被调用，老存档零影响；不 hook `loadPlayerSettings` 返回值、不写持久化字段（后者会被 `odometerHandler.OnDestroy → savePlayerSettings` 污染存档）。
+- **`GameMirror` 备份放模块私有 `filesDir/game_mirror/`，恢复时机 = 模块 App 打开 + 游戏启动经 `ConfigProvider` 唤醒** `[V]`（用户 AskUserQuestion 确认四项：模块私有目录 / 游戏启动+模块打开 / 游戏写信箱+模块同步 / 涂装全部镜像）。
+- **镜像只保护写入之后的数据** `[V]`——装镜像版本前已清掉的密文无副本；用户定案：当前状态「直接等于删除清空不显示在模块里，但以后必须清除游戏数据不影响」⇒ 加 `reconcileMissingBlobs` 清孤儿索引。
+- **位置/待传队列走「游戏进程写信箱（`Android/media/<游戏包>/ala_tool_positions.json`、`paddock_pending_laps.json`）+ ping 模块同步」** `[V]`——模块进程 AFA 也写不到他包 `Android/data`，只能经媒体目录中转。
+- **3 s 节流 `requestSyncFromGameProcess`** `[V]`——位置每帧保存，不节流实机一次拖拽 103 条 `synced` 日志。
+- **装真机一律 release；`dev` 仅本地编译检查** `[V]`（本会话用户质问 `app-dev.apk` 事故）。
+- 前序已拍板决策 `[?]`（继承，见 `.handoffs/20261224205436-handoff.md`）：`>100%` 照相模式直取 RT + GPU Linear→sRGB + 预 Y-flip；内测公告严格单版增量；涂装 GPU 池 128 槽按需 detach；涂装市场短名与审核预览口径；双 TMP 强调位交换；比赛长度 `1 laps`；`Fix 6` `FLUSHER_ALLOWED` 门闩；涂装四态默认不修改与 `.aloc`；审核历史不可变事件表；`PADDOCK_VERSION_CODE=200151`；离线 DLC + 硬件 `SurfaceView` 开屏；`miuix 0.9.5-rc06`。
 
 ## 4. 失败的尝试 — 不要再试
-- **把 `<pasted_content>` 原始转义里的 `\n\n\n` 当作用户打了「两个空行」** `[X]`——用户界面粘贴后视觉上只是 1 个空行（用户当场反问「怎么会是两个空行」并实测 `你看我现在输的多少空行？\n\n测试123`）。空行数一律以可见版面/截图为准，不要拿原始转义计数去追问。见 memory `user-provided-data-is-the-source-of-truth`。
-- **用 `docker exec ... strings /app/paddock-api` 验证镜像/容器是否含新文案** `[X]`——该镜像二进制在 `/usr/local/bin/paddock-api`，`/app` 不存在（返回 0 造成误判；改用 `grep -c ... /usr/local/bin/paddock-api` → 1）。不要再猜镜像内路径。
-- **本轮解耦与照相模式联动死路（详证见 `docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md` §4 #12）** `[V]`：在 `res_hook` 与 `aa_hook` 并存时重复 hook `applyChosenResolution` / 双建 `PresentCamera`，或在 `standaloneTAA=1` 下让 `>100%` 照相模式直读裸 `superResRT`。不要再试。
-- **前序照相模式与渲染分辨率/抗锯齿已否决（11 条，详证见 `docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md` §4 #1–#11）** `[?]`（继承）：快门开无翻转 Blit 进 `rt2` 或 5 张 `ARGBFloat` + C# 逐像素 `powf` 跑 200%；裸指针跨帧缓存 RT/Camera；`>100%` 超采不绑叠加相机；借 `PostProcessLayer` / 漏 `HideFlags=61` / 仅 hook `Beautify.OnRenderImage`；Forward 开 `Depth|MotionVectors`；64-bit `DefaultHDR` + `PresentCamera Clear SolidColor`；TAA 9× `exp()` / 5-tap Catmull-Rom / `disocc`+`CAS 0.65`；120 FPS 下企图将 3-Pass TAA 压回原生 1-Pass。不要再试。
-- **前序赛道涂装/NPatch/UI/音频/开屏/构建死路（详证见 `LIVERY_FAST_LOAD.md` §4、`LIVERY_DESIGN.md` §4、`NPATCH_CACHE_CRASH_NOTES.md`、`PAUSE_MENU_AND_MUSIC_FIX.md` §4、`INTRO_FAST_BOOT_AND_OFFLINE_DLC.md` §4）** `[?]`（继承）：配置更新全池 `Object.Destroy` + 空命名空间查 `sharedMaterialsManager`；仅 64 槽且只拦池内 `Apply` / 切年代无条件驱逐另一年代 / 双 TMP 不换 `fontStyle` / `GetRaceLengthSetting` 全返回 8 / `SigBypass` 前启 `LogFlusher` / 本地 `.jpg` 不查可读 / `LocalDisplayCutoutFixEnabled=true` / `TweenVolume.set_volume` 静音 `AudioSource` / 早期调 `apply_target_fps()` / 仅传 mip 0 / `unity.splash-enable=false` / 单 daemon `--max-workers=2`。不要再试。
+- **装真机用 `app-dev.apk`（`dev` 变体、包名带 `.dev`）** `[X]`——用户质问「什么 app-dev.apk？谁教你的，什么时候这样装机过」并自行卸载。`dev` 只用于本地编译检查；实机装机一律 `assembleRelease`。见 memory `device-test-release-build`。
+- **每帧 ping 模块进程同步镜像** `[X]`——实机 00:41 一次拖拽打 103 条 `GameMirror: synced 1 small mailbox file(s)`；已改 3 s 节流（数据仍每帧写信箱）。
+- **把位置保存改成仅在 ACTION_UP 写** `[X]`——旧代码故意每帧写本地，防拖拽中被杀丢位置；只节流通知不改写盘节奏。
+- **让模块进程直接写游戏 `Android/data/<游戏包>/`** `[X]`——AFA 也排除他包 ASD（官方明文，实测 `ENOENT`），只能经 `Android/media/<游戏包>/` 信箱由游戏进程合并。
+- **hook `loadPlayerSettings` 返回值 / 写 `sV` 字段到存档改默认设置** `[X]`——会被 `savePlayerSettings` 落盘污染存档。
+- **本轮配置页批量替换 Python 脚本 `s.index('AnimatedVisibility(visible = uiState.renderResolutionMode ...')` 误匹配到 General 页同名代码导致 `ConfigurePagerMiuix.kt` 被截断到 1324 行** `[X]`——已 `git checkout` 回滚改分步替换；批量替换前先 `git checkout -- <file>` 留回滚点、用唯一锚点。
+- **前序死路（详证见 `.handoffs/20261224205436-handoff.md` §4 与引用的 docs）** `[?]`（继承）：`<pasted_content>` 的 `\n\n\n` 当两个空行；`docker exec ... strings /app/paddock-api` 猜镜像内路径；`res_hook`/`aa_hook` 重复 hook `applyChosenResolution` 或双建 `PresentCamera`；`standaloneTAA=1` 下 `>100%` 照相直读裸 `superResRT`；照相模式与渲染分辨率/抗锯齿 11 条；赛道涂装/NPatch/UI/音频/开屏/构建死路（`LIVERY_FAST_LOAD.md` §4、`LIVERY_DESIGN.md` §4、`NPATCH_CACHE_CRASH_NOTES.md`、`PAUSE_MENU_AND_MUSIC_FIX.md` §4、`INTRO_FAST_BOOT_AND_OFFLINE_DLC.md` §4）。不要再试。
 
 ## 5. 已知坑
-- **200%（`4800×2160`）+ 游戏内开特效（`beautifyActive=1, dm=1`）+ `DirectTAA v1` 叠加时帧率跌至 `6.5–9.4 FPS`** `[V]` `[?]`（继承；`MEIZU_20` 实机日志，关特效 `beautifyActive=0` 为 `44.3–50.6 FPS`）。
+- **200%（`4800×2160`）+ 游戏内开特效 + `DirectTAA v1` 叠加帧率跌至 `6.5–9.4 FPS`** `[?]`（继承，`MEIZU_20` 实机日志）。
 - **`LiveryModerationScreen.kt`、`LiveryUploadScreen.kt`、`LeaderboardScreen.kt` 仍存外层顶部 padding** `[?]`（继承）。
 - **后端 `../ala-mobile-paddock/controller/livery_feedbacks.go` L271-288 `feedback-author` 仍放行“非原创 + 单一贡献者”** `[?]`（继承）。
-- **线上 `paddock-api:2.0.0-welcome-msg` 尚未经群内真实新人触发验证拦截文案** `[?]`——需下一个加群新人未发「我知道了」即发言，或在测试群实测。
 - **`NPatch-Sweep`（`LSPApplication.java:482`）仍在 `SigBypass.doSigBypass()` 之前并发清理缓存目录** `[?]`（继承）。
 - **`Xposed-Modules-Repo/tools.alamobile.mod` 镜像 `106300-1.0.6` 处于 `Draft`** `[?]`（继承）——待决定是否下线 `sync-lsposed-mirror.yml`。
-- **低内存（6–8 GB RAM）与 Android ≤10/12 机型尚未跨机型实测** `[?]`（继承）；归档参考 `.handoffs/20261224205436-handoff.md`。
+- **清数据后「密文已丢但索引还在」的旧记录无法恢复** `[V]`——只能由 `reconcileMissingBlobs` 清掉索引后重新下载/装配/拖位置（镜像只保护写入之后的数据）。见 memory `game-data-clear-mirror-recovery`。
+- **`reconcileMissingBlobs` 可能误删** `[?]`——判据是游戏媒体目录 `fileLength>0` 或镜像文件存在；若某次清数据只清了一半（权限异常等）可能误删索引；且只在模块进程 + 已授 AFA 执行。
 
 ## 6. 下一步（有序）
-1. 群内验证新人拦截新文案：新人未发「我知道了」就发言/发指令时，应收到 `您尚未对新人提醒作出回应，无法使用任何指令。` + 原欢迎语，且剩余次数减 1。
-2. 跟进内测群 `1.0.7 Alpha 4` 实测反馈（`DirectTAA v1` 观感/发热/功耗/弹窗说明），以及 `OPD2413` 同步装机验收。
-3. 待用户决定下一阶段优先级（`MEMORY.md` 已瘦身；其余候选：清理已合并 `feat/aa-override`、收紧后端 `feedback-author`、下线 `sync-lsposed-mirror.yml`、其余 3 页顶栏透出、`DirectTAA v2` / `SteeringWheelUI` / `feat/engine-sound` / `feat/camera-adjust`）。
+1. 实机点验本会话 UI 改动：配置页六张正方形卡片（手机两列/平板单列、「常规」四组、「操控」含转向/TC/ABS）、车贴选本地图片弹「漆面材质」弹窗并确认材质生效；再清一次游戏数据冷启验证涂装与位置自动恢复。
+2. 跟进内测群 `1.0.7 Alpha 4` 实测反馈（`DirectTAA v1` 观感/发热/功耗、默认设置、新配置页）；`OPD2413` 同步装机验收。
+3. 待用户决定下一阶段优先级（`MEMORY.md` 其余候选：清理已合并 `feat/aa-override`、收紧后端 `feedback-author`、下线 `sync-lsposed-mirror.yml`、`DirectTAA v2`、`feat/engine-sound` / `feat/camera-adjust`）。
 
 ## 7. 留给用户的开放问题
-- 下一步优先跟进哪项（内测群 Alpha 4 反馈 / 群内新人拦截文案实测 / `OPD2413` 同步验收 / 清理已合并分支与 `sync-lsposed-mirror.yml` / `DirectTAA v2`）？
+- 下一步优先哪项（新增功能 / 遗留收尾 / 内测反馈跟进）？
+- 是否需要为 `reconcileMissingBlobs` 增加“密文缺失但下载索引存在”时的用户提示（当前直接静默清索引）？
