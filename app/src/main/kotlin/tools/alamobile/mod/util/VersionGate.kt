@@ -72,10 +72,12 @@ const val SUPPORTED_VERSION_CODE = 200155
  *   消除全部启动期 DLC 联网检查与 PlayerPrefs 门槛、并去除 Unity 原生开屏）。
  * - **精确相等 = 5**（2026-12-21）：`Ala Mobile Pro 8.1.0 Fix 5`（8.1.0 正式版 `200155`）
  *   （基于 8.1.0 正式版重建，同步离线内置最新 CDN DLC、极速纯白冷启与零清单直载 NPatch 875）。
- * - **精确相等 = 6**（2026-12-23）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 6`（8.1.0 正式版 `200155`）
+ * - **精确相等 = 6**（2026-12-23）：`Ala Mobile Pro 8.1.0 Fix 6`（8.1.0 正式版 `200155`）
  *   （修复内置 NPatch 875 启动早期 `NPatch-LogFlusher` 与 `libc.__openat` inline hook 并发竞态 `SIGILL`）。
+ * - **精确相等 = 7**（2026-12-25）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 7`（8.1.0 正式版 `200155`）
+ *   （修复内置 NPatch 875 `bypass_sig.cpp` 调用 `__NR_statx` 在 Android 10 (API 29) 触发 SECCOMP `SIGSYS` 必闪退，改为全版本放行的 `__NR_newfstatat`）。
  */
-const val SUPPORTED_COEX_FIX = 6
+const val SUPPORTED_COEX_FIX = 7
 
 // 8.0.4 (200146) 与 8.0.6 (200150) 的 offsets 已不再匹配 8.1.0 的 libil2cpp.so。
 // 当前实现只支持一个版本（8.1.0），旧版本用户会收到 unsupported 警告。
