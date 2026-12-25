@@ -32,6 +32,7 @@
 #define OFF_GRAPHICS_RESOLUTION     0x18
 #define OFF_GRAPHICS_OPPONENTS      0x1C
 #define OFF_GRAPHICS_FRAMERATE      0x20
+#define OFF_GRAPHICS_SHADOW         0x24
 #define OFF_GRAPHICS_SPECIAL_FX     0x28
 #define OFF_GAME_CONTROL_LAYOUT     0x2C
 #define OFF_GAME_RACING_LINE        0x30
@@ -55,6 +56,9 @@ static void *g_init_gl_stub = NULL;
 static void (*g_init_gl_orig)(void *method_info) = NULL;
 static void *g_init_vk_stub = NULL;
 static void (*g_init_vk_orig)(void *method_info) = NULL;
+static void *g_proc_auth_stub = NULL;
+static void (*g_proc_auth_orig)(void *self, int32_t status, void *method_info) = NULL;
+static void (*g_first_conn_no_fn)(void *self, void *method_info) = NULL;
 
 // ── libil2cpp.so 基址与 ELF 导出解析（与 race_length_hook.c 同款）──
 typedef struct {
@@ -210,6 +214,7 @@ static void apply_defaults(void) {
     *(int32_t *) (p + OFF_GRAPHICS_RESOLUTION)   = 3;   // 极致
     *(int32_t *) (p + OFF_GRAPHICS_OPPONENTS)    = 4;   // 22 人
     *(int32_t *) (p + OFF_GRAPHICS_FRAMERATE)    = 1;   // 60
+    *(int32_t *) (p + OFF_GRAPHICS_SHADOW)       = 0;   // 实时阴影：关
     *(int32_t *) (p + OFF_GRAPHICS_SPECIAL_FX)   = 0;   // 关
     *(int32_t *) (p + OFF_GAME_CONTROL_LAYOUT)   = 0;   // 陀螺仪
     *(int32_t *) (p + OFF_GAME_RACING_LINE)      = 1;   // 开
@@ -240,6 +245,18 @@ static void proxy_init_gl(void *method_info) {
 static void proxy_init_vk(void *method_info) {
     ((void (*)(void *)) g_init_vk_orig)(method_info);
     apply_defaults();
+}
+
+// MenuUIAnimator.ProcessAuthentication(SignInStatus status)
+//   实例方法 ABI：x0 = this, w1 = status (0 = Success), x2 = method_info
+//   登录失败且未写 PlayerPrefs("firstConn") 时游戏会弹首次 "Sign in" 提示窗；
+//   先调原生 firstConnNo() 置位 PlayerPrefs("firstConn")=1 再放行 orig，使游戏直走 ClearAccountUI()。
+static void proxy_process_auth(void *self, int32_t status, void *method_info) {
+    if (status != 0 && g_first_conn_no_fn != NULL) {
+        g_first_conn_no_fn(self, NULL);
+        LOGI("settings_defaults: suppressed first-time Sign in popup (status=%d)", status);
+    }
+    ((void (*)(void *, int32_t, void *)) g_proc_auth_orig)(self, status, method_info);
 }
 
 static bool install_one(uintptr_t base, uintptr_t offset, void *proxy, void **orig_out,
@@ -274,6 +291,14 @@ bool settings_defaults_install_hooks(const settings_defaults_config_t *cfg) {
     ok &= install_one(base, cfg->initialize_settings_vulkan_offset,
                       (void *) proxy_init_vk, (void **) &g_init_vk_orig,
                       &g_init_vk_stub, "GlobalVariables.initializeSettingValuesForVulkan");
+    if (cfg->menu_first_conn_no_offset != 0) {
+        g_first_conn_no_fn = (void (*)(void *, void *)) (base + cfg->menu_first_conn_no_offset);
+    }
+    if (cfg->menu_process_auth_offset != 0) {
+        ok &= install_one(base, cfg->menu_process_auth_offset,
+                          (void *) proxy_process_auth, (void **) &g_proc_auth_orig,
+                          &g_proc_auth_stub, "MenuUIAnimator.ProcessAuthentication");
+    }
 
     atomic_store(&g_hooks_installed, true);
     LOGI("settings_defaults: hooks installed (ok=%d, base=0x%" PRIxPTR ")", ok ? 1 : 0, base);

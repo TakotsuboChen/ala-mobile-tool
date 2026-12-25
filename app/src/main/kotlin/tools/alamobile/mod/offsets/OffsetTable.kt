@@ -189,10 +189,14 @@ object OffsetTable {
     const val TMP_DROPDOWN_SET_VALUE: Long = 0x329C820L
     const val TMP_DROPDOWN_REFRESH_SHOWN_VALUE: Long = 0x329C4ACL
 
-    // ── 游戏「新安装默认设置」覆写（settings_defaults_hook）──────────────
-    // 无存档时游戏调用这两个函数灌入 settingsValues 初值；hook 在 orig 后覆写。
+    // ── 游戏「新安装默认设置」覆写 & 首次 Sign in 弹窗去除（settings_defaults_hook）──
+    // 无存档时游戏调用前两个函数灌入 settingsValues 初值；hook 在 orig 后覆写。
+    // MenuUIAnimator.ProcessAuthentication 在登录失败且无 PlayerPrefs("firstConn") 时弹
+    // "Sign in" 提示；hook 在 status!=0 时先调 firstConnNo 置位 firstConn 再放行 orig。
     const val GLOBAL_VARIABLES_INITIALIZE_SETTINGS_OPENGL: Long = 0x18F1D5CL
     const val GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN: Long = 0x18F1E08L
+    const val MENU_UI_ANIMATOR_PROCESS_AUTHENTICATION: Long = 0x1A8D670L
+    const val MENU_UI_ANIMATOR_FIRST_CONN_NO: Long = 0x1A8D530L
 
     // ── 渲染分辨率覆盖（res_hook）与抗锯齿覆盖（aa_hook）────────────────────
     // 8.1.0 正式版 (200155) 实证：50%..100% Backbuffer 覆盖 + 101%..200% 超采 RT +

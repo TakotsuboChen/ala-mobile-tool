@@ -891,9 +891,14 @@ object NativeBridge {
         }
     }
 
-    /** 游戏「新安装默认设置」覆写（无存档时 initializeSettingValues 后覆写 sV）。 */
+    /** 游戏「新安装默认设置」覆写 + 去除主界面首次 Sign in 弹窗。 */
     @JvmStatic
-    external fun initSettingsDefaults(initGl: Long, initVk: Long): Boolean
+    external fun initSettingsDefaults(
+        initGl: Long,
+        initVk: Long,
+        processAuth: Long,
+        firstConnNo: Long
+    ): Boolean
 
     @JvmStatic
     fun initSettingsDefaultsSafe(): Boolean {
@@ -901,7 +906,9 @@ object NativeBridge {
         return try {
             initSettingsDefaults(
                 initGl = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_OPENGL,
-                initVk = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN
+                initVk = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN,
+                processAuth = OffsetTable.MENU_UI_ANIMATOR_PROCESS_AUTHENTICATION,
+                firstConnNo = OffsetTable.MENU_UI_ANIMATOR_FIRST_CONN_NO
             )
         } catch (e: Throwable) {
             Logger.w(TAG, "initSettingsDefaults failed", e)

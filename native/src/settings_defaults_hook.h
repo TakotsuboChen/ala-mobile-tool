@@ -23,6 +23,7 @@ extern "C" {
  *   0x18 _graphicsResolution   = 3 (Ultra)      分辨率：极致
  *   0x1C _graphicsOpponents    = 4 (=22 人)     玩家数量：22
  *   0x20 _graphicsFramerate    = 1 (60)         帧率：60
+ *   0x24 _graphicsShadow       = 0 (Off)        实时阴影：关
  *   0x28 _graphicsSpecialFx    = 0 (Off)        特效：关
  *   0x2C _gameControlLayout    = 0 (Tilt)       控制：陀螺仪
  *   0x30 _gameRacingLine       = 1 (On)         赛车线：开
@@ -43,6 +44,8 @@ extern "C" {
 typedef struct {
     uintptr_t initialize_settings_opengl_offset;
     uintptr_t initialize_settings_vulkan_offset;
+    uintptr_t menu_process_auth_offset;
+    uintptr_t menu_first_conn_no_offset;
 } settings_defaults_config_t;
 
 bool settings_defaults_install_hooks(const settings_defaults_config_t *cfg);
