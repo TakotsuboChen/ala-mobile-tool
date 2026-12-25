@@ -36,7 +36,8 @@ class App : Application() {
         fun syncMailboxAsync(context: Context) {
             val appCtx = context.applicationContext
             if (appCtx.packageName != BuildConfig.APPLICATION_ID) return
-            if (!AllFilesPermission.isGranted()) return
+            AllFilesPermission.bindAppContext(appCtx)
+            if (!AllFilesPermission.isGranted(appCtx)) return
             tools.alamobile.mod.livery.LiveryStore.bindAppContext(appCtx)
             mailboxSyncExecutor.execute {
                 try {
@@ -95,6 +96,7 @@ class App : Application() {
             return
         }
 
+        AllFilesPermission.bindAppContext(this)
         tools.alamobile.mod.util.Logger.init(this, isModuleProcess = true)
         tools.alamobile.mod.util.EnvInfo.log(this, isModuleProcess = true)
         tools.alamobile.mod.util.CrashCatcher.install(this)

@@ -1,6 +1,10 @@
 package tools.alamobile.mod.ui
 
 import android.app.Activity
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,10 +66,31 @@ import tools.alamobile.mod.util.AllFilesPermission
  * 已授权则门消失，自动进主界面。
  */
 @Composable
-fun PermissionGateScreen() {
+fun PermissionGateScreen(
+    onGranted: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    val isLegacyStorage = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+
+    // Android 10 及以下（API ≤ 29）：先用系统运行时权限弹窗申请 READ/WRITE_EXTERNAL_STORAGE；
+    // 若用户曾勾选「不再询问」导致弹窗不再弹出，则直接跳转应用详情设置页手动开启。
+    val legacyPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        if (AllFilesPermission.isGranted(context)) {
+            onGranted()
+        } else {
+            val activity = context as? Activity
+            val canAskAgain = activity != null && AllFilesPermission.LEGACY_STORAGE_PERMISSIONS.any {
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+            }
+            if (!canAskAgain) {
+                AllFilesPermission.openAppDetailsSettings(context)
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -111,7 +136,7 @@ fun PermissionGateScreen() {
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "授予所有文件访问权限",
+                                        text = if (isLegacyStorage) "授予存储访问权限" else "授予所有文件访问权限",
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
@@ -133,7 +158,13 @@ fun PermissionGateScreen() {
 
                         TextButton(
                             text = "去授予权限",
-                            onClick = { AllFilesPermission.openSettings(context) },
+                            onClick = {
+                                if (isLegacyStorage) {
+                                    legacyPermissionLauncher.launch(AllFilesPermission.LEGACY_STORAGE_PERMISSIONS)
+                                } else {
+                                    AllFilesPermission.openSettings(context)
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                         )

@@ -4,6 +4,7 @@ import tools.alamobile.mod.util.Logger
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import androidx.core.content.FileProvider
 import java.io.File
@@ -150,10 +151,12 @@ object LogExporter {
 
         // 3. NPatch 框架日志——「模块加载之前」的启动期现场。放在自家日志之后：
         // 模块正常工作时它多是噪声；只有开屏闪退（游戏进程从未跑到模块初始化、
-        // 上面各段为空）时它才是唯一证据。两个包都试。
+        // 上面各段为空）时它才是唯一证据。
+        var foundNpatchLogs = false
         for (pkg in GAME_PACKAGES) {
             val files = npatchLogFiles(pkg)
             if (files.isEmpty()) continue
+            foundNpatchLogs = true
             // 先列出文件名——「最近有没有新日志」本身是对外证据（例：游戏卡死时
             // crash_hook 无信号、无高层异常，只有断流时间线；见 LAP_HOOK_NOTES 类场景）
             sb.append("=== NPatch 框架日志 (${files.size} 个文件) ===\n")
@@ -175,6 +178,27 @@ object LogExporter {
                 sb.append('\n')
             }
             foundAny = true
+        }
+
+        // 显式记录缺失的游戏/框架日志段诊断信息，避免导出文件静默只剩模块进程段
+        // （2026-12-25 教训：Android 10 权限不足或游戏极早期崩溃时静默缺失会误导排查）。
+        if (gameJavaLog == null && gameNativeLog == null && nativeCrashLog == null && !foundNpatchLogs) {
+            sb.append("=== 游戏进程 / NPatch 日志缺失诊断 ===\n")
+            sb.append("Android API: ${Build.VERSION.SDK_INT}, storagePermissionGranted=${AllFilesPermission.isGranted(context)}\n")
+            for (pkg in GAME_PACKAGES) {
+                val dir = gameMediaDir(pkg)
+                val npatchDir = File(dir, NPATCH_LOG_DIR)
+                val javaF = File(dir, GAME_LOG_FILE)
+                val nativeF = File(dir, NATIVE_LOG_FILE)
+                val crashF = File(dir, NATIVE_CRASH_FILE)
+                val npatchAllCount = npatchDir.listFiles { f: File -> f.isFile && f.name.endsWith(".log") }?.size ?: -1
+                sb.append("目录: ${dir.absolutePath} (exists=${dir.exists()}, isDir=${dir.isDirectory}, canRead=${dir.canRead()})\n")
+                sb.append("  ala_tool.log: exists=${javaF.exists()} len=${if (javaF.exists()) javaF.length() else -1}\n")
+                sb.append("  ala_tool_native.log: exists=${nativeF.exists()} len=${if (nativeF.exists()) nativeF.length() else -1}\n")
+                sb.append("  ala_tool_crash_native.log: exists=${crashF.exists()} len=${if (crashF.exists()) crashF.length() else -1}\n")
+                sb.append("  npatch/log: exists=${npatchDir.exists()} totalLogs=$npatchAllCount\n")
+            }
+            sb.append('\n')
         }
 
         if (!foundAny) {

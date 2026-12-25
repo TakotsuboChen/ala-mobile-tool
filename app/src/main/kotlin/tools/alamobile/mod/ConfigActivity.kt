@@ -70,6 +70,7 @@ class ConfigActivity : ComponentActivity() {
     @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AllFilesPermission.bindAppContext(applicationContext)
         tools.alamobile.mod.livery.LiveryStore.bindAppContext(applicationContext)
 
         setContent {
@@ -82,7 +83,7 @@ class ConfigActivity : ComponentActivity() {
             // ON_RESUME 自增，作为下面 remember 的 key 触发重查（LifecycleResumeEffect
             // 在 Compose 里对同一 composable 只在首次进入时跑，无法感知外部设置页归来，
             // 故用 Activity 生命周期回调驱动 key）。
-            var allFilesGranted by remember { mutableStateOf(AllFilesPermission.isGranted()) }
+            var allFilesGranted by remember { mutableStateOf(AllFilesPermission.isGranted(applicationContext)) }
             var resumeTick by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -102,7 +103,7 @@ class ConfigActivity : ComponentActivity() {
                 onDispose { owner.lifecycle.removeObserver(observer) }
             }
             LaunchedEffect(resumeTick) {
-                allFilesGranted = AllFilesPermission.isGranted()
+                allFilesGranted = AllFilesPermission.isGranted(applicationContext)
                 if (allFilesGranted) {
                     App.syncMailboxAsync(applicationContext)
                 }
@@ -155,7 +156,14 @@ class ConfigActivity : ComponentActivity() {
                     LocalDisplayCutoutFixEnabled provides false,
                 ) {
                     MiuixTheme(colors = if (darkMode) darkColorScheme() else lightColorScheme()) {
-                        PermissionGateScreen()
+                        PermissionGateScreen(
+                            onGranted = {
+                                allFilesGranted = AllFilesPermission.isGranted(applicationContext)
+                                if (allFilesGranted) {
+                                    App.syncMailboxAsync(applicationContext)
+                                }
+                            },
+                        )
                     }
                 }
                 return@setContent
