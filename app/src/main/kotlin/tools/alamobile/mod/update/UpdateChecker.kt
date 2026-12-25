@@ -10,10 +10,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.ProxySelector
-import java.util.concurrent.TimeUnit
+import tools.alamobile.mod.net.ResilientHttp
 
 /**
  * GitHub Release 信息（仅取检查更新需要的字段）。
@@ -118,16 +116,6 @@ object UpdateChecker {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client = OkHttpClient.Builder()
-        // 竞速场景下败者协程的阻塞调用不会被取消（OkHttp execute 不可中断），
-        // 只能等超时自然结束——压短超时避免败者线程长时间占着 Dispatchers.IO。
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        // 显式走系统代理：OkHttp 默认不配 ProxySelector 时，在 Clash/Surge TUN
-        // 模式下可能绕过系统代理，导致"挂全局梯子也下不动"。
-        .proxySelector(ProxySelector.getDefault())
-        .build()
-
     /**
      * 检查最新 Release：所有候选源并发竞速，**首个成功响应立即胜出，其余丢弃**。
      *
@@ -213,7 +201,7 @@ object UpdateChecker {
                 .header("Accept", "application/vnd.github.v3+json")
                 .header("User-Agent", "AlaMobileTool")
                 .build()
-            client.newCall(request).execute().use { response ->
+            ResilientHttp.updateCheck.execute(request, retryOnIoError = false).use { response ->
                 when {
                     response.code == 404 -> true to null
                     !response.isSuccessful -> false to null

@@ -176,29 +176,35 @@ class LeaderboardViewModel : ViewModel() {
             )
         }
         firstPageJob = viewModelScope.launch {
-            val v = versionCodeAt(next.selectedVersion)
-            val pointsPage = if (next.tabIndex == 0) {
-                withContext(Dispatchers.IO) { PaddockClient.fetchPointsBoard(v, offset = 0) }
-            } else null
-            val trackPage = if (next.tabIndex != 0) {
-                withContext(Dispatchers.IO) { PaddockClient.fetchTrackBoard(next.selectedTrack, v, offset = 0) }
-            } else null
+            try {
+                val v = versionCodeAt(next.selectedVersion)
+                val pointsPage = if (next.tabIndex == 0) {
+                    withContext(Dispatchers.IO) { PaddockClient.fetchPointsBoard(v, offset = 0) }
+                } else null
+                val trackPage = if (next.tabIndex != 0) {
+                    withContext(Dispatchers.IO) { PaddockClient.fetchTrackBoard(next.selectedTrack, v, offset = 0) }
+                } else null
 
-            _uiState.update { s ->
-                if (s.filterEpoch != next.filterEpoch) return@update s
-                s.copy(
-                    points = if (pointsPage != null && pointsPage.ok) pointsPage.entries else s.points,
-                    pointsTotal = if (pointsPage != null && pointsPage.ok) pointsPage.total else s.pointsTotal,
-                    trackBoard = trackPage ?: s.trackBoard,
-                    everLoaded = true,
-                    isRefreshing = false,
-                    visibleBoard = if (!incrementSwitch) {
-                        Triple(next.tabIndex, next.selectedTrack, next.selectedVersion)
-                    } else {
-                        s.visibleBoard
-                    },
-                    scrollResetSeq = if (resetScroll) s.scrollResetSeq + 1 else s.scrollResetSeq,
-                )
+                _uiState.update { s ->
+                    if (s.filterEpoch != next.filterEpoch) return@update s
+                    s.copy(
+                        points = if (pointsPage != null && pointsPage.ok) pointsPage.entries else s.points,
+                        pointsTotal = if (pointsPage != null && pointsPage.ok) pointsPage.total else s.pointsTotal,
+                        trackBoard = trackPage ?: s.trackBoard,
+                        everLoaded = true,
+                        isRefreshing = false,
+                        visibleBoard = if (!incrementSwitch) {
+                            Triple(next.tabIndex, next.selectedTrack, next.selectedVersion)
+                        } else {
+                            s.visibleBoard
+                        },
+                        scrollResetSeq = if (resetScroll) s.scrollResetSeq + 1 else s.scrollResetSeq,
+                    )
+                }
+            } finally {
+                _uiState.update { s ->
+                    if (s.filterEpoch == next.filterEpoch && s.isRefreshing) s.copy(isRefreshing = false) else s
+                }
             }
         }
     }

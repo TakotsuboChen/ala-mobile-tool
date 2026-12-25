@@ -86,7 +86,16 @@ class ConfigActivity : ComponentActivity() {
             var resumeTick by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeTick++
+                    when (event) {
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                            resumeTick++
+                            tools.alamobile.mod.net.ResilientHttp.onAppResumed()
+                        }
+                        androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                            tools.alamobile.mod.net.ResilientHttp.onAppBackgrounded()
+                        }
+                        else -> Unit
+                    }
                 }
                 val owner = this@ConfigActivity
                 owner.lifecycle.addObserver(observer)

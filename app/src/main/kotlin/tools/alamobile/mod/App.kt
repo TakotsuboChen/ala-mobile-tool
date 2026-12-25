@@ -98,6 +98,7 @@ class App : Application() {
         tools.alamobile.mod.util.Logger.init(this, isModuleProcess = true)
         tools.alamobile.mod.util.EnvInfo.log(this, isModuleProcess = true)
         tools.alamobile.mod.util.CrashCatcher.install(this)
+        tools.alamobile.mod.net.ResilientHttp.installNetworkMonitor(this)
         try {
             val settings = ModConfig.read(this)
             PaddockClient.init(this, settings.paddockServer.takeIf { it.isNotBlank() })

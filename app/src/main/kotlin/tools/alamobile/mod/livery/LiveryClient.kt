@@ -5,21 +5,20 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.core.content.edit
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import tools.alamobile.mod.PaddockClient
 import tools.alamobile.mod.config.CrossPkgMailbox
+import tools.alamobile.mod.net.ResilientHttp
 import tools.alamobile.mod.util.Logger
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
@@ -27,7 +26,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -49,40 +47,6 @@ object LiveryClient {
     private const val CDN_MIN_SPEED_BYTES_PER_SEC = 100_000L
     private const val CDN_PREVIEW_STALL_CHECK_AFTER_MS = 4_000L
     private const val CDN_PREVIEW_MIN_SPEED_BYTES_PER_SEC = 32_768L
-
-    private val client: OkHttpClient by lazy {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 12
-        }
-        OkHttpClient.Builder()
-            .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(90, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .build()
-    }
-
-    /** 专用于 CDN .aliv 拉取的短超时客户端：若边缘节点建连/回源卡死，快速失败切换保底源流。 */
-    private val cdnBlobClient: OkHttpClient by lazy {
-        client.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
-    }
-
-    /** 专用于 CDN 256px 预览缩略图的极短超时客户端，确保慢/失效边缘节点快速回落源站热镜像。 */
-    private val cdnPreviewClient: OkHttpClient by lazy {
-        client.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .build()
-    }
 
     private val prefetchExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "livery-prefetch").apply { isDaemon = true }
@@ -182,7 +146,7 @@ object LiveryClient {
         urlOrPath: String,
         withAuth: Boolean,
         enableStallGuard: Boolean,
-        httpClient: OkHttpClient = if (enableStallGuard) cdnBlobClient else client,
+        httpClient: ResilientHttp.RotatableClient = if (enableStallGuard) ResilientHttp.cdnBlob else ResilientHttp.transfer,
         stallCheckMsOverride: Long? = null,
         stallMinBpsOverride: Long? = null,
     ): ByteArray? {
@@ -193,13 +157,24 @@ object LiveryClient {
             val tok = token() ?: return null
             b.header("Authorization", "Bearer $tok")
         }
-        val call = httpClient.newCall(b.build())
+        val req = b.build()
+        if (!enableStallGuard) {
+            return try {
+                httpClient.execute(req, retryOnIoError = true).use { resp ->
+                    if (!resp.isSuccessful) return null
+                    resp.body?.bytes()
+                }
+            } catch (e: Throwable) {
+                Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
+                null
+            }
+        }
+        val call = httpClient.client().newCall(req)
         return try {
             val startNs = System.nanoTime()
             call.execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
-                if (!enableStallGuard) return body.bytes()
 
                 val checkAfterMs = stallCheckMsOverride ?: cdnStallCheckAfterMsForTest ?: CDN_STALL_CHECK_AFTER_MS
                 val minBps = stallMinBpsOverride ?: cdnMinSpeedBpsForTest ?: CDN_MIN_SPEED_BYTES_PER_SEC
@@ -220,6 +195,12 @@ object LiveryClient {
                 }
                 out.toByteArray()
             }
+        } catch (e: IOException) {
+            if (!call.isCanceled()) {
+                httpClient.rotatePool("cdn_io:${e.javaClass.simpleName}:${req.url.host}")
+            }
+            Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
+            null
         } catch (e: Throwable) {
             Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
             null
@@ -239,7 +220,7 @@ object LiveryClient {
                 urlOrPath = candidate,
                 withAuth = requiresAuth && !isExternalCdn,
                 enableStallGuard = useFastGuard,
-                httpClient = if (useFastGuard) cdnPreviewClient else client,
+                httpClient = if (useFastGuard) ResilientHttp.cdnPreview else ResilientHttp.transfer,
                 stallCheckMsOverride = if (useFastGuard) (cdnStallCheckAfterMsForTest ?: CDN_PREVIEW_STALL_CHECK_AFTER_MS) else null,
                 stallMinBpsOverride = if (useFastGuard) (cdnMinSpeedBpsForTest ?: CDN_PREVIEW_MIN_SPEED_BYTES_PER_SEC) else null,
             )
@@ -335,7 +316,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .get()
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.api.execute(req, retryOnIoError = true).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     Result.Err(jsonErr(resp.code, raw), resp.code)
@@ -349,7 +330,7 @@ object LiveryClient {
         }
     }
 
-    private fun jsonPost(path: String, body: JSONObject): Result<JSONObject> {
+    private fun jsonPost(path: String, body: JSONObject, retryOnIoError: Boolean = false): Result<JSONObject> {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
         return try {
             val rb = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -358,7 +339,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .post(rb)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.api.execute(req, retryOnIoError = retryOnIoError).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     parseHttpError(resp.code, raw)
@@ -381,7 +362,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .patch(rb)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.api.execute(req, retryOnIoError = false).use { resp ->
                 if (!resp.isSuccessful) {
                     Result.Err(jsonErr(resp.code, resp.body?.string().orEmpty()), resp.code)
                 } else {
@@ -402,7 +383,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .delete()
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.api.execute(req, retryOnIoError = false).use { resp ->
                 if (!resp.isSuccessful) {
                     Result.Err(jsonErr(resp.code, resp.body?.string().orEmpty()), resp.code)
                 } else {
@@ -827,7 +808,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .get()
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.api.execute(req, retryOnIoError = true).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
                 val page = parseMarketPageJson(JSONObject(raw))
@@ -940,7 +921,7 @@ object LiveryClient {
             if (cached != null && cached.etag.isNotBlank()) {
                 reqB.header("If-None-Match", cached.etag)
             }
-            client.newCall(reqB.get().build()).execute().use { resp ->
+            ResilientHttp.api.execute(reqB.get().build(), retryOnIoError = true).use { resp ->
                 if (resp.code == 304 && cached != null) {
                     packDetailMemCache.put(packId, cached.copy(fetchedAtMs = System.currentTimeMillis()))
                     if (context != null) {
@@ -1243,7 +1224,7 @@ object LiveryClient {
         val local = LiveryStore.loadDownloads(context)
         if (local.isEmpty()) return Result.Ok(Unit)
         val ids = JSONArray().apply { local.forEach { put(it.packId) } }
-        return when (val r = jsonPost("/v1/liveries/downloads/check-updates", JSONObject().put("pack_ids", ids))) {
+        return when (val r = jsonPost("/v1/liveries/downloads/check-updates", JSONObject().put("pack_ids", ids), retryOnIoError = true)) {
             is Result.Err -> r
             is Result.Ok -> {
                 val arr = r.data.optJSONArray("packs") ?: JSONArray()
@@ -1332,7 +1313,7 @@ object LiveryClient {
         val tok = token() ?: return Result.Err("请先登录围场账号", 401)
         return try {
             val req = Request.Builder().url(ub.build()).header("Authorization", "Bearer $tok").get().build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.api.execute(req, retryOnIoError = true).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) return Result.Err(jsonErr(resp.code, raw), resp.code)
                 val o = JSONObject(raw)
@@ -1483,7 +1464,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .post(mp)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.transfer.execute(req, retryOnIoError = false).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) Result.Err(jsonErr(resp.code, raw), resp.code)
                 else Result.Ok(JSONObject(raw).optString("preview_url", ""))
@@ -1585,7 +1566,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .post(mp)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.transfer.execute(req, retryOnIoError = false).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     Result.Err(jsonErr(resp.code, raw), resp.code)
@@ -1799,7 +1780,7 @@ object LiveryClient {
             if (!forceRefresh && prevETag.isNotBlank() && prevList != null) {
                 reqB.header("If-None-Match", prevETag)
             }
-            client.newCall(reqB.get().build()).execute().use { resp ->
+            ResilientHttp.api.execute(reqB.get().build(), retryOnIoError = true).use { resp ->
                 if (resp.code == 304 && prevList != null) {
                     return Result.Ok(prevList)
                 }
@@ -2102,7 +2083,7 @@ object LiveryClient {
                 .header("Authorization", "Bearer $tok")
                 .post(mp)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            ResilientHttp.transfer.execute(req, retryOnIoError = false).use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     parseHttpError(resp.code, raw)

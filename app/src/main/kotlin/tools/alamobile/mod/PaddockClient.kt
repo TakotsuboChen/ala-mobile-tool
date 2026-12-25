@@ -7,13 +7,15 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.charset.StandardCharsets
 import tools.alamobile.mod.config.CrossPkgMailbox
+import tools.alamobile.mod.net.ResilientHttp
 import tools.alamobile.mod.util.Logger
 
 /**
@@ -55,8 +57,7 @@ object PaddockClient {
     private const val GATE_CACHE_KEY = "token"
     private const val QUEUE_TTL_MS = 30L * 24 * 3600 * 1000
     private const val RETRY_RESTORE_INTERVAL_MS = 60_000L
-    private const val CONNECT_TIMEOUT = 8000
-    private const val READ_TIMEOUT = 10_000
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     /** 待传队列上限——防刷圈异常时无限膨胀 */
     private const val QUEUE_MAX = 200
@@ -1452,21 +1453,13 @@ object PaddockClient {
     fun uploadAvatar(bytes: ByteArray, contentType: String): String? {
         val token = authToken ?: return "未登录"
         return try {
-            val conn = (URL("$serverBase/v1/me/avatar").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = CONNECT_TIMEOUT
-                readTimeout = 30_000   // 图片上传放宽
-                doOutput = true
-                setRequestProperty("Content-Type", contentType)
-                setRequestProperty("Authorization", "Bearer $token")
-                setFixedLengthStreamingMode(bytes.size)
-            }
-            try {
-                conn.outputStream.use { it.write(bytes) }
-                val code = conn.responseCode
-                if (code == 200) null else errText(code, conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "")
-            } finally {
-                conn.disconnect()
+            val req = Request.Builder()
+                .url("$serverBase/v1/me/avatar")
+                .header("Authorization", "Bearer $token")
+                .post(bytes.toRequestBody(contentType.toMediaTypeOrNull()))
+                .build()
+            ResilientHttp.transfer.execute(req, retryOnIoError = false).use { resp ->
+                if (resp.code == 200) null else errText(resp.code, resp.body?.string().orEmpty())
             }
         } catch (e: Throwable) {
             "网络错误: ${e.message}"
@@ -1589,16 +1582,11 @@ object PaddockClient {
         Logger.log(Log.INFO, TAG, "fetchAvatar: MISS, downloading $cacheKey")
         // 网络 → 解码降采样 → 压缩落盘 → 回填内存
         val bmp = try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT
-                readTimeout = READ_TIMEOUT
-            }
-            val decoded = try {
-                if (conn.responseCode != 200) return null
-                conn.inputStream.use { decodeAvatarScaled(it.readBytes()) }
-            } finally {
-                conn.disconnect()
+            val req = Request.Builder().url(url).get().build()
+            val decoded = ResilientHttp.api.execute(req, retryOnIoError = true).use { resp ->
+                if (resp.code != 200) return null
+                val bytes = resp.body?.bytes() ?: return null
+                decodeAvatarScaled(bytes)
             }
             decoded ?: return null
         } catch (e: Throwable) {
@@ -1706,19 +1694,13 @@ object PaddockClient {
     }
 
     private fun getJson(url: String, token: String? = null): Pair<Int, String> {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT
-            readTimeout = READ_TIMEOUT
-            if (token != null) setRequestProperty("Authorization", "Bearer $token")
-        }
-        return try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
-            Pair(code, text)
-        } finally {
-            conn.disconnect()
+        val req = Request.Builder()
+            .url(url)
+            .apply { if (token != null) header("Authorization", "Bearer $token") }
+            .get()
+            .build()
+        return ResilientHttp.api.execute(req, retryOnIoError = true).use { resp ->
+            Pair(resp.code, resp.body?.string().orEmpty())
         }
     }
 
@@ -1726,57 +1708,31 @@ object PaddockClient {
         try { JSONObject(resp).optString("error", "HTTP $code") } catch (e: Throwable) { "HTTP $code" }
 
     /**
-     * 极简 HTTPS POST（HttpURLConnection，避 OkHttp 依赖膨胀）。
-     * 返回 (status, body)。任何 IO 异常向上抛（调用方决定入队/丢弃）。
+     * HTTPS POST（走 [ResilientHttp.api]，统一短保活池 + HTTP/2 PING 心跳 + 超时轮换池）。
+     * 返回 (status, body)。任何 IO 异常向上抛（调用方决定入队/丢弃），非幂等写请求不盲重试。
      */
     private fun postJson(url: String, body: JSONObject, token: String?): Pair<Int, String> {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT
-            readTimeout = READ_TIMEOUT
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (token != null) setRequestProperty("Authorization", "Bearer $token")
-        }
-        try {
-            conn.outputStream.use { os ->
-                os.write(body.toString().toByteArray(StandardCharsets.UTF_8))
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
-            return Pair(code, if (code in 200..299 && text.isEmpty()) "{}" else text)
-        } finally {
-            conn.disconnect()
+        val req = Request.Builder()
+            .url(url)
+            .apply { if (token != null) header("Authorization", "Bearer $token") }
+            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return ResilientHttp.api.execute(req, retryOnIoError = false).use { resp ->
+            val text = resp.body?.string().orEmpty()
+            Pair(resp.code, if (resp.code in 200..299 && text.isEmpty()) "{}" else text)
         }
     }
 
-    /**
-     * 极简 HTTPS PUT（与 [postJson] 同构，只差 requestMethod）。
-     *
-     * 为什么不复用 postJson 加参数：两者语义不同（POST = 创建、PUT = 覆盖），
-     * 混成一个带 `method` 参数的方法会让调用点看不出语义；复制这 20 行
-     * 比引入一个"看参数才知道是什么请求"的入口更清楚。
-     */
+    /** HTTPS PUT（与 [postJson] 同构，非幂等改名操作不盲重试，失败仅轮换连接池）。 */
     private fun putJson(url: String, body: JSONObject, token: String?): Pair<Int, String> {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "PUT"
-            connectTimeout = CONNECT_TIMEOUT
-            readTimeout = READ_TIMEOUT
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (token != null) setRequestProperty("Authorization", "Bearer $token")
-        }
-        try {
-            conn.outputStream.use { os ->
-                os.write(body.toString().toByteArray(StandardCharsets.UTF_8))
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
-            return Pair(code, if (code in 200..299 && text.isEmpty()) "{}" else text)
-        } finally {
-            conn.disconnect()
+        val req = Request.Builder()
+            .url(url)
+            .apply { if (token != null) header("Authorization", "Bearer $token") }
+            .put(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return ResilientHttp.api.execute(req, retryOnIoError = false).use { resp ->
+            val text = resp.body?.string().orEmpty()
+            Pair(resp.code, if (resp.code in 200..299 && text.isEmpty()) "{}" else text)
         }
     }
 }

@@ -3,11 +3,9 @@ package tools.alamobile.mod.update
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
+import tools.alamobile.mod.net.ResilientHttp
 import java.io.File
-import java.net.ProxySelector
-import java.util.concurrent.TimeUnit
 
 /**
  * APK 下载进度回调。
@@ -61,14 +59,6 @@ object UpdateDownloader {
         "https://ghproxy.com/",
     )
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        // 显式走系统代理：OkHttp 默认不配 ProxySelector 时，在 Clash/Surge TUN
-        // 模式下可能绕过系统代理，导致"挂全局梯子也下不动"。
-        .proxySelector(ProxySelector.getDefault())
-        .build()
-
     /**
      * 下载 APK。
      *
@@ -113,7 +103,7 @@ object UpdateDownloader {
         callback: DownloadCallback
     ) {
         val request = Request.Builder().url(url).build()
-        client.newCall(request).execute().use { response ->
+        ResilientHttp.updateDownload.execute(request, retryOnIoError = false).use { response ->
             if (!response.isSuccessful) {
                 throw Exception("HTTP ${response.code}")
             }
