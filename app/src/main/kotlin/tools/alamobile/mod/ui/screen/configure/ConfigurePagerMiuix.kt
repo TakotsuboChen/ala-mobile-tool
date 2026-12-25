@@ -94,6 +94,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import tools.alamobile.mod.config.ModConfig
 import tools.alamobile.mod.ui.MarkdownText
 import tools.alamobile.mod.ui.FrameRateIcon
+import tools.alamobile.mod.ui.JoystickIcon
 import tools.alamobile.mod.ui.MiscIcon
 import tools.alamobile.mod.ui.OverlayIcon
 import tools.alamobile.mod.ui.ResponseCurveIcon
@@ -105,7 +106,6 @@ import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.GlassBackIconButton
 import tools.alamobile.mod.ui.util.LocalGestureDirectionLock
 import tools.alamobile.mod.ui.util.blockScrollAxis
-import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.ui.util.overScrollTopAppBar
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import tools.alamobile.mod.ui.viewmodel.ConfigUiState
@@ -125,7 +125,6 @@ import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 /**
@@ -184,52 +183,25 @@ fun ConfigurePagerMiuix(
                 overscrollEffect = null,
             ) {
                 item {
-                    val isTablet = isTabletContainer()
                     val hubEntries = listOf(
                         ConfigureHubEntry(ToggleSettingsIcon, "常规") { navigator.push(Route.ConfigureGeneral) },
                         ConfigureHubEntry(OverlayIcon, "叠加层") { navigator.push(Route.ConfigureOverlay) },
-                        ConfigureHubEntry(SteeringWheelIcon, "操控") { navigator.push(Route.ConfigureControls) },
+                        ConfigureHubEntry(JoystickIcon, "操控") { navigator.push(Route.ConfigureControls) },
                         ConfigureHubEntry(ResponseCurveIcon, "响应曲线") { navigator.push(Route.ConfigureCurves) },
                         ConfigureHubEntry(Icons.Rounded.Palette, "涂装", liveryBadges.totalMine) { navigator.push(Route.Livery) },
                         ConfigureHubEntry(MiscIcon, "杂项") { navigator.push(Route.ConfigureMisc) },
                     )
                     Column(
                         modifier = Modifier.padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (isTablet) {
-                            // 平板保持原有单列行式入口卡片。
-                            hubEntries.forEach { entry ->
-                                ConfigureHubCard(
-                                    icon = entry.icon,
-                                    title = entry.title,
-                                    badgeCount = entry.badgeCount,
-                                    square = false,
-                                    onClick = entry.onClick,
-                                )
-                                Spacer(Modifier.height(12.dp))
-                            }
-                        } else {
-                            // 手机：正方形两列入口卡片（图标 + 标题居中）。
-                            hubEntries.chunked(2).forEach { row ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    row.forEach { entry ->
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            ConfigureHubCard(
-                                                icon = entry.icon,
-                                                title = entry.title,
-                                                badgeCount = entry.badgeCount,
-                                                square = true,
-                                                onClick = entry.onClick,
-                                            )
-                                        }
-                                    }
-                                    if (row.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                                Spacer(Modifier.height(12.dp))
-                            }
+                        hubEntries.forEach { entry ->
+                            ConfigureHubCard(
+                                icon = entry.icon,
+                                title = entry.title,
+                                badgeCount = entry.badgeCount,
+                                onClick = entry.onClick,
+                            )
                         }
                     }
                 }
@@ -253,80 +225,33 @@ private data class ConfigureHubEntry(
     val onClick: () -> Unit,
 )
 
-/**
- * Hub 入口卡片。
- * - 平板（[square] = false）：Card 包裹的 ArrowPreference（标题 + 图标 + 右侧箭头 + 点击），单列。
- * - 手机（[square] = true）：正方形卡片，图标与标题居中（两列网格；2026-12-24 用户定案）。
- */
+/** Hub 入口卡片：Card 包裹的 ArrowPreference（标题 + 图标 + 右侧箭头 + 点击），单列列表形式。 */
 @Composable
 private fun ConfigureHubCard(
     icon: ImageVector,
     title: String,
     badgeCount: Int = 0,
-    square: Boolean = false,
     onClick: () -> Unit,
 ) {
-    if (square) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f),
-            pressFeedbackType = PressFeedbackType.Sink,
-            onClick = onClick,
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        modifier = Modifier.size(40.dp),
-                        contentDescription = null,
-                        tint = colorScheme.onBackground,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    top.yukonga.miuix.kmp.basic.Text(
-                        text = title,
-                        fontSize = MiuixTheme.textStyles.headline1.fontSize,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                        color = colorScheme.onBackground,
-                        maxLines = 2,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    )
-                }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        ArrowPreference(
+            title = title,
+            modifier = Modifier.heightIn(min = CONFIGURE_HUB_CARD_MIN_HEIGHT),
+            startAction = {
+                Icon(
+                    imageVector = icon,
+                    modifier = Modifier.padding(end = 6.dp),
+                    contentDescription = null,
+                    tint = colorScheme.onBackground,
+                )
+            },
+            endActions = {
                 if (badgeCount > 0) {
-                    Box(modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)) {
-                        tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = badgeCount)
-                    }
+                    tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = badgeCount)
                 }
-            }
-        }
-    } else {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            ArrowPreference(
-                title = title,
-                modifier = Modifier.heightIn(min = CONFIGURE_HUB_CARD_MIN_HEIGHT),
-                startAction = {
-                    Icon(
-                        imageVector = icon,
-                        modifier = Modifier.padding(end = 6.dp),
-                        contentDescription = null,
-                        tint = colorScheme.onBackground,
-                    )
-                },
-                endActions = {
-                    if (badgeCount > 0) {
-                        tools.alamobile.mod.ui.screen.livery.LiveryNumericBadge(count = badgeCount)
-                    }
-                },
-                onClick = onClick,
-            )
-        }
+            },
+            onClick = onClick,
+        )
     }
 }
 
@@ -1173,34 +1098,42 @@ fun ConfigureOverlayScreen(
                 }
             }
 
-            // ── Overlay 视觉属性（所有踏板模式通用）──
-            SliderPreference(
-                title = "控件透明度",
-                summary = "整个控件的透明度",
-                value = uiState.overlayAlpha,
-                onValueChange = actions::setOverlayAlpha,
-                valueRange = 0f..1f,
-                displayFormat = { String.format("%.0f%%", it * 100) },
-                icon = Icons.Rounded.Opacity
-            )
-            SliderPreference(
-                title = "边框粗细",
-                summary = "控件边框宽度，0 表示不显示边框",
-                value = uiState.overlayBorderWidth,
-                onValueChange = actions::setOverlayBorderWidth,
-                valueRange = 0f..10f,
-                displayFormat = { String.format("%.1f dp", it) },
-                icon = Icons.Rounded.BorderOuter
-            )
-            SliderPreference(
-                title = "边框圆角",
-                summary = "圆角半径 = 比例 × 短边/2，0% 时为直角",
-                value = uiState.overlayCornerRadius,
-                onValueChange = actions::setOverlayCornerRadius,
-                valueRange = 0f..1f,
-                displayFormat = { String.format("%.0f%%", it * 100) },
-                icon = Icons.Rounded.RoundedCorner
-            )
+            // ── Overlay 视觉属性（仅在线性踏板开启时展开，关闭时折叠）──
+            AnimatedVisibility(
+                visible = uiState.pedalMode != ModConfig.PedalMode.OFF,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    SliderPreference(
+                        title = "控件透明度",
+                        summary = "整个控件的透明度",
+                        value = uiState.overlayAlpha,
+                        onValueChange = actions::setOverlayAlpha,
+                        valueRange = 0f..1f,
+                        displayFormat = { String.format("%.0f%%", it * 100) },
+                        icon = Icons.Rounded.Opacity
+                    )
+                    SliderPreference(
+                        title = "边框粗细",
+                        summary = "控件边框宽度，0 表示不显示边框",
+                        value = uiState.overlayBorderWidth,
+                        onValueChange = actions::setOverlayBorderWidth,
+                        valueRange = 0f..10f,
+                        displayFormat = { String.format("%.1f dp", it) },
+                        icon = Icons.Rounded.BorderOuter
+                    )
+                    SliderPreference(
+                        title = "边框圆角",
+                        summary = "圆角半径 = 比例 × 短边/2，0% 时为直角",
+                        value = uiState.overlayCornerRadius,
+                        onValueChange = actions::setOverlayCornerRadius,
+                        valueRange = 0f..1f,
+                        displayFormat = { String.format("%.0f%%", it * 100) },
+                        icon = Icons.Rounded.RoundedCorner
+                    )
+                }
+            }
             // TC/ABS 介入指示灯——Overlay 控件区最后一项。
             // 开关只控制 Java 层 view 创建，广播重建即生效。
             SwitchPreference(

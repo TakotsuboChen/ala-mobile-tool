@@ -612,3 +612,18 @@ val ToggleSettingsIcon: ImageVector = svgIconMulti(
     viewportOriginX = 6.75f,
     viewportOriginY = 5f
 )
+
+// ── 「操控」入口卡 icon：街机摇杆（D:\Downloads\Arcade Joystick.svg，Material Symbols joystick）──
+// 原始 viewBox="0 0 24 24"，实测像素外接盒为 x=[3,21] y=[1,22]（18×21）。
+// 同页其他自定义入口图标均按外接盒裁满 24dp，此处将 viewport 裁切至 21×21（origin 1.5, 1）
+// 以 1:1 等比撑满 24dp 高度并保持 24dp 居中宽度，避免视觉偏小或标题左对齐错位。
+val JoystickIcon: ImageVector = svgIconMulti(
+    "JoystickIcon", 21f, 21f,
+    listOf(
+        SvgPath(
+            d = "M6.8,13L12,16l5.2-3L13,10.58V14H11V10.58L6.8,13ZM11,8.27V7.85Q9.9,7.52 9.2,6.61T8.5,4.5q0-1.45 1.03-2.48T12,1t2.48,1.02T15.5,4.5q0,1.2-0.7,2.11Q14.1,7.52 13,7.85V8.27l7,4.03q0.48,0.28 0.74,0.74T21,14.05v1.9q0,0.55-0.26,1.01Q20.48,17.43 20,17.7l-7,4.03Q12.53,22 12,22t-1-0.27L4,17.7q-0.47-0.27-0.74-0.74T3,15.95v-1.9q0-0.55 0.26-1.01T4,12.3l7-4.03Zm0,9.45L5,14.27v1.68L12,20l7-4.05V14.27l-6,3.45Q12.53,18 12,18t-1-0.27ZM13.06,5.56Q13.5,5.13 13.5,4.5T13.06,3.44T12,3T10.94,3.44T10.5,4.5t0.44,1.06T12,6t1.06-0.44ZM12,20Z",
+        ),
+    ),
+    viewportOriginX = 1.5f,
+    viewportOriginY = 1f,
+)
