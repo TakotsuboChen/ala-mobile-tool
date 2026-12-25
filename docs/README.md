@@ -185,6 +185,7 @@
 | [`notes/TELEGRAM_BOT.md`](notes/TELEGRAM_BOT.md) | 活跃 | **服务端 Telegram Bot 接入**：规则引擎单一共享（`bot_core`）、平台差异三处收敛、entities 渲染、代理与隐私模式约束 |
 | [`notes/FPS_UNLOCK.md`](notes/FPS_UNLOCK.md) | 活跃 | **强制全局 120 FPS**：引擎三档硬编码（30/60/120）、移动端 UI 只给 30/60、ICall thunk 的 proxy 写法、切存档污染风险与「改入参不写字段」的取舍 |
 | [`notes/PADDOCK_UI_NOTES.md`](notes/PADDOCK_UI_NOTES.md) | 活跃 | **围场 UI 实现笔记**：导航栈重复 push 致 `pop()` 失效、`optString` 把 JSON null 变 `"null"` 的假网络错误、头像页成功即退出 |
+| [`notes/RESILIENT_HTTP_NOTES.md`](notes/RESILIENT_HTTP_NOTES.md) | 活跃 | **全局抗 TCP 半开黑洞网络层（`ResilientHttp`）**：`MEIZU_20` `ss -tinp` HTTP/2 黑洞实证、40s 短保活 + 15s PING + 原子轮换 `ConnectionPool` + 幂等单次透明重试 + `NetworkCallback`/前台恢复清池，全模块统一替换裸 OkHttp 与 `HttpURLConnection` |
 | [`notes/BUILD_PERFORMANCE.md`](notes/BUILD_PERFORMANCE.md) | 活跃 | **构建性能优化**：`buildConfigField` 时间戳摧毁增量链（52s→1s）、R8 的 50~73s 是单线程全程序分析物理下限、dev/staging 变体分层、`build/` 误删 31GB 的风险与修复 |
 | [`notes/MIUIX_095_UPGRADE.md`](notes/MIUIX_095_UPGRADE.md) | 活跃 | **MIUIX 0.9.5-rc06 / miuix-nav 升级笔记**：工具链全量对齐（Gradle 9.9.3/AGP 9.5.3/Kotlin 2.5.0/compileSdk 37.2/JVM 21）、`GlassTopAppBar` + 标准 `GlassNavigationBar` 定案、`Route` `@Serializable` 崩溃、顶栏穿透修复与已否决的 iOS 液态玻璃方案 |
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
