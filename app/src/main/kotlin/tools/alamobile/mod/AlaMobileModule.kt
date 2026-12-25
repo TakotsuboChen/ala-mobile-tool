@@ -585,18 +585,11 @@ class AlaMobileModule : XposedModule() {
         // 生效（`setHidePedalsEnabled=false`），随后 15s 块用旧快照调
         // `initHidePedals(true)` 把它盖回 true，用户看到的就是"关了还是隐藏"。
         //
-        // ⚠️ enableUnlock 兜底：settings==null（context 还没可用，NPatch 下
-        // onPackageReady 早期常 context=null）时默认 true，不默认 false。
-        // 根因：NPatch 启动慢，context 要 15s 才可用，但 BillingManager.Awake()
-        // 在 ~2s 触发。如果默认 false，早期 unlock hooks 被跳过，hook_awake
-        // 赶不上 Awake，native 主动注入 OnAlreadyOwned 的窗口被错过。vivo 等
-        // 设备上游戏不主动调 Java checkOwned，只有 native 主动注入能解锁——
-        // 错过 Awake = 解锁失败。
-        // 配套 ModConfig.readFromTargetProcess 的 remoteJson==null fallback（强制
-        // enableUnlock=true），两条路径一致：配置读不到时默认开 unlock。
-        // 用户若真不想解锁，关掉开关 + 游戏在跑时改配置让广播写 local 即可覆盖
-        // （广播路径 settings 非空，enableUnlock 按用户值走）。
-        val enableUnlock = settings?.enableUnlock ?: true
+        // ⚠️ enableUnlock：引用 ModConfig.DEFAULT_ENABLE_UNLOCK 单一事实源（2026-12-26 起
+        // 默认开启；若用户显式关闭则严格遵循配置）。
+        // 同步到 BillingHook.unlockEnabled，使 Java 辅助路径受同一开关门控。
+        val enableUnlock = settings?.enableUnlock ?: ModConfig.DEFAULT_ENABLE_UNLOCK
+        BillingHook.unlockEnabled = enableUnlock
         // V10 引擎声浪开关：早期路径 ~2s 的开场动画就要用，必须在此派生。
         // 兜底取 public 默认常量（与 Defaults 单一事实源，见 ModConfig）。
         val enableV10Sound = settings?.enableV10Sound ?: ModConfig.DEFAULT_ENABLE_V10_SOUND
@@ -975,6 +968,8 @@ class AlaMobileModule : XposedModule() {
         val hidePhotoModeLogo = liveSettings?.hidePhotoModeLogo ?: ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
         val enableManualShift = liveSettings?.enableManualShift ?: false
         val disableAutoGear = enableManualShift
+        val liveEnableUnlock = liveSettings?.enableUnlock ?: enableUnlock
+        BillingHook.unlockEnabled = liveEnableUnlock
         val enableTc = liveSettings?.enableTc ?: true
         val enableAbs = liveSettings?.enableAbs ?: true
         val (tcMix, tcEps, tcMinspd) = if (liveSettings != null) {
@@ -1014,7 +1009,7 @@ class AlaMobileModule : XposedModule() {
                         enableControlReplacement = enableControlReplacement,
                         enableAutoDRS = enableAutoDrs,
                         disableAutoGear = disableAutoGear,
-                        enableUnlock = enableUnlock,
+                        enableUnlock = liveEnableUnlock,
                         enableTc = enableTc,
                         enableAbs = enableAbs
                     )
@@ -1195,10 +1190,13 @@ class AlaMobileModule : XposedModule() {
                     val hasForceUnlockOffsets =
                         OffsetTable.BILLING_MANAGER_GET_INSTANCE != 0L &&
                             OffsetTable.BILLING_MANAGER_SET_UNLOCKED != 0L
-                    if (enableUnlock && hasForceUnlockOffsets) {
+                    if (liveEnableUnlock && hasForceUnlockOffsets) {
                         val unlocked = NativeBridge.forceUnlockNow()
+                        if (unlocked) {
+                            ConfigReceiver.markUnlockApplied()
+                        }
                         logX(Log.INFO, TAG, "15s delay: forceUnlockNow returned $unlocked")
-                    } else if (enableUnlock) {
+                    } else if (liveEnableUnlock) {
                         logX(Log.WARN, TAG, "15s delay: billing offsets unset for 200155, skipping forceUnlockNow")
                     } else {
                         logX(Log.INFO, TAG, "15s delay: enableUnlock=false, skipping forceUnlockNow")

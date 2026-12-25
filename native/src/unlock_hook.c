@@ -678,6 +678,26 @@ bool unlock_force_now(void) {
         return false;
     }
 
+    uintptr_t is_unlocked_off = g_config.billing_manager_is_unlocked_field_offset;
+    uintptr_t has_store_off = g_config.billing_manager_has_store_connection_field_offset;
+    uintptr_t has_check_off = g_config.billing_manager_has_completed_ownership_check_field_offset;
+    if (is_unlocked_off == 0) is_unlocked_off = 0x20;
+    if (has_store_off == 0) has_store_off = 0x21;
+    if (has_check_off == 0) has_check_off = 0x22;
+
+    bool *is_unlocked = (bool *)((uint8_t *)instance + is_unlocked_off);
+    bool *has_store_connection = (bool *)((uint8_t *)instance + has_store_off);
+    bool *has_completed_check = (bool *)((uint8_t *)instance + has_check_off);
+
+    // 若启动时 enableUnlock=false 跑过 preserve 模式，Awake(preserve) 可能已把
+    // 内存中的 IsUnlocked 预设为 true（仅防弹窗，未写 ObscuredPrefs("AnciTuttu")）。
+    // 热开启解锁时如果从未落盘解锁标记，先复位为 false 再调 SetUnlocked(true)，
+    // 防止 SetUnlocked 内部的 if (!IsUnlocked) 直接短路跳过持久化与 OnUnlockedChanged。
+    if (*is_unlocked && !has_unlocked_before()) {
+        LOGI("unlock_force_now: resetting pre-set IsUnlocked=true -> false before SetUnlocked(true)");
+        *is_unlocked = false;
+    }
+
     // 先调 SetUnlocked(true) 让它写 ObscuredPrefs("AnciTuttu") 并触发事件。
     uintptr_t set_unlocked_offset = g_config.billing_manager_set_unlocked_offset;
     if (set_unlocked_offset == 0) {
@@ -690,9 +710,6 @@ bool unlock_force_now(void) {
     LOGI("unlock_force_now: SetUnlocked called successfully");
 
     // 补设字段（幂等）
-    bool *is_unlocked = (bool *)((uint8_t *)instance + g_config.billing_manager_is_unlocked_field_offset);
-    bool *has_store_connection = (bool *)((uint8_t *)instance + g_config.billing_manager_has_store_connection_field_offset);
-    bool *has_completed_check = (bool *)((uint8_t *)instance + g_config.billing_manager_has_completed_ownership_check_field_offset);
     *is_unlocked = true;
     *has_store_connection = true;
     *has_completed_check = true;

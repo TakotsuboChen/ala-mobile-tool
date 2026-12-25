@@ -45,7 +45,7 @@ class PedalOverlayView(
         enableAutoDrs = true,
         disableAutoGear = false,
         enableManualShift = false,
-        enableUnlock = false,
+        enableUnlock = ModConfig.DEFAULT_ENABLE_UNLOCK,
         pedalDeadzone = 0.05f,
         pedalTransition = 0.5f,
         brakeTransition = 0.2f,

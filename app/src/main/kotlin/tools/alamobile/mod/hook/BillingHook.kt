@@ -17,6 +17,14 @@ object BillingHook {
 
     private const val TAG = "BillingHook"
 
+    /**
+     * 运行时开关（由 AlaMobileModule 启动读取 + ConfigReceiver 配置广播同步）。
+     * false 时 `checkOwned()` / `checkOwnedInternal()` 完整透传原版逻辑，不强行伪造
+     * `OnAlreadyOwned`，避免用户关闭「解锁付费内容」时仍被 Java 辅助路径劫持。
+     */
+    @Volatile
+    var unlockEnabled: Boolean = false
+
     fun install(xposedInterface: XposedInterface, packageLoadedParam: XposedModuleInterface.PackageLoadedParam) {
         // 辅助：通过 Logger 写 logcat + 文件（无条件开启），
         // 同时保留 xposedInterface.log() 写 NPatch 日志目录。
@@ -68,6 +76,9 @@ object BillingHook {
             log(android.util.Log.INFO, "checkOwned() method found: $checkOwnedMethod")
             xposedInterface.hook(checkOwnedMethod)
                 .intercept { chain ->
+                    if (!unlockEnabled) {
+                        return@intercept chain.proceed()
+                    }
                     log(android.util.Log.INFO, "checkOwned() intercepted, sending OnAlreadyOwned")
                     try {
                         sendUnityMessageMethod.invoke(null, "OnAlreadyOwned", "unlock_alamobile")
@@ -85,6 +96,9 @@ object BillingHook {
             log(android.util.Log.INFO, "checkOwnedInternal() method found: $checkOwnedInternalMethod")
             xposedInterface.hook(checkOwnedInternalMethod)
                 .intercept { chain ->
+                    if (!unlockEnabled) {
+                        return@intercept chain.proceed()
+                    }
                     log(android.util.Log.INFO, "checkOwnedInternal() intercepted, sending OnAlreadyOwned")
                     try {
                         sendUnityMessageMethod.invoke(null, "OnAlreadyOwned", "unlock_alamobile")

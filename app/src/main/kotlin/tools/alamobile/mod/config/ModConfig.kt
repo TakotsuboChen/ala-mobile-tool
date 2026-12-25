@@ -85,6 +85,8 @@ object ModConfig {
     val DEFAULT_HARDWARE_AA_MODE = HardwareAaMode.UNCHANGED
     /** 去除照相模式的 Logo 默认值：默认关闭。 */
     const val DEFAULT_HIDE_PHOTO_MODE_LOGO = false
+    /** 解锁付费内容默认值（2026-12-26 起默认开启，用户仍可在「配置 → 常规」手动关闭）。 */
+    const val DEFAULT_ENABLE_UNLOCK = true
 
     const val KEY_DISABLE_AUTO_GEAR = "disable_auto_gear"
     const val KEY_ENABLE_MANUAL_SHIFT = "enable_manual_shift"
@@ -851,7 +853,8 @@ object ModConfig {
         const val ENABLE_FORCE_120_FPS = DEFAULT_ENABLE_FORCE_120_FPS
         const val DISABLE_AUTO_GEAR = false
         const val ENABLE_MANUAL_SHIFT = false
-        const val ENABLE_UNLOCK = false
+        // 解锁付费内容：默认开启（用户 2026-12-26 定案，降低首次上手门槛；可在配置页手动关闭）。
+        const val ENABLE_UNLOCK = DEFAULT_ENABLE_UNLOCK
         // 原生 TC/ABS 默认开启。
         const val ENABLE_TC = true
         const val ENABLE_ABS = true
@@ -1631,15 +1634,23 @@ object ModConfig {
 
     /**
      * One-way migration: if the new `pedal_mode` key is present, use it.
-     * Otherwise derive from the legacy `enable_control_replacement` bool:
+     * Otherwise if the legacy `enable_control_replacement` key is explicitly present,
+     * derive from it:
      *   true  -> SINGLE (the legacy single-view default)
      *   false -> OFF
+     * If neither key is present (e.g. a partial local JSON written solely by
+     * `saveOverlayPosition` before the user ever saved settings in ConfigActivity),
+     * keep the current default (`Defaults.PEDAL_MODE`, i.e. DUAL) instead of
+     * silently downgrading to legacy SINGLE.
      */
     private fun migratePedalMode(json: JSONObject): PedalMode {
         val explicit = json.optString(KEY_PEDAL_MODE, "")
         if (explicit.isNotEmpty()) return PedalMode.from(explicit)
-        return if (json.optBoolean(KEY_LEGACY_ENABLE_CONTROL_REPLACEMENT, true)) PedalMode.SINGLE
-        else PedalMode.OFF
+        if (json.has(KEY_LEGACY_ENABLE_CONTROL_REPLACEMENT)) {
+            return if (json.optBoolean(KEY_LEGACY_ENABLE_CONTROL_REPLACEMENT, true)) PedalMode.SINGLE
+            else PedalMode.OFF
+        }
+        return Defaults.PEDAL_MODE
     }
 
     /**
