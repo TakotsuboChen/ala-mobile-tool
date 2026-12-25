@@ -15,7 +15,11 @@ extern "C" {
  * 中 `loadPlayerSettings()` 返回 false）才会新建 `settingsValues` 并调用
  * `GlobalVariables.initializeSettingValuesForOpenGl()`（或 Vulkan 版）灌入出厂默认值。
  * 这里 hook 这两个初始化函数：orig 跑完后把 `GlobalVariables.sV` 里指定的字段
- * 覆写为模块期望的默认值。**已有存档的用户完全不受影响**（那两个函数不会被调用）。
+ * 覆写为模块期望的默认值，并在 `PlayerPrefs` 尚未设置 `"SelFlag"` 时写入默认国家
+ * `"cn"`（中国，与游戏 `Resources/country` 中的全小写 `code` 一致）并立即 `Save()`，
+ * 避免新安装第一次进计时赛/限时挑战/多人起名时弹出国家选择窗。
+ * **已有存档的用户完全不受影响**（那两个初始化函数不会被调用，且写入前带
+ * `!PlayerPrefs.HasKey("SelFlag")` 保护）。
  *
  * 覆写字段（settingsValues 8.1.0 偏移，dump.cs）：
  *   0x10 _graphicsQuality      = 2 (High)       画质：高

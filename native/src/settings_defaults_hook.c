@@ -1,9 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // settings_defaults_hook.c — 游戏「新安装默认设置」覆写
 //
-// 原理与全部字段映射见 settings_defaults_hook.h 头注释。本文件只做两件事：
+// 原理与全部字段映射见 settings_defaults_hook.h 头注释。本文件做三件事：
 //   1. hook GlobalVariables.initializeSettingValuesForOpenGl / ForVulkan；
-//   2. orig 之后读 GlobalVariables.sV（静态字段）并覆写默认值。
+//   2. orig 之后读 GlobalVariables.sV（静态字段）并覆写默认值，并在
+//      !PlayerPrefs.HasKey("SelFlag") 时写入默认国家 "cn"（中国）+ Save()；
+//   3. hook MenuUIAnimator.ProcessAuthentication 抑制新安装首次 Sign in 弹窗。
 //
 // 为什么只改这两个函数（而不是 hook loadPlayerSettings 返回值）：
 //   `MenuUIAnimator.Awake`（0x1A8D178）与 `GlobalVariables.retrievePlayerSettings`
@@ -134,13 +136,17 @@ static void *find_il2cpp_export(uintptr_t base, const char *name) {
     return NULL;
 }
 
-// ── IL2CPP 静态字段读取（GlobalVariables.sV）──
+// ── IL2CPP 静态字段与方法调用（GlobalVariables.sV / UnityEngine.PlayerPrefs）──
 typedef void *(*il2cpp_domain_get_t)(void);
 typedef void **(*il2cpp_domain_get_assemblies_t)(void *domain, size_t *size);
 typedef void *(*il2cpp_assembly_get_image_t)(void *assembly);
 typedef void *(*il2cpp_class_from_name_t)(void *image, const char *ns, const char *name);
 typedef void *(*il2cpp_class_get_field_from_name_t)(void *klass, const char *name);
 typedef void (*il2cpp_field_static_get_value_t)(void *field, void *value);
+typedef void *(*il2cpp_class_get_method_from_name_t)(void *klass, const char *name, int argc);
+typedef void *(*il2cpp_runtime_invoke_t)(void *method, void *obj, void **params, void **exc);
+typedef void *(*il2cpp_string_new_t)(const char *str);
+typedef void *(*il2cpp_object_unbox_t)(void *obj);
 
 static il2cpp_domain_get_t g_domain_get = NULL;
 static il2cpp_domain_get_assemblies_t g_domain_get_assemblies = NULL;
@@ -148,9 +154,17 @@ static il2cpp_assembly_get_image_t g_assembly_get_image = NULL;
 static il2cpp_class_from_name_t g_class_from_name = NULL;
 static il2cpp_class_get_field_from_name_t g_class_get_field_from_name = NULL;
 static il2cpp_field_static_get_value_t g_field_static_get_value = NULL;
+static il2cpp_class_get_method_from_name_t g_class_get_method_from_name = NULL;
+static il2cpp_runtime_invoke_t g_runtime_invoke = NULL;
+static il2cpp_string_new_t g_string_new = NULL;
+static il2cpp_object_unbox_t g_object_unbox = NULL;
 
 static int g_api_resolved = 0;   // 0=未尝试 1=成功 2=失败（防每次重扫）
 static void *g_sv_field = NULL;  // GlobalVariables.sV 的 FieldInfo（缓存）
+static int g_pp_resolved = 0;    // 0=未尝试 1=成功 2=失败
+static void *g_pp_has_key = NULL;
+static void *g_pp_set_string = NULL;
+static void *g_pp_save = NULL;
 
 static int resolve_api(void) {
     if (g_api_resolved) return g_api_resolved == 1;
@@ -163,6 +177,10 @@ static int resolve_api(void) {
     g_class_from_name = (il2cpp_class_from_name_t) find_il2cpp_export(base, "il2cpp_class_from_name");
     g_class_get_field_from_name = (il2cpp_class_get_field_from_name_t) find_il2cpp_export(base, "il2cpp_class_get_field_from_name");
     g_field_static_get_value = (il2cpp_field_static_get_value_t) find_il2cpp_export(base, "il2cpp_field_static_get_value");
+    g_class_get_method_from_name = (il2cpp_class_get_method_from_name_t) find_il2cpp_export(base, "il2cpp_class_get_method_from_name");
+    g_runtime_invoke = (il2cpp_runtime_invoke_t) find_il2cpp_export(base, "il2cpp_runtime_invoke");
+    g_string_new = (il2cpp_string_new_t) find_il2cpp_export(base, "il2cpp_string_new");
+    g_object_unbox = (il2cpp_object_unbox_t) find_il2cpp_export(base, "il2cpp_object_unbox");
     if (!g_domain_get || !g_domain_get_assemblies || !g_assembly_get_image ||
         !g_class_from_name || !g_class_get_field_from_name || !g_field_static_get_value) {
         LOGE("settings_defaults: il2cpp exports missing");
@@ -170,6 +188,75 @@ static int resolve_api(void) {
     }
     g_api_resolved = 1;
     return 1;
+}
+
+static int resolve_player_prefs(void) {
+    if (g_pp_resolved) return g_pp_resolved == 1;
+    g_pp_resolved = 2;
+    if (!resolve_api() || !g_class_get_method_from_name || !g_runtime_invoke ||
+        !g_string_new || !g_object_unbox) {
+        NLOGW("settings_defaults: il2cpp invoke exports missing for PlayerPrefs");
+        return 0;
+    }
+    size_t n = 0;
+    void **asms = g_domain_get_assemblies(g_domain_get(), &n);
+    if (asms == NULL) return 0;
+    for (size_t i = 0; i < n; i++) {
+        void *image = g_assembly_get_image(asms[i]);
+        if (image == NULL) continue;
+        void *klass = g_class_from_name(image, "UnityEngine", "PlayerPrefs");
+        if (klass == NULL) continue;
+        g_pp_has_key = g_class_get_method_from_name(klass, "HasKey", 1);
+        g_pp_set_string = g_class_get_method_from_name(klass, "SetString", 2);
+        g_pp_save = g_class_get_method_from_name(klass, "Save", 0);
+        if (g_pp_has_key != NULL && g_pp_set_string != NULL) {
+            g_pp_resolved = 1;
+            LOGI("settings_defaults: PlayerPrefs methods resolved (hasKey=%p setString=%p save=%p)",
+                 g_pp_has_key, g_pp_set_string, g_pp_save);
+            return 1;
+        }
+    }
+    NLOGW("settings_defaults: UnityEngine.PlayerPrefs methods not found");
+    return 0;
+}
+
+// 新安装时默认选择中国（Resources/country 中 China 的 code 为全小写 "cn"）。
+// 仅在 PlayerPrefs 尚无 "SelFlag" 键时写入，避免覆盖已有选择。
+static void apply_default_country(void) {
+    if (!resolve_player_prefs()) return;
+    void *key = g_string_new("SelFlag");
+    if (key == NULL) return;
+
+    void *has_args[1] = { key };
+    void *exc = NULL;
+    void *ret = g_runtime_invoke(g_pp_has_key, NULL, has_args, &exc);
+    if (exc != NULL || ret == NULL) {
+        NLOGW("settings_defaults: PlayerPrefs.HasKey(SelFlag) failed (exc=%p ret=%p)", exc, ret);
+        return;
+    }
+    uint8_t has_key = *(uint8_t *) g_object_unbox(ret);
+    if (has_key != 0) {
+        LOGI("settings_defaults: PlayerPrefs SelFlag already set, keeping existing country");
+        return;
+    }
+
+    void *val = g_string_new("cn");
+    if (val == NULL) return;
+    void *set_args[2] = { key, val };
+    exc = NULL;
+    g_runtime_invoke(g_pp_set_string, NULL, set_args, &exc);
+    if (exc != NULL) {
+        NLOGW("settings_defaults: PlayerPrefs.SetString(SelFlag, cn) threw (exc=%p)", exc);
+        return;
+    }
+    if (g_pp_save != NULL) {
+        exc = NULL;
+        g_runtime_invoke(g_pp_save, NULL, NULL, &exc);
+        if (exc != NULL) {
+            NLOGW("settings_defaults: PlayerPrefs.Save() threw (exc=%p)", exc);
+        }
+    }
+    LOGI("settings_defaults: applied default country SelFlag=cn");
 }
 
 static void *resolve_sv_field(void) {
@@ -233,6 +320,7 @@ static void apply_defaults(void) {
     *(int32_t *) (p + OFF_CAMERA_TILT_ENABLED)   = 0;   // 摄像机跟随倾斜：不勾选
 
     LOGI("settings_defaults: applied custom new-install defaults to sV=%p", sv);
+    apply_default_country();
 }
 
 // GlobalVariables.initializeSettingValuesForOpenGl() / ForVulkan()
