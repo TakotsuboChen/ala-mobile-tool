@@ -1,7 +1,7 @@
 # 内置免管理器 NPatch 框架设计方案（游戏内置定制 Loader + 独立模块 App）
 
-> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 4` + `1.0.6 Beta 4 (106240)`） · 最后编纂：2026-12-20
-> 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 4`（内置免管理器 `NPatch 875` 零清单直载 + 离线全量最新 DLC 内置/清除联网检查/极速纯白冷启 + `Takotsubo.jks` 原签名覆盖升级）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`，已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器完全不可见）。
+> 状态：**活跃**（已上线：`Ala Mobile Pro 8.1.0 Fix 7` + `1.0.7 Beta 1 (107210)`） · 最后编纂：2026-12-26
+> 一句话结论：全面单轨化为 `Ala Mobile Pro 8.1.0 Fix 7`（内置免管理器 `NPatch 875` 零清单直载 + **`sigBypassLevel=0` + `--injectdex` 无 `origin.apk` 零缓存直启** + 移除 `:npatch_splash` + 离线全量最新 DLC 内置/清除联网检查/极速纯白冷启 + `Takotsubo.jks` 原签名覆盖升级）+ 独立模块 App `tools.alamobile.mod`（兼容同签名 `.dev`，已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器完全不可见）。
 > **相关文档**：[`docs/notes/NPATCH_CACHE_CRASH_NOTES.md`](../notes/NPATCH_CACHE_CRASH_NOTES.md)、[`docs/notes/CROSS_PROCESS_CHANNELS.md`](../notes/CROSS_PROCESS_CHANNELS.md)、[`.claude/skills/coex-apk-builder/SKILL.md`](../../.claude/skills/coex-apk-builder/SKILL.md)
 > **证据图例**：`[V]` 源码 / 命令实证 · `[?]` 待实测验证 · `[X]` 已证伪 / 已否决方案
 
@@ -104,3 +104,7 @@
 7. **`8.1.0 Fix 4` 离线全量 DLC 与极速零卡顿开屏（2026-12-20）** `[V]`：
    - 新增自动化烘焙脚本 `scripts/coex_bake_offline_dlc.py`：离线内置最新全量 CDN DLC（清理未引用旧包）、7 处 `libil2cpp.so` 原地等长修补（0 字节漂移）、关闭 `boot.config` 开机权限弹窗（冷启 `4.81s → 1.66s`）、禁用 Unity 原生开屏与 `level0` 唯一 `VideoPlayer`、纯白 `#ffffffff` 冷启主题（保留 `unity.splash-enable=true`）、`1920x768` 柔边无音轨 Baseline mp4 与 `48000 Hz` `f1_v10_sound.mp3`。
    - 模块 `1.0.6 Beta 4 (106240)` 升级 `SUPPORTED_COEX_FIX = 4`，配套硬件直出 `IntroVideoOverlay`（单层全屏淡黑 + `150ms` 车库缓冲刷新）、全内存 `AudioTrack(MODE_STATIC)` V10 声浪、`ForceUpdateGate` 即时唤醒与早挂悬浮窗，并全面退役移除 `enableFixDlcStuck` / `dlc_guard_hook.c/.h`。成品 `Ala Mobile Pro 8.1.0 Fix 4.apk`（`783M`，签名 `b3720382...3a57`）已在 `MEIZU_20` 全链路验证通过（详见 [`INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](../notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md)）。
+8. **`8.1.0 Fix 7` 切换至 `sigBypassLevel=0`（Lv0 None）+ `--injectdex` 零 `origin.apk` 单轨直启（2026-12-26）** `[V]`：
+   - 根治 Android 9/10 `bypass_sig.cpp` `syscall(__NR_statx)` 触发 `SIGSYS (SYS_SECCOMP)`（本地已改为 `__NR_newfstatat` 并提报上游 `7723mod/NPatch#179`）；同时实机证实 Ala Mobile 8.1.0 本体无运行期 APK 签名校验，改用 `--builtin-external -l 0 --injectdex` 打包。
+   - `NPatch.java` 在 `-l 0 --injectdex` 时跳过 `assets/npatch/origin.apk` 嵌入且 `copyEntry` 保留源 `lib/*.so` 压缩方式；底包 `AndroidManifest.xml` 移除不再需要的 `:npatch_splash`（`NPatchSplashActivity`），桌面图标一步直启 `UnityPlayerActivity`。
+   - 模块同步升级 `SUPPORTED_COEX_FIX = 7` 并补齐 Android 10 `requestLegacyExternalStorage`、动态存储权限门控、`Logger` 媒体目录自建与 `LogExporter` 缺失诊断。成品 `Ala Mobile Pro 8.1.0 Fix 7.apk`（`783M`，SHA-256 `3e775519...558bd`，签名 `b3720382...3a57`）在 `Android10_API29` 模拟器与 `MEIZU_20` 覆盖/清数据冷启均验收通过：`cache/` 从 `~780 MB` 降至 `863 KB`，`NPatch bootstrap` 仅 `150 ms`（详见 [`NPATCH_CACHE_CRASH_NOTES.md` §19](../notes/NPATCH_CACHE_CRASH_NOTES.md)）。

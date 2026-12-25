@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-12-25
+> 状态：**活跃** · 最后编纂：2026-12-26
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -178,7 +178,7 @@
 | [`notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md) | 活跃 | **8.1.0 Fix 4/5 离线全量 DLC 与极速零卡顿开屏转场**：自动化 DLC 烘焙与 7 处 `libil2cpp.so` 原地修补、`boot.config` `-2.23s` 冷启根因、纯白遮罩、硬件 `SurfaceView` Z 序/单层淡黑/`150ms` 缓冲刷新、全内存 V10 与 Flyme Cirrus `51ms` 哑音实证、`ForceUpdateGate` 本地秒放行+后台异步+`isIl2CppLoaded` 轮询与 `fps_unlock` 早期禁调 Unity ICall 闪退实证（11 条已否决死路） |
 | [`notes/LIVERY_FAST_LOAD.md`](notes/LIVERY_FAST_LOAD.md) | 活跃 | **自定义涂装零延迟加载架构（v3.3）**：原版 5 处主线程瓶颈反汇编、128 槽常驻 GPU `Texture2D` 池（≥9 GiB 双年代常驻 / 低内存 Grand Festival `nice(0)` 并行预解）、非池不可读纹理 `Apply` 防护、`IRDS.UI.sharedMaterialsManager` 命名空间与 GPU 池精准按需解绑（根治赛道变黑并打通赛道热换装）、开屏 3 低优核预解码 + 帧节流上传与 `aliv_secure_zero` `memset` 屏障优化 |
 | [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
-| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、`8.1.0 Fix 2/3` §16 `:npatch_splash` 双解压修复（已实机闭合 `[V]`）、§17 Bug F（外置框架注入 `:npatch_splash` 死循环 Toast → 零清单直载 + `InstanceMode` + 自退出）与 §18 Bug G（`8.1.0 Fix 6`：`NPatch-LogFlusher` 与 `libc.__openat` inline hook 启动竞态 `SIGILL` → `FLUSHER_ALLOWED` 门闩） |
+| [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、§16 `:npatch_splash` 双解压、§17 Bug F 零清单直载、§18 Bug G（`Fix 6`：`NPatch-LogFlusher` `__openat` 竞态 `SIGILL` → `FLUSHER_ALLOWED` 门闩）与 **§19 Bug H（`Fix 7`：Android 9/10 `__NR_statx` `SIGSYS` 修复 `#179` + 切至 Lv0 `--injectdex` 零 `origin.apk` 直启，缓存 `780 MB → 863 KB`）** |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
 | [`notes/CAR_IDENTIFICATION.md`](notes/CAR_IDENTIFICATION.md) | 活跃 | **玩家车身份识别**：carId 运行时读取路径、42 台车映射表、真实型号名不存在的证据 |
 | [`notes/CAR_SETUP.md`](notes/CAR_SETUP.md) | 活跃 | **车辆调教读取**：`GlobalVariables.currentCarSetup` 静态字段路径、14 字段偏移与量纲、刹车平衡单字段语义 |
@@ -201,7 +201,7 @@
 | [`design/ABS_LEVEL_DESIGN.md`](design/ABS_LEVEL_DESIGN.md) | 活跃 | ABS 档位调节设计（v2） |
 | [`design/TC_LEVEL_DESIGN.md`](design/TC_LEVEL_DESIGN.md) | 活跃 | TC 档位调节设计 |
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
-| [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨 `8.1.0 Fix 4`）：零清单直载 `AlaMobileModule`（已清除 `META-INF/xposed/*` 与 `xposed*` manifest，外部管理器不可见）、`InstanceMode` 实例隔离、`:npatch_splash` 1s 自退出、离线全量 DLC + 极速纯白冷启、`Takotsubo.jks` 原签名覆盖 |
+| [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨 `8.1.0 Fix 7`）：零清单直载 `AlaMobileModule`、`InstanceMode` 实例隔离、**Lv0 (`-l 0 --injectdex`) 零 `origin.apk` 缓存直启 + 移除 `:npatch_splash` 中转**、离线全量 DLC + 极速纯白冷启、`Takotsubo.jks` 原签名覆盖 |
 | [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 四态涂装编辑默认不修改与原厂分离 / 本地 `.aloc` 直读防 Android 16+ FUSE 白模 / 1950–2026 现实涂装车队车手英文名·型号引擎·国籍·F1 官方色自动注入与存量免重下回填 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 审核历史快照 / `.aliv` 内存解密 + C `liblivery-png.so`） |
 | [`design/LIVERY_CDN_RESEARCH.md`](design/LIVERY_CDN_RESEARCH.md) | 活跃 | **涂装市场低成本存储与 CDN 分发研究**（Cloudflare R2 + EdgeOne 上线 `publishing` ~23–25 VIP 预热与熔断 + 平时 `6` 个三网跨大区核心 L2 锚点纯完整 `GET` 双轨保活 + `3 GiB` 有界 `?proxy=1` 热备、`liveries19` & `liveries29` 实测） |
 

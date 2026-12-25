@@ -153,21 +153,21 @@ sed -i '0,/<application/{s|<application|<uses-permission android:name="android.p
 # 4.8 声明模块可见性（2026-12-02 内置免管理器直连必需）
 # 必须在 <queries> 中声明模块正式版与 .dev 测试包，否则游戏进程直调 ConfigProvider 会报 Unknown authority
 sed -i 's|</queries>|        <package android:name="tools.alamobile.mod"/>\n        <package android:name="tools.alamobile.mod.dev"/>\n    </queries>|' AndroidManifest.xml
-# 4.8b 声明 NPatchSplashActivity 独立进程启动页（否则首次覆盖装机重建缓存时无进度条！）
-# 将 MAIN/LAUNCHER intent-filter 移至 top.nkbe.npatch.metaloader.NPatchSplashActivity (android:process=":npatch_splash", android:theme="@style/UnityThemeSelector")，
-# UnityPlayerActivity 保留 exported="true" 但移除 MAIN/LAUNCHER intent-filter（NPatch 875 CLI 只注入类不改 manifest 入口）。
+# 4.8b 启动入口说明（2026-12-26 Fix 7 演进）：
+# 自 8.1.0 Fix 7 起改用 Lv0（-l 0 --injectdex，无 origin.apk 缓存解压），**不再需要** `NPatchSplashActivity`（:npatch_splash）中转进程，
+# 保持 `com.unity3d.player.UnityPlayerActivity` 为唯一 MAIN/LAUNCHER/LEANBACK_LAUNCHER 入口即可（一步直启，省掉子进程与 ~150ms 开销）。
 ```
 
 ### 阶段 4.9：打「打包修订号」后缀（2026-10-06 引入）
 
-**背景**：同一引擎版本期间对共存包做改动时（NPatch 升级、补权限、manifest 变更、离线 DLC/开屏烘焙等），`versionCode` **必须保持与官版一致**（当前 8.1.0 Beta 2 为 `200153`）——它作 IL2CPP 偏移安全键（围场榜单分区键另由 `OffsetTable.PADDOCK_VERSION_CODE` 独立固定）。为区分共存包迭代，将修订号写入 `versionName` 后缀 `Fix N`。
+**背景**：同一引擎版本期间对共存包做改动时（NPatch 升级、补权限、manifest 变更、离线 DLC/开屏烘焙等），`versionCode` **必须保持与官版一致**（当前 8.1.0 正式版为 `200155`）——它作 IL2CPP 偏移安全键（围场榜单分区键另由 `OffsetTable.PADDOCK_VERSION_CODE` 独立固定）。为区分共存包迭代，将修订号写入 `versionName` 后缀 `Fix N`。
 
-模块 `VersionGate` 要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `4`，严格相等）**，`NPatchVersionGate` 要求游戏 manifest 中 NPatch 元数据的 `VERSION_CODE == SUPPORTED_NPATCH_VERSION_CODE`（**当前 `875`**）且 `builtinExternalModule == true`（与 `846/850/857` 历史对照见 `references/details-and-templates.md` §8）。
+模块 `VersionGate` 要求 **`Fix N == SUPPORTED_COEX_FIX`（当前 8.1.0 为 `7`，严格相等）**，`NPatchVersionGate` 要求游戏 manifest 中 NPatch 元数据的 `VERSION_CODE == SUPPORTED_NPATCH_VERSION_CODE`（**当前 `875`**）且 `builtinExternalModule == true`（与 `846/850/857` 历史对照见 `references/details-and-templates.md` §8）。
 
 ```bash
-cd v8.1.0-beta2-coex-dec
+cd v8.1.0-release-coex-dec
 # apktool 2.7.0 将 versionName 存在 apktool.yml 的 versionInfo，不在 AndroidManifest.xml
-VER=8.1.0; FIX=4
+VER=8.1.0; FIX=7
 sed -i "s/^  versionName: .*/  versionName: $VER Fix $FIX/" apktool.yml
 grep -A2 versionInfo apktool.yml
 ```
@@ -248,27 +248,29 @@ apksigner verify --print-certs coex-8.0.X-signed.apk
 
 ```bash
 # 注意：某些版本 NPatch CLI 的 -o 会被当成目录创建，统一传临时输出目录再 mv
+# ⚠️ 必须同时传 -l 0 与 --injectdex：单传 -l 0 会丢弃原版 classes*.dex 致 ClassNotFoundException
 mkdir -p build/npatch-out
 java -jar references/NPatch/out/release/jar-v1.1.0-875-release.jar \
-  build/coex-8.1.0-fix4-signed.apk \
-  --builtin-external -l 3 -f \
+  build/coex-8.1.0-fix7-signed.apk \
+  --builtin-external -l 0 --injectdex -f \
   -k .tools/mt2-keys/Takotsubo.jks <storepass> takotsubo <keypass> \
   -o build/npatch-out
-mv -f build/npatch-out/*.apk "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 4.apk"
+mv -f build/npatch-out/*.apk "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 7.apk"
 rm -rf build/npatch-out
 # 自动同步最新一对到 安装包/ 顶层拿取区（删掉顶层旧版本名）
-cp -f "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 4.apk" "安装包/Ala Mobile Pro 8.1.0 Fix 4.apk"
+cp -f "安装包/游戏/Ala Mobile Pro 8.1.0 Fix 7.apk" "安装包/Ala Mobile Pro 8.1.0 Fix 7.apk"
 cp -f "app/build/outputs/apk/release/app-release.apk" "安装包/Ala Mobile Tool <versionName>.apk"
 ```
 
-> **2026-12-20 演进**：模块已彻底清除 `META-INF/xposed/*` 与 `xposed*` manifest（外部管理器不可见）；定制 Loader 改由 `ModuleLoader.loadPinnedModernModule` + `FixedExternalModuleService` 零清单直载 `tools.alamobile.mod.AlaMobileModule`（API `102`），且 `NPatchSplashActivity` 交接游戏 `1s` 后自退出进程；`SUPPORTED_COEX_FIX = 4`（离线全量最新 DLC 内置 + 清除更新检查 + 极速纯白冷启，成品 `783M`）。
+> **2026-12-26 演进（Fix 7）**：切至 `--builtin-external -l 0 --injectdex` 零 `origin.apk` 单轨直启，彻底消除 ~780 MB `cache/code_cache/` 缓存解压、进度条及 Android 9/10 `statx` seccomp 等全部 native 去签 hook 风险（`NPatch.java` 已适配跳过 `origin.apk` 嵌入并保留 `lib/*.so` 原 `Defl` 压缩，底包移除 `:npatch_splash` 中转）；模块保持零清单直载（无 `META-INF/xposed/*`、`xposed*` manifest），`SUPPORTED_COEX_FIX = 7`，成品 `783M`。
 
 3. **成品验证清单**（不碰设备即可完成）：
    - `apksigner verify --print-certs` → SHA-256 `b37203824e58bfeb33b62cb92d8a3c744fb011b1562923e0fa4e09f63e583a57`（兼容老版本覆盖装机保留存档）
-   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 4.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=3`
-   - `unzip -lv ... | grep Defl | grep assets/` → 仅 `*.dat`、`config.json`、`loader.bin` 为 Deflate，所有 `.bundle`/音视频维持 `Stored`
-   - `aapt2 dump badging` → `versionName='8.1.0 Fix 4'`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
-   - `loader.bin` 含 `tools.alamobile.mod.AlaMobileModule`；`classes.dex` 含 `NPatchSplashActivity`、`.npatch_patch_stamp`、`instantiateApplication`、`killProcess`
+   - `unzip -p "安装包/Ala Mobile Pro 8.1.0 Fix 7.apk" assets/npatch/config.json` → `useManager=false`、`builtinExternalModule=true`、`VERSION_CODE=875`、`sigBypassLevel=0`
+   - `unzip -l ... | grep -E "classes.*\.dex|assets/npatch/"` → **不含 `assets/npatch/origin.apk`**，含原版 `classes.dex`/`classes2.dex` + 注入的 `classes3.dex`（metaloader）
+   - `unzip -lv ... | grep Defl | grep assets/` → 仅 `*.dat`、`config.json`、`loader.bin` 为 Deflate，所有 `.bundle`/音视频维持 `Stored`；`lib/arm64-v8a/*.so` 维持 `Defl`（包体保持 ~783M）
+   - `aapt2 dump badging` → `versionName='8.1.0 Fix 7'`、`launchable-activity` 为 `com.unity3d.player.UnityPlayerActivity`、`uses-package` / `<queries>` 含 `tools.alamobile.mod` 与 `.dev`
+   - `loader.bin` 含 `tools.alamobile.mod.AlaMobileModule`、`allowFlusherStart`
 
 ### 阶段 9：安装与验证
 
