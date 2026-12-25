@@ -1,4 +1,5 @@
 # APK bundle too large for GitHub
+/安装包/
 *.apk
 *.apks
 *.aab
