@@ -1,47 +1,53 @@
 # HANDOFF — 读全文再开始干活
 
-生成时间: 2026-12-26T11:18:00+08:00 · Git HEAD: `3eb113c`
+生成时间: 2026-12-26T12:32:30+08:00 · Git HEAD: `fe93bf2`
 信任规则: [V] = 交接时已用命令验证；[?] = 继承/仅记忆未复核，当线索对待；[X] = 已证伪，别用。
 
 ## 0. 复核（下一会话先做）
-- 锚点（`ala-mobile-tool`）: `main` @ `3eb113c` (2026-12-26T11:18:00+08:00)
-- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `3eb113c`——HEAD 必是本次 handoff 提交，其 parent 才是本文记录的 SHA；同时跑 `git status --porcelain`、`git log --oneline -5`
-- 姊妹仓 `../ala-mobile-paddock`: `main` @ `0be6977` `[V]`（工作区干净）
-- 本地忽略子仓 `references/NPatch`（分支 `builtin-alamobile`，基于 `691a3b8b`）: 含定制与 `bypass_sig.cpp` + `NPatch.java` 工作区改动 `[V]`
-- 待重探的 `[?]`: `MEIZU_20` 上 `1.0.7 Beta 2`（EULA v3 / 热解锁 / 默认开启解锁 / 局部位置保双踏板）实测反馈；内测群对 `Ala Mobile Tool 1.0.7 Beta 2` + `Ala Mobile Pro 8.1.0 Fix 7`（含 Android 10 远端真机 `vivo V2020A` / `HONOR KKG-AN00`）的实测反馈；上游 `7723mod/NPatch#179` 进度（截至 2026-12-26 10:43 经 `gh issue view` 核实仍 `OPEN` / 0 评论 `[V]`）；`ResilientHttp` 弱网/久置自愈命中率；`OPD2413` 平板装机；已有存档升级不触碰默认设置与国家确认
-- 先读: `CLAUDE.md`（按索引）、`app/build.gradle.kts`、`docs/BETA_ANNOUNCEMENT.md`（`.gitignore` 本地文件）、`app/src/main/kotlin/tools/alamobile/mod/util/EnvInfo.kt`
+- 锚点（`ala-mobile-tool`）: `main` @ `fe93bf2`（tag `v1.0.7`，2026-12-26T12:32:30+08:00）
+- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `fe93bf2`——HEAD 必是本次 handoff 提交，其 parent 才是本文记录的 SHA；同时跑 `git status --porcelain`、`git log --oneline -5`
+- 姊妹仓 `../ala-mobile-paddock`: `main` @ `0be6977` `[V]`，**工作区含未提交改动**：`M service/cdn_warmup.go`（`+850/-74`，后台 CDN 预热限速/冷热分层/静默窗口/死 VIP 冷却重构）与 `?? service/cdn_warmup_test.go`（294 行）`[V]`（本会话未触碰，为跨会话在途改动）
+- 本地忽略子仓 `references/NPatch`（分支 `builtin-alamobile`，基于 `691a3b8b`）: 含定制与 `bypass_sig.cpp` + `NPatch.java` 工作区改动 `[?]`（继承）
+- 待重探的 `[?]`: `MEIZU 20` 与玩家群对 `Ala Mobile Tool 1.0.7` + `Ala Mobile Pro 8.1.0 Fix 7` 正式版的实测反馈；`../ala-mobile-paddock` 未提交 CDN 预热重构的测试/提交/部署排期；上游 `7723mod/NPatch#179` 进度；`ResilientHttp` 弱网/久置自愈命中率；`OPD2413` 平板装机；老存档升级不触碰默认设置与国家确认
+- 先读: `CLAUDE.md`（按索引）、`README.md`、`RELEASE_NOTES.md`、`docs/RELEASE_ANNOUNCEMENT.md`（`.gitignore` 本地文件）、`app/src/main/kotlin/tools/alamobile/mod/util/EnvInfo.kt`
 
 ## 1. 当前目标
-将模块升级至 `1.0.7 Beta 2`（`versionCode = 107220`），按 `Beta 1 → Beta 2` 单版增量更新内测群公告，完成 Release 构建、APK 产物实证、同步 `安装包/` 顶层并装机至 `MEIZU_20`。
+完成 `Ala Mobile Tool 1.0.7` 正式版（`versionCode = 107300`，Tag `v1.0.7`）全链路发布：更新 `README.md`、生成 `RELEASE_NOTES.md` 与 QQ 群正式版公告 `docs/RELEASE_ANNOUNCEMENT.md`、纳入 `LiveryClient.kt` 下载调优、升版验证并推送触发 CI 发布（含源仓与 LSPosed 镜像仓验收）、同步 `安装包/` 顶层并装机至 `MEIZU 20`。
 
 ## 2. 已验证状态 — 工作实际停在哪
-- **仓库工作区（提交 HANDOFF 前）干净**，本会话工作切片已提交并推送至 `origin/main` `[V]`：
-  - `3eb113c` `chore(version): 升级模块版本号至 1.0.7 Beta 2 (107220)`（仅改 `app/build.gradle.kts` 的 `versionCode = 107220` 与 `versionName = "1.0.7 Beta 2"`；遵循 `test-builds-not-public` 未改动 `README.md`）。
-- **内测群公告（本地 `.gitignore` 忽略，不进 Git）** `[V]`：
-  - `docs/BETA_ANNOUNCEMENT.md` 已更新为 2026/12/26 10 行纯文本公告（双更新：`Ala Mobile Tool 1.0.7 Beta 2` + `Ala Mobile Pro 8.1.0 Fix 7`；仅含 `Beta 1` 公告定稿后的增量：Fix 7 免缓存直启与 Android 9/10 修复、默认开启解锁与热解锁/用户协议更新、`ResilientHttp` 防刷新卡死、新安装默认国家中国与局部位置保双踏板修复）。
-- **Release 成品、顶层同步与装机实证** `[V]`：
-  - `安装包/Ala Mobile Tool 1.0.7 Beta 2.apk`：`5.0 MB`（`5,228,749 B`），SHA-256 `d549a6d20b3c354ad46c9aa08044ed7eb52b78a0774d332805ca98ce471289e0`（顶层旧 `Beta 1` 已清理）。
-  - `aapt2 dump badging` 实证：`name='tools.alamobile.mod' versionCode='107220' versionName='1.0.7 Beta 2'`；APK 符号实证 3/3 全绿（`dex:versionName PASS` / `dex:hot_forceUnlockNow PASS` / `so:unlock_force_now_reset PASS`）。
-  - 配套游戏包 `安装包/Ala Mobile Pro 8.1.0 Fix 7.apk`（`783 MB`，匹配 `SUPPORTED_COEX_FIX = 7`）保持在位未改动 `[V]`。
-  - 已装机至 `MEIZU_20`（`192.168.50.142:5555`）：`adb -s 192.168.50.142:5555 install -r --no-streaming` → `Success`（`0.291s`），`dumpsys package` 实证机内版本为 `107220 / 1.0.7 Beta 2`；未触碰 `emulator-5554`。
-- **复盘固化与 `docs/` 说明** `[V]`：本会话为纯升版/公告/构建/装机，无用户纠正或新逆向结论，按 `CLAUDE.md` L8 豁免 `docs/` 更新，且复盘无可固化项。
+- **仓库工作区（提交 HANDOFF 前）干净**，本会话两笔工作提交与 Tag 已推送至 `origin/main` `[V]`：
+  - `6a36f77` `fix(livery): 降低涂装下载并发至 3 并从响应头起算吞吐避免误回落`（`LiveryClient.kt`）
+  - `fe93bf2` `chore(release): v1.0.7`（`app/build.gradle.kts` `107300 / 1.0.7`、`RELEASE_NOTES.md`、`README.md`），Annotated Tag `v1.0.7` 已推送。
+- **GitHub Actions CI、源 Release 与镜像仓验收全部通过** `[V]`：
+  - CI Run `51895044862`：`build`（8m17s）+ `sync-lsposed / sync`（17s）均 `success`。
+  - 源 Release `v1.0.7`（`https://github.com/TakotsuboChen/ala-mobile-tool/releases/tag/v1.0.7`）：`isPrerelease=false`、`isDraft=false`、资产 `Ala.Mobile.Tool.v1.0.7.apk`（`5,228,741 B`）、正文为手工 `RELEASE_NOTES.md`。
+  - 镜像 Release `107300-1.0.7`（`https://github.com/Xposed-Modules-Repo/tools.alamobile.mod/releases/tag/107300-1.0.7`）：`isPrerelease=false`、`isDraft=false`、资产与正文一致；镜像 `README.md` 已同步 `1.0.7` / `Fix 7` 并保留 `Source URL`。
+- **群发素材与实机装机实证** `[V]`：
+  - `docs/RELEASE_ANNOUNCEMENT.md`（本地 `.gitignore` 忽略，12 行纯文本零 Markdown，含游戏端 Fix 7 与模块 1.0.7 核心更新及 Release Notes 截图提示）已落盘。
+  - 顶层拿取区已同步最新成对正式包（旧 `Beta 2` 已清理）：`安装包/Ala Mobile Tool 1.0.7.apk`（`5.0 MB`，SHA-256 `b1a118d745b039a2c8d94ce21efd96ca01d852c86ea16de25976a2fc034a19c9`，`aapt2` 实证 `versionCode='107300' versionName='1.0.7'`，与 GitHub Release 字节一致）+ `安装包/Ala Mobile Pro 8.1.0 Fix 7.apk`（`783 MB`）。
+  - 已装机至 `MEIZU 20`（`192.168.50.142:5555`）：`adb -s 192.168.50.142:5555 install -r --no-streaming` → `Success`（`0.225s`），`dumpsys package` 实证 `versionCode=107300 / versionName=1.0.7`；未触碰 `emulator-5554`。
+- **复盘固化与 `docs/` 说明** `[V]`：
+  - 已更新全局 `~/.claude/skills/release/SKILL.md` 步骤 5C（补齐正式版同步 `docs/RELEASE_ANNOUNCEMENT.md` 与 `安装包/` 顶层拿取区，清理已废弃的 `module.prop` 与过时 `Beta 4` 字样；指针引用 `qq-group-announcement-style` 与 `test-builds-not-public`）。
+  - 本会话为文档/发布/装机，无新逆向结论，按 `CLAUDE.md` L8 豁免 `docs/` 更新。
 
-### 测试/build 输出（本次交接真实输出，含退出码）
+### 测试/build 输出（本会话真实输出，含退出码）
 ```
-# ./gradlew :app:assembleRelease --console=plain && ./gradlew --stop (exit 0, cold daemon)
-> Task :app:lintVitalReportRelease: Lint found no errors or warnings
-BUILD SUCCESSFUL in 2m 25s (54 actionable tasks: 23 executed, 31 up-to-date; 1 Daemon stopped)
-aapt2: package: name='tools.alamobile.mod' versionCode='107220' versionName='1.0.7 Beta 2'
-VERIFY: dex:versionName PASS / dex:hot_forceUnlockNow PASS / so:unlock_force_now_reset PASS
+# ./gradlew :app:testDebugUnitTest :app:lint --console=plain && ./gradlew --stop (exit 0)
+Lint found 57 warnings, 5 hints (and 2 errors and 14 warnings filtered by baseline lint-baseline.xml)
+BUILD SUCCESSFUL in 3m 21s (36 actionable tasks: 20 executed, 16 up-to-date; 1 Daemon stopped)
+
+# gh run watch 51895044862 --exit-status (exit 0)
+✓ build in 8m17s / ✓ sync-lsposed / sync in 17s / completed with 'success'
 
 # adb -s 192.168.50.142:5555 install -r --no-streaming (exit 0)
-Success (5228749 bytes in 0.291s); dumpsys: versionCode=107220 / versionName=1.0.7 Beta 2
+Success (5228741 bytes in 0.225s); dumpsys: versionCode=107300 / versionName=1.0.7
 ```
 
 ## 3. 决策与理由
-- **升级至 `1.0.7 Beta 2`（`107220`）且不动 `README.md`** `[V]`——用户明确下达升版指令；内测版不公开发布（见项目记忆 `test-builds-not-public`），且自单轨内置 NPatch 后 `app/build.gradle.kts` 为唯一版本真源（仓库无 `module.prop`）。
-- **内测群公告列「模块、游戏双更新」且严格单版增量** `[V]`——经核查旧 `docs/BETA_ANNOUNCEMENT.md`（12/25 仅更新模块 `Beta 1`）、`安装包/游戏/` 时间戳（`Fix 7` 打包于 12/26 02:11）与 `VersionGate.SUPPORTED_COEX_FIX = 7`，必须同时要求更新 `Ala Mobile Pro 8.1.0 Fix 7`，且仅列 `Beta 1` 公告定稿之后的 4 组增量变更（见项目记忆 `qq-group-announcement-style`）。
-- **前序已拍板决策（继承，详证见 `.handoffs/20261226111745-handoff.md` 与 `.handoffs/20261226025500-handoff.md`）** `[?]`：`DEFAULT_ENABLE_UNLOCK = true` 与 `EULA_VERSION = 3`、`安装包/` 整目录加入 `.gitignore`、`Fix 7` Lv0 + `--injectdex` 零 `origin.apk` 直启并移除 `:npatch_splash`、保留本地 `bypass_sig.cpp` `__NR_newfstatat` 修复、`SelFlag=cn`、`ResilientHttp`、`GameMirror`、`DirectTAA v1`、`PADDOCK_VERSION_CODE = 200151`。
+- **`README.md` 按 `1.0.7` 正式版全量对齐且只陈述现状** `[V]`——保留原高密度中文骨架（玩家+开发者双受众），遵循全局记忆 `readme-describe-current-state-only` 与项目记忆 `user-facing-ala-mobile-pro-naming`，对齐 `Fix 7` 免缓存直启、Android 10 权限、默认开启解锁与 EULA v3 24h 说明、超采/DirectTAA v1、涂装四态/漆面/元数据、1 圈赛程、新装默认与 `GameMirror`/`ResilientHttp`。
+- **将工作区 `LiveryClient.kt` 下载调优独立 commit 并纳入 `v1.0.7`** `[V]`——经用户确认先独立提交 `6a36f77`，再打 `fe93bf2` 发版提交与 `v1.0.7` tag。
+- **直接从已验收的 `v1.0.7` GitHub Release 拉取官方签名 APK 同步 `安装包/` 顶层** `[V]`——保证本地群发包与 GitHub Release 100% 字节一致，省去本地重复冷启编译。
+- **前序已拍板决策（继承，详证见 `.handoffs/20261226123211-handoff.md` 与 `.handoffs/20261226025500-handoff.md`）** `[?]`：`DEFAULT_ENABLE_UNLOCK = true` 与 `EULA_VERSION = 3`、`安装包/` 忽略规则、`Fix 7` Lv0 + `--injectdex` 免缓存直启、`bypass_sig.cpp` `__NR_newfstatat`、`SelFlag=cn`、`ResilientHttp`、`GameMirror`、`DirectTAA v1`、`PADDOCK_VERSION_CODE = 200151`。
 
 ## 4. 失败的尝试 — 不要再试
 - **R8 在 `transforms/.../runtime-runtime.jar:SlotTable.class` 报 `ArrayIndexOutOfBoundsException` 时仅清理 `app/build/intermediates/dex/release`** → 依然稳定复现同一越界崩溃 `[?]`（继承）——根因是 Gradle transform 缓存 JAR 本身 `bad CRC 8c323caf` 损坏，必须 `unzip -t` 验 CRC 并删除对应 `~/.gradle/caches/.../transforms/<hash>` 目录重生成（见全局记忆 `gradle-r8-corrupted-transform-jar`）。不要再试。
@@ -49,16 +55,16 @@ Success (5228749 bytes in 0.291s); dumpsys: versionCode=107220 / versionName=1.0
 
 ## 5. 已知坑
 - **`EnvInfo.kt` 将 `ro.vivo.os.version` 硬编码拼接为 `"OriginOS "` 前缀** `[V]`（本会话已读 `app/src/main/kotlin/tools/alamobile/mod/util/EnvInfo.kt:190` 确认）——旧款 vivo Android 10 Funtouch OS 会被误记为 `OriginOS 13.0`。
-- **`LiveryModerationScreen.kt`（L522）与 `LeaderboardScreen.kt`（L211）仍存在外层 `innerPadding.calculateTopPadding()`** `[?]`（继承）。
-- **后端 `../ala-mobile-paddock/controller/livery_feedbacks.go` L271–288 `feedback-author` 仍放行“非原创 + 单一贡献者”** `[?]`（继承）。
+- **`LiveryModerationScreen.kt`（L522、L1817）与 `LeaderboardScreen.kt`（L211）仍存在外层 `innerPadding.calculateTopPadding()`** `[V]`（本会话已 `grep` 重探确认）。
+- **后端 `../ala-mobile-paddock/controller/livery_feedbacks.go` L271–288 `feedback-author` 仍放行“非原创 + 单一贡献者”** `[V]`（本会话已读原文件重探确认）。
 - **200%（`4800×2160`）+ 游戏内开特效 + `DirectTAA v1` 叠加帧率跌至 `6.5–9.4 FPS`** `[?]`（继承）。
-- **`Xposed-Modules-Repo/tools.alamobile.mod` 镜像 `106300-1.0.6` 处于 `Draft`** `[?]`（继承）——待决定是否下线 `sync-lsposed-mirror.yml`。
 - **清数据后「密文已丢但索引还在」的旧记录无法恢复；`reconcileMissingBlobs` 异常时可能误删** `[?]`（继承）。
+- **历史镜像仓 `Xposed-Modules-Repo/tools.alamobile.mod` 旧版 `106300-1.0.6` Draft 状态** `[?]`（继承；本版 `107300-1.0.7` 已正常发布非 Draft `[V]`）。
 
 ## 6. 下一步（有序）
-1. 收集 `MEIZU_20` 与内测群对 `Ala Mobile Tool 1.0.7 Beta 2` + `Ala Mobile Pro 8.1.0 Fix 7` 的实测反馈（重点关注 EULA v3、默认/热解锁、局部位置保存、Android 9/10 启动与存储兼容、`ResilientHttp` 自愈）。
-2. 按用户排期处理遗留问题与点验项（修复 `EnvInfo.kt` vivo 前缀、`OPD2413` 平板装机、按需清理本机模拟器/历史临时文件，以及处理 §5 已知坑）。
+1. 跟进用户对 `Ala Mobile Tool 1.0.7` + `Ala Mobile Pro 8.1.0 Fix 7` 正式版的实测与玩家群反馈；并确认姊妹仓 `../ala-mobile-paddock` 未提交的 `service/cdn_warmup.go` + `service/cdn_warmup_test.go` 后续测试、提交与 VPS 部署计划。
+2. 按用户排期处理遗留问题与点验项（修复 `EnvInfo.kt` vivo 前缀、`OPD2413` 平板装机、处理 §5 已知坑）。
 
 ## 7. 留给用户的开放问题
-- 是否需要顺手修复 `EnvInfo.kt` 里把旧 vivo Funtouch OS 拼成 `OriginOS` 的显示前缀？
-- 需要同时给 `OPD2413` 平板装上 `1.0.7 Beta 2` 吗？
+- 姊妹仓 `../ala-mobile-paddock` 工作区里的 `service/cdn_warmup.go` 与 `service/cdn_warmup_test.go` 是否准备在下一会话验证、提交并部署到 VPS？
+- 是否需要修复 `EnvInfo.kt` 把旧 vivo Funtouch OS 拼成 `OriginOS` 的显示前缀，以及给 `OPD2413` 平板同步安装 `1.0.7`？
