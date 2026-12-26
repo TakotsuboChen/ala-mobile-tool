@@ -117,3 +117,7 @@
   - `LiveryClient.executeTwoPhaseLocalReuse` + `CrossPkgMailbox.{sha256Hex,copyLocalToStageAndSha256,commitStagedFile}` 根治头盔互换/置换环就地覆写；`LiveryStore.shouldSyncSlotMeta` 阻断跨版本元数据错写；`App.syncMailboxAsync` 接入 `LiveryClient.repairCorruptedBlobs`（`GameMirror` → 本地完好副本 → 免配额 `GET /v1/liveries/blobs/:itemId/:ver` 302 CDN + `?proxy=1` 兜底，带轻量指纹缓存）自动修复受损密文并热刷新游戏。
   - 仅在上传/编辑（`LiveryUploadScreen`）与审核预览（`LiveryModerationScreen`）选到主动空力车型（`era == 1`）时，为头盔槽位增加第二行 `黑色 T 架`（一号）/ `黄色 T 架`（二号）（上传/编辑页第一行保持「一号/二号车手头盔」，审核预览页保留车手短名；其他页面不变）。
   - `./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease`（含 `LiverySwapReuseAndMetaTest` 5 项单测）全绿，CI Run `51909112152` 源仓 `v1.0.7-Fix-1` 与镜像仓 `107301-1.0.7_Fix_1` 验收通过，已装机至 `MEIZU_20`。
+- **`2026-12-26` 编辑涂装头盔车手状态分层、断网补传与主动空力 T 架顺序修正（`1.0.7 Fix 2 / 107302`） `[V]`**：
+  - 复盘线上反馈（荣耀 `ALI-AN00` 44 槽套装反复报「请为二号车手头盔选择对应的车手」且无法选回同一车手）：新增纯逻辑事实源 `LiveryUploadSlotLogic.kt`，统一 `picked > staged > inherited` 分层车手解析（杜绝穿透 `inherited` 制造假象并被 `drv.id == curDriverId` 锁死）、替换头盔图自动继承原车手/涂装车队（先删后选置空）、`dirtyStagedFlagKeys` + `syncStagedSlotFlags`/`flushDirtyStagedSlotFlags` 防止切网 `PATCH` 静默丢同步及预传在途竞态、`findMissingHelmetDrivers`/`findMissingDisplayTeams` 覆盖 `inheritedFlagOverrides` 并在 Toast 标明车队名与`（另有 N 处未选）`同时自动切队。
+  - 修正 `LiveryConstants.activeAeroHelmetTCamLabel` 标反问题：主动空力一号车手为 `黑色 T 架`、二号车手为 `黄色 T 架`。
+  - `./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease`（`45/45` 单测含 `LiveryUploadSlotLogicTest` 全绿）、APK DEX 实证、`MEIZU_20` 装机及 CI Run `51929252151`（源仓 `v1.0.7-Fix-2` + 镜像仓 `107302-1.0.7_Fix_2` + 镜像 README）全部验收通过。
