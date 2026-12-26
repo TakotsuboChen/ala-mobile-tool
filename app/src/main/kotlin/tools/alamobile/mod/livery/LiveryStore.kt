@@ -91,6 +91,7 @@ object LiveryStore {
     private const val MAILBOX_ACTIVE_JSON = "liveries/active_equipped.json"
     private const val MAILBOX_TRIAL_JSON = "liveries/trial_override.json"
     private const val MAILBOX_ACTIVE_SCHEMA_VERSION = 4
+    private const val KEY_BLOB_INTEGRITY_FP = "livery_blob_integrity_fp_v1"
 
     private val lock = Any()
     private val _badges = MutableStateFlow(LiveryBadgeCounts())
@@ -699,6 +700,201 @@ object LiveryStore {
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun sha256Hex(file: File): String? = try {
+        if (!file.isFile) {
+            null
+        } else {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            file.inputStream().use { inp ->
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    data class CorruptedBlobSlot(
+        val packId: String,
+        val packTitle: String,
+        val slot: DownloadedSlotRecord,
+    )
+
+    private fun computeBlobIntegrityFingerprintLocked(downloads: List<DownloadedPackRecord>): String {
+        val sb = StringBuilder(2048)
+        for (p in downloads) {
+            for (it in p.items) {
+                val sha = it.blobSha256.trim().lowercase()
+                if (sha.isBlank() || it.blobSize <= 0 || it.blobRelPath.isBlank()) continue
+                sb.append(it.blobRelPath).append('|').append(it.blobSize).append('|').append(sha)
+                for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                    sb.append('|')
+                        .append(CrossPkgMailbox.fileLength(pkg, it.blobRelPath))
+                        .append(':')
+                        .append(CrossPkgMailbox.lastModified(pkg, it.blobRelPath))
+                }
+                sb.append('\n')
+            }
+        }
+        return sha256Hex(sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    fun invalidateBlobIntegrityCache(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                remove(KEY_BLOB_INTEGRITY_FP)
+            }
+        }
+    }
+
+    fun markBlobIntegrityVerified(context: Context) = synchronized(lock) {
+        if (!AllFilesPermission.isGranted()) return@synchronized
+        val fp = computeBlobIntegrityFingerprintLocked(loadDownloads(context))
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(KEY_BLOB_INTEGRITY_FP, fp)
+            }
+        }
+    }
+
+    /**
+     * 巡检本地已下载涂装槽位的磁盘完整性，识别因旧版互换增量复用覆写或异常写入导致的
+     * 长度/SHA-256 不符槽位。若上次全量校验指纹与当前磁盘 stat 完全一致则 <1ms 快速跳过。
+     */
+    fun findCorruptedDownloadedSlots(context: Context, forceFullScan: Boolean = false): List<CorruptedBlobSlot> = synchronized(lock) {
+        if (!tools.alamobile.mod.config.GameMirror.isModuleProcess(context)) return emptyList()
+        if (!AllFilesPermission.isGranted()) return emptyList()
+        val downloads = loadDownloads(context)
+        if (downloads.isEmpty()) return emptyList()
+
+        val curFp = computeBlobIntegrityFingerprintLocked(downloads)
+        if (!forceFullScan) {
+            val savedFp = runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_BLOB_INTEGRITY_FP, "")
+            }.getOrDefault("")
+            if (savedFp == curFp) return emptyList()
+        }
+
+        val shaCache = HashMap<Pair<String, String>, String?>()
+        val corrupted = ArrayList<CorruptedBlobSlot>()
+        val seenRel = HashSet<String>()
+        for (p in downloads) {
+            for (slot in p.items) {
+                val expectedSha = slot.blobSha256.trim().lowercase()
+                if (expectedSha.isBlank() || slot.blobSize <= 0 || slot.blobRelPath.isBlank()) continue
+                if (!seenRel.add("${p.packId}:${slot.itemId}:${slot.blobRelPath}")) continue
+                val allPackagesValid = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                    val len = CrossPkgMailbox.fileLength(pkg, slot.blobRelPath)
+                    if (len != slot.blobSize.toLong()) {
+                        false
+                    } else {
+                        val actual = shaCache.getOrPut(pkg to slot.blobRelPath) {
+                            CrossPkgMailbox.sha256Hex(pkg, slot.blobRelPath)
+                        }
+                        actual.equals(expectedSha, ignoreCase = true)
+                    }
+                }
+                if (!allPackagesValid) {
+                    corrupted.add(CorruptedBlobSlot(p.packId, p.title, slot))
+                }
+            }
+        }
+        if (corrupted.isEmpty()) {
+            runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                    putString(KEY_BLOB_INTEGRITY_FP, curFp)
+                }
+            }
+        }
+        corrupted
+    }
+
+    /** 修复单个已更新远端槽位后同步其本地下载与装配元数据。 */
+    fun applyRepairedRemoteSlot(
+        context: Context,
+        packId: String,
+        remoteItem: LiveryItemDetail,
+        blobRelPath: String,
+        actualSha: String,
+        actualSize: Int,
+    ): Boolean = synchronized(lock) {
+        val downloads = loadDownloads(context).toMutableList()
+        var dlChanged = false
+        for (pi in downloads.indices) {
+            val pack = downloads[pi]
+            if (pack.packId != packId) continue
+            var packChanged = false
+            val updatedItems = pack.items.map { item ->
+                if (item.itemId == remoteItem.id) {
+                    packChanged = true
+                    item.copy(
+                        paintMetallic = remoteItem.paintMetallic,
+                        finishMatte = remoteItem.finishMatte,
+                        blobRelPath = blobRelPath,
+                        blobSha256 = actualSha,
+                        blobSize = actualSize,
+                        itemVersion = remoteItem.itemVersion,
+                        previewUrl = remoteItem.previewUrl.ifBlank { item.previewUrl },
+                        driverId = remoteItem.driverId,
+                        driverName = remoteItem.driverName,
+                        displayTeamId = remoteItem.displayTeamId,
+                        displayTeamName = remoteItem.displayTeamName,
+                    )
+                } else {
+                    item
+                }
+            }
+            if (packChanged) {
+                downloads[pi] = pack.copy(items = updatedItems)
+                dlChanged = true
+            }
+        }
+        if (dlChanged) {
+            saveDownloadsLocked(context, downloads)
+        }
+
+        val equipped = loadEquippedMap(context).toMutableMap()
+        var eqChanged = false
+        for ((k, rec) in equipped.entries.toList()) {
+            if (rec.isLocal || rec.isStockOverride) continue
+            if (rec.itemId == remoteItem.id || (rec.packId == packId && rec.blobRelPath == blobRelPath)) {
+                equipped[k] = rec.copy(
+                    paintMetallic = remoteItem.paintMetallic,
+                    finishMatte = remoteItem.finishMatte,
+                    itemVersion = remoteItem.itemVersion,
+                    blobRelPath = blobRelPath,
+                    previewUrl = remoteItem.previewUrl.ifBlank { rec.previewUrl },
+                    driverId = remoteItem.driverId,
+                    driverName = remoteItem.driverName,
+                    displayTeamId = remoteItem.displayTeamId,
+                    displayTeamName = remoteItem.displayTeamName,
+                )
+                eqChanged = true
+            }
+        }
+        if (eqChanged) {
+            saveEquippedMapLocked(context, equipped)
+        }
+        dlChanged || eqChanged
+    }
+
+    /** 当磁盘上已被装配的 .aliv 密文原位修复完毕后，主动通知游戏进程清理旧纹理并即时刷新场景。 */
+    fun notifyBlobRepairedOnDisk(context: Context, repairedRelPaths: Set<String>) {
+        if (repairedRelPaths.isEmpty()) return
+        val hitsEquipped = synchronized(lock) {
+            loadEquippedMap(context).values.any { !it.isLocal && !it.isStockOverride && it.blobRelPath in repairedRelPaths }
+        }
+        if (hitsEquipped) {
+            notifyLiveriesChanged(context)
+        }
     }
 
     fun writeProductionBlob(itemId: String, encryptedBytes: ByteArray): String? {
@@ -1458,31 +1654,65 @@ object LiveryStore {
     // ── 持久化与 JSON 编解码 ──
 
     /**
+     * 仅允许在本地与远端槽位对应同一张贴图时同步槽位级元数据（车手名/历史车队名）。
+     * 防止服务端互换或换图升版后，本地尚未下载新版 .aliv 却提前把车手元数据覆写成新版导致「名图反转」。
+     */
+    internal fun shouldSyncSlotMeta(
+        localBlobSha256: String,
+        remoteBlobSha256: String,
+        localDownloadedVersion: Long,
+        remoteBundleVersion: Long,
+    ): Boolean {
+        val lSha = localBlobSha256.trim().lowercase()
+        val rSha = remoteBlobSha256.trim().lowercase()
+        if (lSha.isNotEmpty() && rSha.isNotEmpty()) {
+            return lSha == rSha
+        }
+        if (remoteBundleVersion > 0L && localDownloadedVersion > 0L) {
+            return localDownloadedVersion >= remoteBundleVersion
+        }
+        return false
+    }
+
+    /**
      * 将套装详情接口返回的分类、赛季年份、涂装车队与车手元数据补写到本地已下载与已装配缓存（免重下）。
+     * 槽位级元数据（车手/历史车队）严格要求本地与远端 `blobSha256` 一致（或版本不落后），避免跨版本错写。
      */
     fun syncPackMeta(context: Context, detail: PackDetailResponse): Boolean = synchronized(lock) {
         val packId = detail.id
         if (packId.isBlank()) return false
         val bySlotKey = detail.items.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
         val downloads = loadDownloads(context).toMutableList()
+        val downloadedByPackAndSlot = HashMap<Pair<String, String>, Pair<DownloadedPackRecord, DownloadedSlotRecord>>()
+        for (p in downloads) {
+            for (it in p.items) {
+                downloadedByPackAndSlot[p.packId to LiveryConstants.slotKey(it.era, it.teamId, it.slotType)] = p to it
+            }
+        }
         var dlChanged = false
         for (pi in downloads.indices) {
             val pack = downloads[pi]
             if (pack.packId != packId) continue
             var packChanged = false
-            val newCat = detail.category.ifBlank { pack.category }
-            val newYear = detail.seasonYear ?: pack.seasonYear
+            val newCat = pack.category.ifBlank { detail.category }
+            val newYear = pack.seasonYear ?: detail.seasonYear
             if (newCat != pack.category || newYear != pack.seasonYear) {
                 packChanged = true
             }
             val updatedItems = pack.items.map { item ->
                 val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)]
-                val itemCat = newCat.ifBlank { item.category }
-                val itemYear = newYear ?: item.seasonYear
-                val itemDispId = d?.displayTeamId?.ifBlank { item.displayTeamId } ?: item.displayTeamId
-                val itemDispName = d?.displayTeamName?.ifBlank { item.displayTeamName } ?: item.displayTeamName
-                val itemDrvId = d?.driverId?.ifBlank { item.driverId } ?: item.driverId
-                val itemDrvName = d?.driverName?.ifBlank { item.driverName } ?: item.driverName
+                val itemCat = item.category.ifBlank { newCat }
+                val itemYear = item.seasonYear ?: newYear
+                val allowSlotMeta = d != null && shouldSyncSlotMeta(
+                    localBlobSha256 = item.blobSha256,
+                    remoteBlobSha256 = d.blobSha256,
+                    localDownloadedVersion = pack.downloadedVersion,
+                    remoteBundleVersion = detail.bundleVersion,
+                )
+                val itemDispId = if (allowSlotMeta) d!!.displayTeamId.ifBlank { item.displayTeamId } else item.displayTeamId
+                val itemDispName = if (allowSlotMeta) d!!.displayTeamName.ifBlank { item.displayTeamName } else item.displayTeamName
+                val itemDrvId = if (allowSlotMeta) d!!.driverId.ifBlank { item.driverId } else item.driverId
+                val itemDrvName = if (allowSlotMeta) d!!.driverName.ifBlank { item.driverName } else item.driverName
                 if (item.category != itemCat ||
                     item.seasonYear != itemYear ||
                     item.displayTeamId != itemDispId ||
@@ -1521,12 +1751,25 @@ object LiveryStore {
         for ((k, rec) in equipped.entries.toList()) {
             if (rec.isLocal || rec.isStockOverride || rec.packId != packId) continue
             val d = bySlotKey[k]
-            val newCat = detail.category.ifBlank { rec.category }
-            val newYear = detail.seasonYear ?: rec.seasonYear
-            val newDispId = d?.displayTeamId?.ifBlank { rec.displayTeamId } ?: rec.displayTeamId
-            val newDispName = d?.displayTeamName?.ifBlank { rec.displayTeamName } ?: rec.displayTeamName
-            val newDrvId = d?.driverId?.ifBlank { rec.driverId } ?: rec.driverId
-            val newDrvName = d?.driverName?.ifBlank { rec.driverName } ?: rec.driverName
+            val newCat = rec.category.ifBlank { detail.category }
+            val newYear = rec.seasonYear ?: detail.seasonYear
+            val dlPair = downloadedByPackAndSlot[packId to k]
+            val allowSlotMeta = d != null && (
+                if (dlPair != null) {
+                    shouldSyncSlotMeta(
+                        localBlobSha256 = dlPair.second.blobSha256,
+                        remoteBlobSha256 = d.blobSha256,
+                        localDownloadedVersion = dlPair.first.downloadedVersion,
+                        remoteBundleVersion = detail.bundleVersion,
+                    )
+                } else {
+                    rec.itemVersion > 0L && rec.itemVersion == d.itemVersion
+                }
+            )
+            val newDispId = if (allowSlotMeta) d!!.displayTeamId.ifBlank { rec.displayTeamId } else rec.displayTeamId
+            val newDispName = if (allowSlotMeta) d!!.displayTeamName.ifBlank { rec.displayTeamName } else rec.displayTeamName
+            val newDrvId = if (allowSlotMeta) d!!.driverId.ifBlank { rec.driverId } else rec.driverId
+            val newDrvName = if (allowSlotMeta) d!!.driverName.ifBlank { rec.driverName } else rec.driverName
             if (rec.category != newCat ||
                 rec.seasonYear != newYear ||
                 rec.displayTeamId != newDispId ||
@@ -1551,11 +1794,18 @@ object LiveryStore {
         dlChanged || eqChanged
     }
 
-    /** 兼容旧调用点：仅补写车手/涂装车队元数据。 */
+    /** 兼容旧调用点：仅补写车手/涂装车队元数据（仅限本地与远端 blob 一致时）。 */
     fun syncPackDriverMeta(context: Context, packId: String, details: List<LiveryItemDetail>): Boolean = synchronized(lock) {
         if (packId.isBlank() || details.isEmpty()) return false
         val bySlotKey = details.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
         val downloads = loadDownloads(context).toMutableList()
+        val dlShaByKey = HashMap<String, String>()
+        for (p in downloads) {
+            if (p.packId != packId) continue
+            for (it in p.items) {
+                dlShaByKey[LiveryConstants.slotKey(it.era, it.teamId, it.slotType)] = it.blobSha256
+            }
+        }
         var dlChanged = false
         for (pi in downloads.indices) {
             val pack = downloads[pi]
@@ -1563,6 +1813,9 @@ object LiveryStore {
             var itemsChanged = false
             val updatedItems = pack.items.map { item ->
                 val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)] ?: return@map item
+                if (!shouldSyncSlotMeta(item.blobSha256, d.blobSha256, item.itemVersion, d.itemVersion)) {
+                    return@map item
+                }
                 if (item.driverId != d.driverId ||
                     item.driverName != d.driverName ||
                     item.displayTeamId != d.displayTeamId ||
@@ -1593,6 +1846,10 @@ object LiveryStore {
         for ((k, rec) in equipped.entries.toList()) {
             if (rec.isLocal || rec.isStockOverride || rec.packId != packId) continue
             val d = bySlotKey[k] ?: continue
+            val localSha = dlShaByKey[k].orEmpty()
+            if (!shouldSyncSlotMeta(localSha, d.blobSha256, rec.itemVersion, d.itemVersion)) {
+                continue
+            }
             if (rec.driverId != d.driverId ||
                 rec.driverName != d.driverName ||
                 rec.displayTeamId != d.displayTeamId ||
@@ -1767,6 +2024,7 @@ object LiveryStore {
             )
         }
         writeAtomicLocal(File(context.filesDir, DOWNLOADS_FILE), arr.toString())
+        invalidateBlobIntegrityCache(context)
         _downloadsEpoch.update { it + 1L }
     }
 

@@ -70,6 +70,12 @@ class App : Application() {
                     Logger.w(TAG, "syncMailboxAsync: reconcileMissingBlobs failed: ${e.message}")
                 }
                 try {
+                    // 巡检并免月度下载配额自动修复磁盘 SHA-256 异常的 .aliv 密文（如旧版互换增量复用覆写损坏）。
+                    tools.alamobile.mod.livery.LiveryClient.repairCorruptedBlobs(appCtx)
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "syncMailboxAsync: repairCorruptedBlobs failed: ${e.message}")
+                }
+                try {
                     tools.alamobile.mod.livery.LiveryStore.backfillLocalAndSyncEquippedMeta(appCtx)
                     val pending = tools.alamobile.mod.livery.LiveryStore.collectPacksNeedingRemoteMeta(appCtx)
                     for (packId in pending) {

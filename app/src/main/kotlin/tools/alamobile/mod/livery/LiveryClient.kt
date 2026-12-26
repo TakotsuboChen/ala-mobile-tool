@@ -15,6 +15,7 @@ import org.json.JSONObject
 import tools.alamobile.mod.PaddockClient
 import tools.alamobile.mod.config.CrossPkgMailbox
 import tools.alamobile.mod.net.ResilientHttp
+import tools.alamobile.mod.util.AllFilesPermission
 import tools.alamobile.mod.util.Logger
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -246,6 +248,22 @@ object LiveryClient {
             }
             val useAuth = shouldAttachPaddockAuth(effectiveTarget, baseUrl())
             val data = downloadBinaryWithStallGuard(effectiveTarget, withAuth = useAuth, enableStallGuard = useStallGuard)
+            if (data != null && data.isNotEmpty()) return data
+        }
+        return null
+    }
+
+    /** 免配额单槽直连拉取（先走服务端 302 EdgeOne CDN，失败或卡顿再回落 ?proxy=1 热备流）。 */
+    internal fun downloadBlobDirectWithProxyFallback(blobUrl: String): ByteArray? {
+        val clean = blobUrl.trim()
+        if (clean.isEmpty()) return null
+        val proxyUrl = appendProxyBypassQuery(clean)
+        val candidates = if (proxyUrl != clean) listOf(clean, proxyUrl) else listOf(clean)
+        val hasFallback = candidates.size > 1
+        for ((idx, candidate) in candidates.withIndex()) {
+            val useAuth = shouldAttachPaddockAuth(candidate, baseUrl())
+            val useStallGuard = hasFallback && idx == 0
+            val data = downloadBinaryWithStallGuard(candidate, withAuth = useAuth, enableStallGuard = useStallGuard)
             if (data != null && data.isNotEmpty()) return data
         }
         return null
@@ -960,8 +978,51 @@ object LiveryClient {
         val reusedCount: Int,
     )
 
+    data class RepairCorruptedOutcome(
+        val inspectedCorrupted: Int,
+        val repairedFromMirror: Int,
+        val repairedFromLocal: Int,
+        val repairedFromRemote: Int,
+        val failed: Int,
+    ) {
+        val repairedTotal: Int get() = repairedFromMirror + repairedFromLocal + repairedFromRemote
+    }
+
+    internal data class LocalReusePlanItem(
+        val index: Int,
+        val targetRelPath: String,
+        val expectedSha256: String,
+        val expectedSize: Int,
+    )
+
+    internal data class TwoPhaseReuseResult(
+        val reusedIndices: Set<Int>,
+        val committedTargetPaths: List<String>,
+        val remoteIndices: List<Int>,
+    )
+
+    private val repairRunning = AtomicBoolean(false)
+
+    private fun verifyMailboxBlobSha256(
+        relPath: String,
+        expectedSha: String,
+        expectedSize: Int,
+        shaCache: HashMap<Pair<String, String>, String?>,
+    ): Boolean {
+        if (relPath.isBlank() || expectedSha.isBlank() || expectedSize <= 0) return false
+        return CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+            if (CrossPkgMailbox.fileLength(pkg, relPath) != expectedSize.toLong()) {
+                false
+            } else {
+                val actual = shaCache.getOrPut(pkg to relPath) { CrossPkgMailbox.sha256Hex(pkg, relPath) }
+                actual.equals(expectedSha, ignoreCase = true)
+            }
+        }
+    }
+
     private fun buildVerifiedLocalBlobIndex(
         prevPacks: List<DownloadedPackRecord>,
+        shaCache: HashMap<Pair<String, String>, String?> = HashMap(),
     ): HashMap<Pair<String, Int>, String> {
         val localBlobIndex = HashMap<Pair<String, Int>, String>()
         for (p in prevPacks) {
@@ -970,7 +1031,7 @@ object LiveryClient {
                 if (sha.isBlank() || slot.blobSize <= 0 || slot.blobRelPath.isBlank()) continue
                 val key = sha to slot.blobSize
                 if (!localBlobIndex.containsKey(key) &&
-                    CrossPkgMailbox.GAME_PACKAGES.all { pkg -> CrossPkgMailbox.fileLength(pkg, slot.blobRelPath) == slot.blobSize.toLong() }
+                    verifyMailboxBlobSha256(slot.blobRelPath, sha, slot.blobSize, shaCache)
                 ) {
                     localBlobIndex[key] = slot.blobRelPath
                 }
@@ -979,14 +1040,101 @@ object LiveryClient {
         return localBlobIndex
     }
 
-    /** 估算下载/同步某涂装包实际尚缺的字节数（跳过本地已完整持有的同 SHA-256 密文）。 */
+    /**
+     * 两阶段安全增量复用执行器（彻底杜绝 A<->B 头盔互换或 k-环置换更新时的就地覆写自毁）：
+     * - 阶段 0：只读判定已在位完好项与待跨路径复制项（绝不写任何目标路径）；
+     * - 阶段 1：将全部待复用源文件复制到独立 `.stage` 临时路径并实时校验 SHA-256；校验失败自动降级走网络下载；
+     * - 阶段 2：确认全部源文件读取完毕后，统一原子提交所有 `.stage` 到目标路径。
+     */
+    internal fun executeTwoPhaseLocalReuse(
+        items: List<LocalReusePlanItem>,
+        localBlobIndex: Map<Pair<String, Int>, String>,
+        isTargetAlreadyValid: (targetRelPath: String, expectedSha: String, expectedSize: Int) -> Boolean,
+        stageCopyAndVerify: (srcRelPath: String, stageRelPath: String, expectedSha: String) -> Boolean,
+        commitStage: (stageRelPath: String, targetRelPath: String) -> Boolean,
+        cleanupStage: (stageRelPath: String) -> Unit,
+    ): TwoPhaseReuseResult {
+        val reused = LinkedHashSet<Int>()
+        val committedTargets = ArrayList<String>()
+        val remote = ArrayList<Int>()
+
+        data class PendingStage(
+            val item: LocalReusePlanItem,
+            val srcRelPath: String,
+            val stageRelPath: String,
+        )
+
+        val toStage = ArrayList<PendingStage>()
+        for (item in items) {
+            val sha = item.expectedSha256.trim().lowercase()
+            if (sha.isBlank() || item.expectedSize <= 0) {
+                remote.add(item.index)
+                continue
+            }
+            if (isTargetAlreadyValid(item.targetRelPath, sha, item.expectedSize)) {
+                reused.add(item.index)
+                continue
+            }
+            val srcRel = localBlobIndex[sha to item.expectedSize]
+            if (srcRel != null && srcRel != item.targetRelPath) {
+                toStage.add(
+                    PendingStage(
+                        item = item,
+                        srcRelPath = srcRel,
+                        stageRelPath = "${item.targetRelPath}.stage",
+                    )
+                )
+            } else {
+                remote.add(item.index)
+            }
+        }
+
+        val readyToCommit = ArrayList<PendingStage>(toStage.size)
+        try {
+            // 阶段 1：在覆盖任何目标路径之前，先把所有复用源文件流式暂存并校验真实 SHA-256
+            for (op in toStage) {
+                val sha = op.item.expectedSha256.trim().lowercase()
+                if (stageCopyAndVerify(op.srcRelPath, op.stageRelPath, sha)) {
+                    readyToCommit.add(op)
+                } else {
+                    cleanupStage(op.stageRelPath)
+                    remote.add(op.item.index)
+                }
+            }
+
+            // 阶段 2：所有源文件均已安全读出，此时再统一原子提交替换目标路径
+            for (op in readyToCommit) {
+                if (commitStage(op.stageRelPath, op.item.targetRelPath)) {
+                    reused.add(op.item.index)
+                    committedTargets.add(op.item.targetRelPath)
+                } else {
+                    cleanupStage(op.stageRelPath)
+                    remote.add(op.item.index)
+                }
+            }
+        } finally {
+            for (op in toStage) {
+                cleanupStage(op.stageRelPath)
+            }
+        }
+
+        remote.sort()
+        return TwoPhaseReuseResult(
+            reusedIndices = reused,
+            committedTargetPaths = committedTargets,
+            remoteIndices = remote,
+        )
+    }
+
+    /** 估算下载/同步某涂装包实际尚缺的字节数（跳过本地实盘 SHA-256 已完整持有的密文）。 */
     fun estimateMissingDownloadBytes(
         context: Context,
         items: List<LiveryItemDetail>,
     ): Long {
         if (items.isEmpty()) return 0L
         val prevPacks = LiveryStore.loadDownloads(context)
-        val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks)
+        val shaCache = HashMap<Pair<String, String>, String?>()
+        val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks, shaCache)
         var missing = 0L
         for (item in items) {
             val sz = item.blobSize.toLong().coerceAtLeast(0L)
@@ -994,15 +1142,19 @@ object LiveryClient {
             val sha = item.blobSha256.trim().lowercase()
             if (sha.isNotBlank() && localBlobIndex.containsKey(sha to item.blobSize)) continue
             val directRel = "liveries/blobs/${item.id}.aliv"
-            val directOk = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
-                CrossPkgMailbox.fileLength(pkg, directRel) == sz
+            val directOk = if (sha.isNotBlank()) {
+                verifyMailboxBlobSha256(directRel, sha, item.blobSize, shaCache)
+            } else {
+                CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                    CrossPkgMailbox.fileLength(pkg, directRel) == sz
+                }
             }
             if (!directOk) missing += sz
         }
         return missing
     }
 
-    /** 下载整个涂装包或同步更新到本地密文信箱 (.aliv)，按 (blob_sha256, blob_size) 增量复用已有未变更密文。 */
+    /** 下载整个涂装包或同步更新到本地密文信箱 (.aliv)，经两阶段暂存与实盘 SHA-256 校验安全复用未变更密文。 */
     fun downloadPackToLocalWithOutcome(
         context: Context,
         packId: String,
@@ -1010,7 +1162,8 @@ object LiveryClient {
     ): Result<DownloadPackOutcome> {
         val prevPacks = LiveryStore.loadDownloads(context)
         val oldPack = prevPacks.firstOrNull { it.packId == packId }
-        val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks)
+        val shaCache = HashMap<Pair<String, String>, String?>()
+        val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks, shaCache)
         val heldShas = localBlobIndex.keys.map { it.first }.distinct()
         val manifestBody = JSONObject().apply {
             if (heldShas.isNotEmpty()) {
@@ -1035,7 +1188,8 @@ object LiveryClient {
         if (total == 0) return Result.Err("该涂装包暂无可用文件")
 
         val resolvedSlots = arrayOfNulls<DownloadedSlotRecord>(total)
-        val pendingRemote = ArrayList<Pair<Int, JSONObject>>()
+        val itemObjs = arrayOfNulls<JSONObject>(total)
+        val planItems = ArrayList<LocalReusePlanItem>(total)
         var reusedCount = 0
         var downloadedCount = 0
         var completedProgress = 0
@@ -1043,74 +1197,89 @@ object LiveryClient {
 
         for (i in 0 until total) {
             val o = arr.optJSONObject(i) ?: continue
+            itemObjs[i] = o
             val itemId = o.optString("id", "")
             val expectedSha = o.optString("blob_sha256", "").trim().lowercase()
             val expectedSize = o.optInt("blob_size", 0)
-            val targetRelPath = "liveries/blobs/$itemId.aliv"
-
-            var relPath: String? = null
-            if (expectedSha.isNotBlank() && expectedSize > 0) {
-                val samePlaceOk = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
-                    CrossPkgMailbox.fileLength(pkg, targetRelPath) == expectedSize.toLong()
-                } && oldPack?.items?.any {
-                    it.blobRelPath == targetRelPath &&
-                        it.blobSha256.equals(expectedSha, ignoreCase = true) &&
-                        it.blobSize == expectedSize
-                } == true
-
-                if (samePlaceOk) {
-                    relPath = targetRelPath
-                    reusedCount++
-                } else {
-                    val srcRel = localBlobIndex[expectedSha to expectedSize]
-                    if (srcRel != null) {
-                        val copiedAll = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
-                            CrossPkgMailbox.copyLocal(pkg, srcRel, targetRelPath)
-                        }
-                        if (copiedAll) {
-                            tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(
-                                context,
-                                CrossPkgMailbox.GAME_PACKAGES.first(),
-                                targetRelPath,
-                            )
-                            relPath = targetRelPath
-                            reusedCount++
-                        }
-                    }
-                }
-            }
-
-            if (relPath != null) {
-                resolvedSlots[i] = DownloadedSlotRecord(
-                    itemId = itemId,
-                    packId = packId,
-                    packTitle = title,
-                    era = o.optInt("era", 0),
-                    teamId = o.optInt("team_id", 0),
-                    teamName = o.optString("team_name", ""),
-                    slotType = o.optString("slot_type", ""),
-                    carOrDriverId = o.optInt("car_or_driver_id", 0),
-                    paintMetallic = o.optInt("paint_metallic", 0),
-                    finishMatte = o.optInt("finish_matte", 0),
-                    canonicalName = o.optString("canonical_name", ""),
-                    blobRelPath = relPath,
-                    blobSha256 = expectedSha,
-                    blobSize = expectedSize,
-                    itemVersion = o.optLong("item_version", 1L),
-                    authorUsername = o.optString("author_username", ""),
-                    previewUrl = o.optString("preview_url", ""),
-                    driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
-                    driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
-                    category = category,
-                    seasonYear = year,
-                    displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
-                    displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
+            planItems.add(
+                LocalReusePlanItem(
+                    index = i,
+                    targetRelPath = "liveries/blobs/$itemId.aliv",
+                    expectedSha256 = expectedSha,
+                    expectedSize = expectedSize,
                 )
-                completedProgress++
-                onProgress(completedProgress, total)
-            } else {
-                pendingRemote.add(i to o)
-            }
+            )
+        }
+
+        val reuseRes = executeTwoPhaseLocalReuse(
+            items = planItems,
+            localBlobIndex = localBlobIndex,
+            isTargetAlreadyValid = { targetRelPath, expectedSha, expectedSize ->
+                verifyMailboxBlobSha256(targetRelPath, expectedSha, expectedSize, shaCache)
+            },
+            stageCopyAndVerify = { srcRelPath, stageRelPath, expectedSha ->
+                CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                    val actual = CrossPkgMailbox.copyLocalToStageAndSha256(pkg, srcRelPath, stageRelPath)
+                    actual.equals(expectedSha, ignoreCase = true)
+                }
+            },
+            commitStage = { stageRelPath, targetRelPath ->
+                val okAll = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                    CrossPkgMailbox.commitStagedFile(pkg, stageRelPath, targetRelPath)
+                }
+                if (okAll) {
+                    tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(
+                        context,
+                        CrossPkgMailbox.GAME_PACKAGES.first(),
+                        targetRelPath,
+                    )
+                }
+                okAll
+            },
+            cleanupStage = { stageRelPath ->
+                for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                    runCatching { CrossPkgMailbox.file(pkg, stageRelPath).delete() }
+                }
+            },
+        )
+
+        for (idx in reuseRes.reusedIndices) {
+            val o = itemObjs[idx] ?: continue
+            val itemId = o.optString("id", "")
+            val expectedSha = o.optString("blob_sha256", "").trim().lowercase()
+            val expectedSize = o.optInt("blob_size", 0)
+            resolvedSlots[idx] = DownloadedSlotRecord(
+                itemId = itemId,
+                packId = packId,
+                packTitle = title,
+                era = o.optInt("era", 0),
+                teamId = o.optInt("team_id", 0),
+                teamName = o.optString("team_name", ""),
+                slotType = o.optString("slot_type", ""),
+                carOrDriverId = o.optInt("car_or_driver_id", 0),
+                paintMetallic = o.optInt("paint_metallic", 0),
+                finishMatte = o.optInt("finish_matte", 0),
+                canonicalName = o.optString("canonical_name", ""),
+                blobRelPath = "liveries/blobs/$itemId.aliv",
+                blobSha256 = expectedSha,
+                blobSize = expectedSize,
+                itemVersion = o.optLong("item_version", 1L),
+                authorUsername = o.optString("author_username", ""),
+                previewUrl = o.optString("preview_url", ""),
+                driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
+                driverName = if (o.isNull("driver_name")) "" else o.optString("driver_name", ""),
+                category = category,
+                seasonYear = year,
+                displayTeamId = if (o.isNull("display_team_id")) "" else o.optString("display_team_id", ""),
+                displayTeamName = if (o.isNull("display_team_name")) "" else o.optString("display_team_name", ""),
+            )
+            reusedCount++
+            completedProgress++
+            onProgress(completedProgress, total)
+        }
+
+        val pendingRemote = reuseRes.remoteIndices.mapNotNull { idx ->
+            itemObjs[idx]?.let { idx to it }
         }
 
         if (pendingRemote.isNotEmpty()) {
@@ -1124,13 +1293,17 @@ object LiveryClient {
                         ecs.submit(
                             Callable {
                                 val itemId = o.optString("id", "")
-                                val blobUrl = o.optString("blob_url", "")
+                                val itemVer = o.optLong("item_version", 1L)
+                                val blobUrl = o.optString("blob_url", "").ifBlank { "/v1/liveries/blobs/$itemId/$itemVer" }
                                 val cdnUrl = if (o.isNull("cdn_url")) "" else o.optString("cdn_url", "")
                                 val expectedSha = o.optString("blob_sha256", "").trim().lowercase()
                                 val teamName = o.optString("team_name", "")
 
-                                val rawBlob = downloadBlobWithFallback(cdnUrl, blobUrl)
-                                    ?: return@Callable Triple(slotIdx, null, "下载涂装文件失败（$teamName）")
+                                val rawBlob = if (cdnUrl.isNotBlank()) {
+                                    downloadBlobWithFallback(cdnUrl, blobUrl)
+                                } else {
+                                    downloadBlobDirectWithProxyFallback(blobUrl)
+                                } ?: return@Callable Triple(slotIdx, null, "下载涂装文件失败（$teamName）")
                                 if (expectedSha.isNotBlank()) {
                                     val actual = LiveryStore.sha256Hex(rawBlob)
                                     if (!actual.equals(expectedSha, ignoreCase = true)) {
@@ -1154,7 +1327,7 @@ object LiveryClient {
                                     blobRelPath = relPath,
                                     blobSha256 = expectedSha,
                                     blobSize = rawBlob.size,
-                                    itemVersion = o.optLong("item_version", 1L),
+                                    itemVersion = itemVer,
                                     authorUsername = o.optString("author_username", ""),
                                     previewUrl = o.optString("preview_url", ""),
                                     driverId = if (o.isNull("driver_id")) "" else o.optString("driver_id", ""),
@@ -1211,7 +1384,172 @@ object LiveryClient {
             }
         }
         invalidatePackDetail(packId)
+        Logger.i(
+            TAG,
+            "downloadPack($packId v$bundleVer): total=$total reused=$reusedCount stagedCommit=${reuseRes.committedTargetPaths.size} downloaded=$downloadedCount",
+        )
         return Result.Ok(DownloadPackOutcome(record = rec, downloadedCount = downloadedCount, reusedCount = reusedCount))
+    }
+
+    /**
+     * 零月度配额自愈：巡检本地已下载 .aliv 密文的实盘长度与 SHA-256，对因旧版头盔互换增量复用覆写
+     * 导致的损坏槽位按「GameMirror 完好副本 → 本地完好副本 → 免配额直连 GET /v1/liveries/blobs/:id/:ver」
+     * 三级自动恢复，不调用 /download、不扣减下载流量、不虚增下载次数。
+     */
+    fun repairCorruptedBlobs(context: Context): RepairCorruptedOutcome {
+        if (!tools.alamobile.mod.config.GameMirror.isModuleProcess(context) || !AllFilesPermission.isGranted()) {
+            return RepairCorruptedOutcome(0, 0, 0, 0, 0)
+        }
+        if (!repairRunning.compareAndSet(false, true)) {
+            return RepairCorruptedOutcome(0, 0, 0, 0, 0)
+        }
+        try {
+            LiveryStore.bindAppContext(context)
+            val corrupted = LiveryStore.findCorruptedDownloadedSlots(context)
+            if (corrupted.isEmpty()) {
+                return RepairCorruptedOutcome(0, 0, 0, 0, 0)
+            }
+
+            Logger.w(TAG, "repairCorruptedBlobs: detected ${corrupted.size} corrupted blob slot(s), starting zero-quota repair")
+            val prevPacks = LiveryStore.loadDownloads(context)
+            val localBlobIndex = buildVerifiedLocalBlobIndex(prevPacks)
+            val repairedRels = LinkedHashSet<String>()
+            val detailCache = HashMap<String, PackDetailResponse?>()
+            var fromMirror = 0
+            var fromLocal = 0
+            var fromRemote = 0
+            var failed = 0
+
+            for (entry in corrupted) {
+                val slot = entry.slot
+                val expectedSha = slot.blobSha256.trim().lowercase()
+                val expectedSize = slot.blobSize
+                val relPath = slot.blobRelPath
+
+                // 1. 尝试从 GameMirror 完好副本 0 流量恢复
+                val mirrorFile = tools.alamobile.mod.config.GameMirror.mirrorFile(context, relPath)
+                if (mirrorFile.isFile &&
+                    mirrorFile.length() == expectedSize.toLong() &&
+                    LiveryStore.sha256Hex(mirrorFile).equals(expectedSha, ignoreCase = true)
+                ) {
+                    val ok = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                        CrossPkgMailbox.copyFromFile(pkg, relPath, mirrorFile)
+                    }
+                    if (ok) {
+                        repairedRels.add(relPath)
+                        fromMirror++
+                        continue
+                    }
+                }
+
+                // 2. 尝试从本地其他完好槽位 0 流量安全复制恢复
+                val srcRel = localBlobIndex[expectedSha to expectedSize]
+                if (srcRel != null && srcRel != relPath) {
+                    val stageRel = "$relPath.repair_stage"
+                    val stagedOk = try {
+                        CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                            CrossPkgMailbox.copyLocalToStageAndSha256(pkg, srcRel, stageRel)
+                                .equals(expectedSha, ignoreCase = true)
+                        } && CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                            CrossPkgMailbox.commitStagedFile(pkg, stageRel, relPath)
+                        }
+                    } finally {
+                        for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                            runCatching { CrossPkgMailbox.file(pkg, stageRel).delete() }
+                        }
+                    }
+                    if (stagedOk) {
+                        tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(
+                            context,
+                            CrossPkgMailbox.GAME_PACKAGES.first(),
+                            relPath,
+                        )
+                        repairedRels.add(relPath)
+                        fromLocal++
+                        continue
+                    }
+                }
+
+                // 3. 免月度配额单槽直拉：GET /v1/liveries/blobs/:item_id/:version（不走 /download，不扣下载流量）
+                if (token() == null || slot.itemId.isBlank()) {
+                    failed++
+                    continue
+                }
+                val ver = slot.itemVersion.coerceAtLeast(1L)
+                val rawBlob = downloadBlobDirectWithProxyFallback("/v1/liveries/blobs/${slot.itemId}/$ver")
+                if (rawBlob == null || rawBlob.isEmpty()) {
+                    failed++
+                    continue
+                }
+                val actualSha = LiveryStore.sha256Hex(rawBlob)
+                if (actualSha.equals(expectedSha, ignoreCase = true)) {
+                    val written = LiveryStore.writeProductionBlob(slot.itemId, rawBlob)
+                    if (written != null) {
+                        repairedRels.add(written)
+                        fromRemote++
+                    } else {
+                        failed++
+                    }
+                } else {
+                    // 服务端该槽位可能已发布更新：免配额拉取套装详情核对最新 SHA-256 后再落盘同步
+                    val detail = detailCache.getOrPut(entry.packId) {
+                        val r = fetchPackDetail(entry.packId, forceRefresh = true, context = context)
+                        (r as? Result.Ok)?.data
+                    }
+                    val remoteItem = detail?.items?.firstOrNull { it.id == slot.itemId }
+                    if (remoteItem != null &&
+                        remoteItem.blobSha256.trim().equals(actualSha, ignoreCase = true)
+                    ) {
+                        val written = LiveryStore.writeProductionBlob(slot.itemId, rawBlob)
+                        if (written != null) {
+                            LiveryStore.applyRepairedRemoteSlot(
+                                context = context,
+                                packId = entry.packId,
+                                remoteItem = remoteItem,
+                                blobRelPath = written,
+                                actualSha = actualSha,
+                                actualSize = rawBlob.size,
+                            )
+                            repairedRels.add(written)
+                            fromRemote++
+                        } else {
+                            failed++
+                        }
+                    } else {
+                        Logger.w(
+                            TAG,
+                            "repairCorruptedBlobs: sha mismatch for ${slot.itemId} (expected=${expectedSha.take(12)}, got=${actualSha.take(12)})",
+                        )
+                        failed++
+                    }
+                }
+            }
+
+            if (repairedRels.isNotEmpty()) {
+                LiveryStore.notifyBlobRepairedOnDisk(context, repairedRels)
+            }
+            if (failed == 0) {
+                LiveryStore.markBlobIntegrityVerified(context)
+            }
+            val outcome = RepairCorruptedOutcome(
+                inspectedCorrupted = corrupted.size,
+                repairedFromMirror = fromMirror,
+                repairedFromLocal = fromLocal,
+                repairedFromRemote = fromRemote,
+                failed = failed,
+            )
+            Logger.i(
+                TAG,
+                "repairCorruptedBlobs done: corrupted=${outcome.inspectedCorrupted} repaired=${outcome.repairedTotal} " +
+                    "(mirror=$fromMirror local=$fromLocal remoteFree=$fromRemote) failed=$failed",
+            )
+            return outcome
+        } catch (e: Throwable) {
+            Logger.w(TAG, "repairCorruptedBlobs failed: ${e.message}")
+            return RepairCorruptedOutcome(0, 0, 0, 0, 1)
+        } finally {
+            repairRunning.set(false)
+        }
     }
 
     fun downloadPackToLocal(
