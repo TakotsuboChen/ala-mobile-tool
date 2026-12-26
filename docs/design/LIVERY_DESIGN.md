@@ -60,7 +60,7 @@
 ## 3. 实现（核心文件映射）
 
 - **客户端（`ala-mobile-tool`）**：
-  - 核心模型/网络/缓存/图片处理：`app/src/main/kotlin/tools/alamobile/mod/livery/{LiveryModels,LiveryCalendarCatalog,LiveryHistoryCatalog,LiveryPngProcessor,LiveryNativePng,LiveryStockPreviews,LiveryClient,LiveryStore}.kt`、`app/src/test/kotlin/tools/alamobile/mod/livery/LiveryHistoryMetaTest.kt`
+  - 核心模型/网络/缓存/图片处理：`app/src/main/kotlin/tools/alamobile/mod/livery/{LiveryModels,LiveryCalendarCatalog,LiveryHistoryCatalog,LiveryPngProcessor,LiveryNativePng,LiveryStockPreviews,LiveryClient,LiveryStore}.kt`、`app/src/test/kotlin/tools/alamobile/mod/livery/{LiveryHistoryMetaTest,LiverySwapReuseAndMetaTest}.kt`
   - Compose Miuix 页面：`ui/util/WindowSize.kt`、`app/src/main/kotlin/tools/alamobile/mod/ui/screen/livery/{LiveryMainScreen,LiveryDetailScreen,LiveryDownloadsScreen,LiveryEditScreen,LiveryUploadScreen,LiveryFeedbackScreen,LiveryModerationScreen,LiveryComponents,LiveryQuotaDialogs}.kt`
   - 原生 C 注入与压缩：`native/src/{livery_hook.c,livery_hook.h,aliv_crypto.c,aliv_crypto.h,livery_png_fast.c}`
   - 原厂预览与历史元数据资产：`app/src/main/assets/livery_stock/{livery_0..20,suit_*,helmet_*}.webp`、`app/src/main/assets/f1_history_meta.json`
@@ -89,6 +89,8 @@
 - **`[X]` 在 `Android/media/<game_pkg>/liveries/local/` 下以 `.jpg` / `.png` 媒体后缀落盘本地涂装且 `proxy_get_livery` 不校验文件可读性**（2026-12-22 OnePlus PKG110 / Android 17 / ColorOS V17 实证）：AOSP Android 16+ `MediaProvider.shouldBypassFuseRestrictions()` 引入 `isOwnedPhotosEnabled` 照片隔离，模块进程创建的媒体后缀文件即使落在游戏自有 `Android/media/<game_pkg>/` 下，也会因 `MEDIA_TYPE_IMAGE` + `owner_package_name != 游戏包名` 且游戏无 `READ_MEDIA_IMAGES` 被 FUSE 直接返回 `EACCES`；未做可读校验的 `proxy_get_livery` 提前返回 `"ala_*_custom"` 后 `loadSetLivery` 拿不到纹理直接导致全白模与 `SetLivery` 托管异常。现已统一改用非媒体后缀 `.aloc` + `App.syncMailboxAsync` 启动/恢复自动 `copyLocal` 迁移旧图 + `slot_blob_is_readable()` 防白模兜底。
 - **`[X]` 为姓前名后车手（`Zhou Guanyu`）仅在 `CarsMenuHandler.ChangeCar` / `RefreshCarName` 交换 `firstName`/`lastName` 而不拦截 `ShowTheDriversInSelection`**（2026-12-22 `MEIZU_20` 实机复现）：全名正确拼出 `Zhou Guanyu`，但同一方法随后把已被替换成 `"Guanyu"` 的 `rdd.lastName` 传给 `CarsMenuHandler.ShowTheDriversInSelection(drvOne, drvTwo)`，致选车手按钮显示 `"Guanyu"`。现已同步 hook `ShowTheDriversInSelection`（`0x17C962C`）把 `driver_first` 映回 `driver_last`（`"Zhou"`）。
 - **`[X]` 向游戏注入含非 ASCII 变音拉丁字母（如 `Pérez`、`Hülkenberg`、`Räikkönen`）或超过两段/含 `Jr.`/`Sr.` 的车手姓名**（2026-12-22 `MEIZU_20` 实机反馈）：Ala Mobile 内置 TMP 字体图集对非 ASCII 字母渲染适配极差，多段姓名亦破坏游戏 UI 分段；现已全量规范为纯可打印 ASCII（`0x20..0x7E`）与严格两段 `FirstName LastName`（如 `Carlos Sainz`、`Nyck De-Vries`）并以单测锁死。
+- **`[X]` 增量更新时逐项就地 `CrossPkgMailbox.copyLocal(src, dst)` 复用 `.aliv` 且仅按 `fileLength` 判定完好**（2026-12-26 `1.0.7` 线上迈凯伦头盔事故实证）：服务端 `ON CONFLICT (pack_id, era, team_id, slot_type) DO UPDATE` 互换头盔后保留原 `itemId` 且按 `helmet_1` → `helmet_2` 排序，就地复制第一步把 `helmet_1` 覆写成 `helmet_2` 后，第二步又把刚被污染的 `helmet_1` 拷回 `helmet_2`，导致双车手同盔并同步污染 `GameMirror`。现已改为两阶段 `.stage` 暂存 + 实盘 SHA-256 校验后再统一原子提交（`LiveryClient.executeTwoPhaseLocalReuse`）。
+- **`[X]` `LiveryStore.syncPackMeta` / `syncPackDriverMeta` 不校验 `blobSha256` 直接拿远端最新版车手元数据覆写本地旧版槽位**（2026-12-26 同起事故前半段）：会导致本地尚未更新 `.aliv` 时车手名先被换新、游戏内名盔反转。现已通过 `shouldSyncSlotMeta` 锁死同 `blobSha256`（或版本不落后）方可同步槽位级元数据。
 
 ---
 
@@ -111,3 +113,7 @@
 - **`2026-12-22` 涂装编辑默认不修改与现实涂装元数据/官方色自动注入（`1.0.7 Alpha 1 / 107110`） `[V]`**：
   - 涂装编辑改为默认「不修改（保留你原本在游戏内自行配置的涂装）」（框外仅显示「不修改」），独立区分「原厂默认」（`FORCE_STOCK` 全量原厂贴图 + 名称/引擎/国籍/颜色，不改用户存档），切回「不修改」即时无损恢复用户游戏内配置。
   - 新增 `assets/f1_history_meta.json`（1950–2026 187 车队 / 863 车手 / 按赛季具体引擎型号 / ISO2 国籍 / 官方主副色，100% 纯 ASCII + 严格两段姓名，`LiveryHistoryMetaTest` 锁死）与 9 个 8.1.0 Release (`200155`) native hooks（`GetResolvedTeam`、`SetTeamColors`、`ShowTheDriversInSelection`、`ChangeCar`、`RefreshCarName` 等），存量已下载现实涂装经 `schema_ver = 4` + 静默 `fetchPackDetail` 免重下生效。`./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lint` 全绿，APK 产物实证通过，`MEIZU_20` 实机用户验收通过。
+- **`2026-12-26` 互换头盔两阶段增量复用、免月度流量配额自愈与主动空力 T 架提示（`1.0.7 Fix 1 / 107301`） `[V]`**：
+  - `LiveryClient.executeTwoPhaseLocalReuse` + `CrossPkgMailbox.{sha256Hex,copyLocalToStageAndSha256,commitStagedFile}` 根治头盔互换/置换环就地覆写；`LiveryStore.shouldSyncSlotMeta` 阻断跨版本元数据错写；`App.syncMailboxAsync` 接入 `LiveryClient.repairCorruptedBlobs`（`GameMirror` → 本地完好副本 → 免配额 `GET /v1/liveries/blobs/:itemId/:ver` 302 CDN + `?proxy=1` 兜底，带轻量指纹缓存）自动修复受损密文并热刷新游戏。
+  - 仅在上传/编辑（`LiveryUploadScreen`）与审核预览（`LiveryModerationScreen`）选到主动空力车型（`era == 1`）时，为头盔槽位增加第二行 `黄色 T 架` / `黑色 T 架`（上传/编辑页第一行保持「一号/二号车手头盔」，审核预览页保留车手短名；其他页面不变）。
+  - `./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease`（含 `LiverySwapReuseAndMetaTest` 5 项单测）全绿，CI Run `51909112152` 源仓 `v1.0.7-Fix-1` 与镜像仓 `107301-1.0.7_Fix_1` 验收通过，已装机至 `MEIZU_20`。
