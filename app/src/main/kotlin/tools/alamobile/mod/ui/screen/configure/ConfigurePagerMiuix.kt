@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -145,6 +147,7 @@ fun ConfigurePagerMiuix(
     bottomInnerPadding: Dp,
 ) {
     val navigator = LocalNavigator.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val liveryBadges by tools.alamobile.mod.livery.LiveryStore.badges.collectAsStateWithLifecycle()
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
@@ -187,6 +190,11 @@ fun ConfigurePagerMiuix(
                         ConfigureHubEntry(ToggleSettingsIcon, "常规") { navigator.push(Route.ConfigureGeneral) },
                         ConfigureHubEntry(OverlayIcon, "叠加层") { navigator.push(Route.ConfigureOverlay) },
                         ConfigureHubEntry(JoystickIcon, "操控") { navigator.push(Route.ConfigureControls) },
+                        ConfigureHubEntry(Icons.Rounded.CenterFocusStrong, "自定义视角") {
+                            context.startActivity(android.content.Intent(
+                                context, tools.alamobile.mod.camera.CameraActivity::class.java,
+                            ))
+                        },
                         ConfigureHubEntry(ResponseCurveIcon, "响应曲线") { navigator.push(Route.ConfigureCurves) },
                         ConfigureHubEntry(Icons.Rounded.Palette, "涂装", liveryBadges.totalMine) { navigator.push(Route.Livery) },
                         ConfigureHubEntry(MiscIcon, "杂项") { navigator.push(Route.ConfigureMisc) },
@@ -240,7 +248,7 @@ private fun ConfigureHubCard(
             startAction = {
                 Icon(
                     imageVector = icon,
-                    modifier = Modifier.padding(end = 6.dp),
+                    modifier = Modifier.padding(end = 6.dp).graphicsLayer { if (icon == Icons.Rounded.CenterFocusStrong) { scaleX = 1.2f; scaleY = 1.2f } },
                     contentDescription = null,
                     tint = colorScheme.onBackground,
                 )

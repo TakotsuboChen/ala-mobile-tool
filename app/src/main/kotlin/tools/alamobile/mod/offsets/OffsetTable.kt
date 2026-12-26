@@ -140,6 +140,25 @@ object OffsetTable {
     // UnityEngine.Application::set_targetFrameRate(int) — ICall thunk (尾部 br x1)
     const val APPLICATION_SET_TARGET_FRAME_RATE: Long = 0x3319CF0L
 
+    // Fix 5 (200155) has no verified View-specific engine sample or Build ID yet.
+    // Enable only after the fields, RVAs and engine fingerprint are verified together.
+    internal fun verifiedViewBinding(): ViewHookBinding? = null
+
+    internal data class ViewHookBinding(
+        val odoAwakeOffset: Long,
+        val odoUpdateOffset: Long,
+        val odoOnDestroyOffset: Long,
+        val odoCameraMainFieldOffset: Long,
+        val carCamLateUpdateCallOffset: Long,
+        val carCamSetBoxCamOffset: Long,
+        val carCamChangeViewOffset: Long,
+        val carCamMyCameraFieldOffset: Long,
+        val replayTvHandlingOffset: Long,
+        val cmBrainPushStateOffset: Long,
+        val viewGetPlayerCarOffset: Long,
+        val viewEngineBuildId: ByteArray,
+    )
+
     // ── 涂装系统注入、导出防护与加载加速（livery_hook）───────────────────────
     // 覆盖车身涂装（GetLivery + loadSetLivery）、车手头盔/赛车服（loadCustomHelmet/Suit + PlayerPrefs），
     // 以及自定义/试用涂装活跃时拦截 importExportCustomLiveries.ExportLivery 防止原图导出。

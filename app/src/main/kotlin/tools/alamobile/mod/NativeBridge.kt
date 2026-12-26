@@ -755,6 +755,63 @@ object NativeBridge {
     @JvmStatic
     external fun hidePedalsApply()
 
+    @JvmStatic external fun setCustomViewEnabled(enabled: Boolean)
+    @JvmStatic external fun setRaceCameraProfile(
+        profile: Int, fov: Float, x: Float, y: Float, z: Float, pitch: Float, yaw: Float, roll: Float,
+        strength: Float, speedFov: Float, horizon: Float, lookAhead: Float,
+        inertia: Float, roadMotion: Float, nearClip: Float, brake: Float, throttle: Float,
+        returnTime: Float, fovStart: Float, fovEnd: Float, lookLimit: Float,
+        lookResponse: Float, vibration: Float, landing: Float,
+    )
+    @JvmStatic external fun setRaceCameraPreview(active: Boolean, sessionEpoch: Int)
+    @JvmStatic external fun getRaceCameraStatus(): FloatArray?
+    @JvmStatic external fun getRaceCameraSessionEpoch(): Int
+    @JvmStatic external fun getCameraCapabilities(): Int
+
+    @JvmStatic
+    private external fun initViewHooks(
+        odoAwakeOffset: Long,
+        odoUpdateOffset: Long,
+        odoOnDestroyOffset: Long,
+        odoCameraMainFieldOffset: Long,
+        carCamLateUpdateCallOffset: Long,
+        carCamSetBoxCamOffset: Long,
+        carCamChangeViewOffset: Long,
+        carCamMyCameraFieldOffset: Long,
+        replayTvHandlingOffset: Long,
+        cmBrainPushStateOffset: Long,
+        viewGetPlayerCarOffset: Long,
+        viewEngineBuildId: ByteArray,
+    ): Boolean
+
+    @JvmStatic
+    fun initViewHooksSafe(): Boolean {
+        val binding = OffsetTable.verifiedViewBinding() ?: run {
+            Logger.i(TAG, "View engine binding unavailable for this supported game version")
+            return false
+        }
+        if (!isAvailable) return false
+        return try {
+            initViewHooks(
+                binding.odoAwakeOffset,
+                binding.odoUpdateOffset,
+                binding.odoOnDestroyOffset,
+                binding.odoCameraMainFieldOffset,
+                binding.carCamLateUpdateCallOffset,
+                binding.carCamSetBoxCamOffset,
+                binding.carCamChangeViewOffset,
+                binding.carCamMyCameraFieldOffset,
+                binding.replayTvHandlingOffset,
+                binding.cmBrainPushStateOffset,
+                binding.viewGetPlayerCarOffset,
+                binding.viewEngineBuildId,
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initViewHooks failed", e)
+            false
+        }
+    }
+
     /** 安装涂装注入与导出防护 hooks（幂等；早期路径和 15s 延迟路径均可安全调用）。 */
 
     @JvmStatic

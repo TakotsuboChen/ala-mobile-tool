@@ -2,4 +2,15 @@
 <resources>
     <string name="app_name">Ala Mobile Tool</string>
     <string name="module_description">Ala Mobile 体验增强模块</string>
+    <string name="camera_horizontal_fov">按水平 FOV 输入</string>
+    <string name="camera_vertical_fov">按垂直 FOV 输入</string>
+    <string name="camera_number_title">%1$s · %2$s</string>
+    <string name="camera_preset_sync_full">模块预设已满，未同步的预设仍保存在游戏内。请从模块设置删除预设后重试。</string>
+    <string name="camera_hooks_unavailable">自定义视角不可用，游戏相机回调未就绪。</string>
+    <string name="camera_engine_mismatch">自定义视角不可用，游戏引擎版本未通过校验。</string>
+    <string name="camera_api_unavailable">自定义视角不可用，游戏缺少所需相机接口。</string>
+    <string name="camera_preset_sync_conflict">存在同名或已变更的模块预设。进入载入菜单处理同步冲突。</string>
+    <string name="camera_preset_sync_version">模块版本不匹配或预设数据不可用，本地预设已保留。</string>
+    <string name="camera_storage_retry">相机参数尚未保存，将自动重试。</string>
+    <string name="camera_storage_unavailable">无法读写相机设置。请检查设备存储后重试。</string>
 </resources>

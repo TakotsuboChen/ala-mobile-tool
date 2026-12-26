@@ -1222,6 +1222,14 @@ class AlaMobileModule : XposedModule() {
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "initHidePedals failed: ${e.message}")
                     }
+                    // View-specific hooks only; the upstream HUD removal is retained.
+                    try {
+                        val viewReady = NativeBridge.initViewHooksSafe()
+                        if (viewReady) OverlayManager.onViewHooksReady()
+                        logX(Log.INFO, TAG, "initViewHooks ready=$viewReady")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "initViewHooks failed: ${e.message}")
+                    }
                     // 涂装路径兜底刷新：确保 Context 就绪后同步真实 external media 目录，并覆盖早期未装配成功的窗口。
                     if (ctx != null) {
                         try {

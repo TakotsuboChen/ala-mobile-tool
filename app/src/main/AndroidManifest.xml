@@ -59,6 +59,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".camera.CameraActivity"
+            android:exported="false"
+            android:label="自定义视角"
+            android:theme="@style/Theme.AlaMobileTool" />
+
         <!-- 头像裁剪（canhub CropImageActivity）：override 主题为 AppCompat 系，
              否则 AppCompatActivity.onCreate 直接 IllegalStateException 闪退 -->
         <activity

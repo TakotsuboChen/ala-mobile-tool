@@ -22,6 +22,7 @@
 #include "lap_hook.h"
 #include "crash_hook.h"
 #include "livery_hook.h"
+#include "view_lifecycle_hook.h"
 #include "race_length_hook.h"
 #include "settings_defaults_hook.h"
 #include "res_hook.h"
@@ -699,6 +700,44 @@ Java_tools_alamobile_mod_NativeBridge_setHidePedalsEnabled(JNIEnv *env, jclass c
     hide_pedals_set_enabled((bool) enabled);
 }
 
+// Initialize View only from a verified version-specific engine binding.
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initViewHooks(JNIEnv *env, jclass clazz,
+                                                  jlong odo_awake,
+                                                  jlong odo_update,
+                                                  jlong odo_on_destroy,
+                                                  jlong odo_camera_main_field,
+                                                  jlong car_cam_late_update_call,
+                                                  jlong car_cam_set_box_cam,
+                                                  jlong car_cam_change_view,
+                                                  jlong car_cam_my_camera_field,
+                                                  jlong replay_tv_handling,
+                                                  jlong cm_brain_push_state,
+                                                  jlong view_get_player_car,
+                                                  jbyteArray view_engine_build_id) {
+    (void) clazz;
+    view_lifecycle_config_t cfg = {
+        .odo_awake_offset = (uintptr_t) odo_awake,
+        .odo_update_offset = (uintptr_t) odo_update,
+        .odo_on_destroy_offset = (uintptr_t) odo_on_destroy,
+        .odo_camera_main_field = (uintptr_t) odo_camera_main_field,
+        .car_cam_late_update_call_offset = (uintptr_t) car_cam_late_update_call,
+        .car_cam_set_box_cam_offset = (uintptr_t) car_cam_set_box_cam,
+        .car_cam_change_view_offset = (uintptr_t) car_cam_change_view,
+        .car_cam_my_camera_field = (uintptr_t) car_cam_my_camera_field,
+        .replay_tv_handling_offset = (uintptr_t) replay_tv_handling,
+        .cm_brain_push_state_offset = (uintptr_t) cm_brain_push_state,
+        .view_get_player_car_offset = (uintptr_t) view_get_player_car,
+    };
+    if (view_engine_build_id == NULL ||
+        (*env)->GetArrayLength(env, view_engine_build_id) != sizeof(cfg.view_engine_build_id)) {
+        return JNI_FALSE;
+    }
+    (*env)->GetByteArrayRegion(env, view_engine_build_id, 0,
+                              sizeof(cfg.view_engine_build_id), (jbyte *) cfg.view_engine_build_id);
+    if ((*env)->ExceptionCheck(env)) return JNI_FALSE;
+    return view_lifecycle_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
 // 查询 TC/ABS 介入指示灯信号（TcAbsIndicatorView 主线程 Handler 轮询，~60Hz）。
 // outTc/outAbs = jint[1]，native 侧已合成 25Hz 闪烁相位，Java 直读电平。
 // SetIntArrayRegion 直写缓冲，无对象分配，轮询路径零 GC 压力。
