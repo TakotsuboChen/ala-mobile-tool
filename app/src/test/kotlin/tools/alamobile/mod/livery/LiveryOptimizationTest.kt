@@ -2,6 +2,7 @@ package tools.alamobile.mod.livery
 
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import okio.GzipSink
 import okio.buffer
@@ -24,6 +25,7 @@ class LiveryOptimizationTest {
         LiveryClient.authTokenOverrideForTest = null
         LiveryClient.cdnStallCheckAfterMsForTest = null
         LiveryClient.cdnMinSpeedBpsForTest = null
+        LiveryClient.binaryRetryBackoffMsForTest = null
         LiveryClient.invalidateMarketCache()
     }
 
@@ -502,5 +504,53 @@ class LiveryOptimizationTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun downloadBinary_retriesOnMidStreamBodyAbortAnd5xxThenRecovers() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            LiveryClient.baseUrlOverrideForTest = "http://127.0.0.1:${server.port}"
+            LiveryClient.authTokenOverrideForTest = "trial-jwt"
+            LiveryClient.binaryRetryBackoffMsForTest = longArrayOf(0L, 0L)
+
+            val fullPayload = ByteArray(128 * 1024) { idx -> (idx % 251).toByte() }
+            // Attempt 1: server drops TCP mid-body (simulates "Software caused connection abort").
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(Buffer().write(fullPayload))
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+            )
+            // Attempt 2: transient 502.
+            server.enqueue(MockResponse().setResponseCode(502))
+            // Attempt 3: succeeds with complete payload.
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(fullPayload)))
+
+            val got = LiveryClient.downloadBinary("/v1/liveries/mod/submissions/sub1/trial-blob/1:17:suit", withAuth = true)
+            assertArrayEquals(fullPayload, got)
+            assertEquals(3, server.requestCount)
+
+            // 404 must fail fast without wasteful retries.
+            server.enqueue(MockResponse().setResponseCode(404))
+            val missing = LiveryClient.downloadBinary("/v1/liveries/mod/submissions/sub1/trial-blob/1:99:suit", withAuth = true)
+            assertNull(missing)
+            assertEquals(4, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun shouldPruneOrphanTrialBlobs_preservesCacheWhileClaimActiveOrDownloading() {
+        // Only prune when no active trial override, no active remote claim, and no download in flight.
+        assertTrue(LiveryStore.shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = false, hasActiveClaim = false, downloadInFlight = false))
+        // Must preserve partial blobs for resume while moderator still holds claim or is actively downloading.
+        assertFalse(LiveryStore.shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = false, hasActiveClaim = true, downloadInFlight = false))
+        assertFalse(LiveryStore.shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = false, hasActiveClaim = false, downloadInFlight = true))
+        assertFalse(LiveryStore.shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = false, hasActiveClaim = true, downloadInFlight = true))
+        assertFalse(LiveryStore.shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = true, hasActiveClaim = false, downloadInFlight = false))
+        assertFalse(LiveryStore.shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = true, hasActiveClaim = true, downloadInFlight = false))
     }
 }

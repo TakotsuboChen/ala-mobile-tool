@@ -122,10 +122,28 @@ object LiveryStore {
     @Volatile
     private var appContext: Context? = null
 
+    private val trialDownloadInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun bindAppContext(context: Context) {
         val resolved = context.applicationContext ?: context
         appContext = resolved
     }
+
+    internal fun boundAppContextOrNull(): Context? = appContext
+
+    internal fun beginTrialDownload() {
+        trialDownloadInFlight.incrementAndGet()
+    }
+
+    internal fun endTrialDownload() {
+        trialDownloadInFlight.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+    }
+
+    internal fun shouldPruneOrphanTrialBlobs(
+        hasActiveTrialInfo: Boolean,
+        hasActiveClaim: Boolean,
+        downloadInFlight: Boolean,
+    ): Boolean = !hasActiveTrialInfo && !hasActiveClaim && !downloadInFlight
 
     private fun notifyLiveriesChanged(context: Context?) {
         val ctx = context?.applicationContext ?: context ?: appContext
@@ -1576,18 +1594,14 @@ object LiveryStore {
     }
 
     fun purgeExpiredTrialIfLocalExpired() {
-        val info = readActiveTrialInfo()
-        if (info == null) {
-            pruneUnreferencedTrialBlobs(emptySet())
-            return
-        }
+        val info = readActiveTrialInfo() ?: return
         val now = System.currentTimeMillis()
         val expired = if (info.expiresAtMs > 0L) {
             now >= info.expiresAtMs
         } else {
             info.updatedAtMs > 0L && (now - info.updatedAtMs) >= 60L * 60L * 1000L
         }
-        if (expired) {
+        if (expired && trialDownloadInFlight.get() == 0) {
             Logger.i(TAG, "Local trial override expired (sub=${info.submissionId}), clearing trial slot")
             clearTrialOverride()
         }
@@ -1599,19 +1613,30 @@ object LiveryStore {
         activeClaimExpiresAtMs: Long = 0L,
     ) {
         purgeExpiredTrialIfLocalExpired()
-        val info = readActiveTrialInfo() ?: return
+        val info = readActiveTrialInfo()
         val now = System.currentTimeMillis()
-        val invalid = !isModerator ||
-            activeClaimedSubId.isBlank() ||
-            activeClaimedSubId != info.submissionId ||
-            (activeClaimExpiresAtMs > 0L && now >= activeClaimExpiresAtMs)
+        val hasActiveClaim = isModerator &&
+            activeClaimedSubId.isNotBlank() &&
+            (activeClaimExpiresAtMs <= 0L || now < activeClaimExpiresAtMs)
+        val inFlight = trialDownloadInFlight.get() > 0
+        if (info == null) {
+            // 仅在无活跃认领且无在途下载时清理孤儿 trial_blobs；
+            // 若审核员仍持有有效认领（如下载中途断网待点「重载」），保留已落盘密文用于断点续传。
+            if (shouldPruneOrphanTrialBlobs(hasActiveTrialInfo = false, hasActiveClaim = hasActiveClaim, downloadInFlight = inFlight)) {
+                pruneUnreferencedTrialBlobs(emptySet())
+            }
+            return
+        }
+        val invalid = !hasActiveClaim || activeClaimedSubId != info.submissionId
         if (invalid) {
-            Logger.i(
-                TAG,
-                "Reconcile trial override cleared (localSub=${info.submissionId}, remoteClaim=$activeClaimedSubId, isMod=$isModerator)",
-            )
-            clearTrialOverride()
-        } else {
+            if (!inFlight) {
+                Logger.i(
+                    TAG,
+                    "Reconcile trial override cleared (localSub=${info.submissionId}, remoteClaim=$activeClaimedSubId, isMod=$isModerator)",
+                )
+                clearTrialOverride()
+            }
+        } else if (!inFlight) {
             pruneUnreferencedTrialBlobs(info.blobRelPaths.toSet())
         }
     }

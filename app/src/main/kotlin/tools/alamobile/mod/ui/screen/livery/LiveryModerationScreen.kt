@@ -1538,6 +1538,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
     var errorMsg by remember(submissionId) { mutableStateOf<String?>(null) }
     var activeTrial by remember { mutableStateOf<Pair<String, String>?>(null) }
     var trialBusy by remember { mutableStateOf(false) }
+    var trialProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var mutated by remember(submissionId) { mutableStateOf(false) }
 
     // Decide dialog two-variable state
@@ -1639,41 +1640,68 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (!current.claimedByMe && current.status == "pending") {
+                                val claimBtnText = if (trialBusy) {
+                                    trialProgress?.let { (done, total) ->
+                                        if (total > 0) "载入中 $done/$total" else "载入中…"
+                                    } ?: "认领中…"
+                                } else {
+                                    "认领并下进试用槽"
+                                }
                                 TextButton(
-                                    text = "认领并下进试用槽",
+                                    text = claimBtnText,
                                     enabled = !trialBusy,
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
                                         scope.launch {
                                             trialBusy = true
-                                            val cRes = withContext(Dispatchers.IO) { LiveryClient.claimSubmission(current.id) }
-                                            if (cRes is LiveryClient.Result.Ok) {
-                                                mutated = true
-                                                val dlRes = withContext(Dispatchers.IO) { LiveryClient.downloadTrialToSandbox(current.id) }
-                                                if (dlRes is LiveryClient.Result.Ok) {
-                                                    Toast.makeText(context, "已载入临时试用槽，可开游戏验车", Toast.LENGTH_LONG).show()
-                                                } else if (dlRes is LiveryClient.Result.Err) {
-                                                    Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
+                                            trialProgress = null
+                                            try {
+                                                val cRes = withContext(Dispatchers.IO) { LiveryClient.claimSubmission(current.id) }
+                                                if (cRes is LiveryClient.Result.Ok) {
+                                                    mutated = true
+                                                    val dlRes = withContext(Dispatchers.IO) {
+                                                        LiveryClient.downloadTrialToSandbox(current.id) { done, total ->
+                                                            scope.launch { trialProgress = done to total }
+                                                        }
+                                                    }
+                                                    if (dlRes is LiveryClient.Result.Ok) {
+                                                        Toast.makeText(context, "已载入临时试用槽，可开游戏验车", Toast.LENGTH_LONG).show()
+                                                    } else if (dlRes is LiveryClient.Result.Err) {
+                                                        Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
+                                                    }
+                                                    refreshDetail()
+                                                } else if (cRes is LiveryClient.Result.Err) {
+                                                    Toast.makeText(context, cRes.message, Toast.LENGTH_LONG).show()
                                                 }
-                                                refreshDetail()
-                                            } else if (cRes is LiveryClient.Result.Err) {
-                                                Toast.makeText(context, cRes.message, Toast.LENGTH_LONG).show()
+                                            } finally {
+                                                trialProgress = null
+                                                trialBusy = false
                                             }
-                                            trialBusy = false
                                         }
                                     },
                                 )
                             } else if (current.claimedByMe) {
+                                val reloadBtnText = if (trialBusy && trialProgress != null) {
+                                    val (done, total) = trialProgress!!
+                                    if (total > 0) "重载 $done/$total" else "重载中…"
+                                } else {
+                                    "重载"
+                                }
                                 TextButton(
-                                    text = "重载",
+                                    text = reloadBtnText,
                                     enabled = !trialBusy,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         scope.launch {
                                             trialBusy = true
+                                            trialProgress = 0 to 0
                                             try {
-                                                val dlRes = withContext(Dispatchers.IO) { LiveryClient.downloadTrialToSandbox(current.id) }
+                                                val dlRes = withContext(Dispatchers.IO) {
+                                                    LiveryClient.downloadTrialToSandbox(current.id) { done, total ->
+                                                        scope.launch { trialProgress = done to total }
+                                                    }
+                                                }
                                                 activeTrial = withContext(Dispatchers.IO) { LiveryStore.readActiveTrialSummary() }
                                                 mutated = true
                                                 when (dlRes) {
@@ -1681,6 +1709,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                                     is LiveryClient.Result.Err -> Toast.makeText(context, dlRes.message, Toast.LENGTH_LONG).show()
                                                 }
                                             } finally {
+                                                trialProgress = null
                                                 trialBusy = false
                                             }
                                         }

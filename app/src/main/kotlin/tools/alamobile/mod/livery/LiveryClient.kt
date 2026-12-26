@@ -118,6 +118,9 @@ object LiveryClient {
     @Volatile internal var authTokenOverrideForTest: String? = null
     @Volatile internal var cdnStallCheckAfterMsForTest: Long? = null
     @Volatile internal var cdnMinSpeedBpsForTest: Long? = null
+    @Volatile internal var binaryRetryBackoffMsForTest: LongArray? = null
+
+    private val DEFAULT_BINARY_RETRY_BACKOFF_MS = longArrayOf(400L, 1_200L)
 
     internal fun appendProxyBypassQuery(urlOrPath: String): String {
         val t = urlOrPath.trim()
@@ -163,15 +166,57 @@ object LiveryClient {
         }
         val req = b.build()
         if (!enableStallGuard) {
-            return try {
-                httpClient.execute(req, retryOnIoError = true).use { resp ->
-                    if (!resp.isSuccessful) return null
-                    resp.body?.bytes()
+            val backoffs = binaryRetryBackoffMsForTest ?: DEFAULT_BINARY_RETRY_BACKOFF_MS
+            val maxAttempts = backoffs.size + 1
+            var lastErrMsg: String? = null
+            for (attempt in 0 until maxAttempts) {
+                if (Thread.currentThread().isInterrupted) return null
+                val call = httpClient.client().newCall(req)
+                var shouldRetry = false
+                try {
+                    call.execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val data = resp.body?.bytes()
+                            if (data != null && data.isNotEmpty()) return data
+                            lastErrMsg = "empty body (HTTP ${resp.code})"
+                            shouldRetry = attempt + 1 < maxAttempts
+                        } else if (resp.code >= 500) {
+                            lastErrMsg = "HTTP ${resp.code}"
+                            shouldRetry = attempt + 1 < maxAttempts
+                        } else {
+                            Logger.w(TAG, "downloadBinary($urlOrPath) HTTP ${resp.code}")
+                            return null
+                        }
+                    }
+                } catch (e: IOException) {
+                    if (call.isCanceled() || Thread.currentThread().isInterrupted) return null
+                    val errKind = e.javaClass.simpleName.ifBlank { "IOException" }
+                    httpClient.rotatePool("io:$errKind:${req.url.host}")
+                    lastErrMsg = e.message ?: errKind
+                    shouldRetry = attempt + 1 < maxAttempts
+                    if (shouldRetry) {
+                        Logger.w(
+                            TAG,
+                            "downloadBinary($urlOrPath) attempt ${attempt + 1}/$maxAttempts failed ($errKind: ${e.message}), retrying",
+                        )
+                    }
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
+                    return null
                 }
-            } catch (e: Throwable) {
-                Logger.w(TAG, "downloadBinary($urlOrPath) failed: ${e.message}")
-                null
+                if (!shouldRetry) break
+                val delayMs = backoffs.getOrElse(attempt) { 0L }
+                if (delayMs > 0L) {
+                    try {
+                        Thread.sleep(delayMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return null
+                    }
+                }
             }
+            Logger.w(TAG, "downloadBinary($urlOrPath) failed: $lastErrMsg")
+            return null
         }
         val call = httpClient.client().newCall(req)
         return try {
@@ -2161,100 +2206,180 @@ object LiveryClient {
         }
 
     fun downloadTrialToSandbox(subId: String, onProgress: (Int, Int) -> Unit = { _, _ -> }): Result<String> {
-        val mRes = jsonGet("/v1/liveries/mod/submissions/$subId/trial-manifest")
-        if (mRes is Result.Err) return mRes
-        val root = (mRes as Result.Ok).data
-        val title = root.optString("title", "")
-        val expiresAtMs = if (root.isNull("claim_expires_at_ms")) 0L else root.optLong("claim_expires_at_ms", 0L)
-        val arr = root.optJSONArray("items") ?: JSONArray()
-        val total = arr.length()
-        if (total == 0) return Result.Err("该审核单没有可试用文件")
+        LiveryStore.beginTrialDownload()
+        try {
+            val mRes = jsonGet("/v1/liveries/mod/submissions/$subId/trial-manifest")
+            if (mRes is Result.Err) return mRes
+            val root = (mRes as Result.Ok).data
+            val title = root.optString("title", "")
+            val expiresAtMs = if (root.isNull("claim_expires_at_ms")) 0L else root.optLong("claim_expires_at_ms", 0L)
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            val total = arr.length()
+            if (total == 0) return Result.Err("该审核单没有可试用文件")
 
-        val resolvedEntries = arrayOfNulls<LiveryStore.TrialSlotEntry>(total)
-        val pendingRemote = ArrayList<Triple<Int, JSONObject, String>>()
-        var completedProgress = 0
-        onProgress(0, total)
-
-        for (i in 0 until total) {
-            val o = arr.optJSONObject(i) ?: continue
-            val slotKey = o.optString("slot_key", "")
-            val expectedSha = if (o.isNull("blob_sha256")) "" else o.optString("blob_sha256", "")
-            val expectedSize = o.optInt("blob_size", 0)
-            val relPath = if (expectedSha.isNotBlank() && expectedSize > 0) {
-                LiveryStore.trialBlobRelPathBySha(expectedSha)
+            val resolvedEntries = arrayOfNulls<LiveryStore.TrialSlotEntry>(total)
+            val pendingRemote = ArrayList<Triple<Int, JSONObject, String>>()
+            val shaCache = HashMap<Pair<String, String>, String?>()
+            val appCtx = LiveryStore.boundAppContextOrNull()
+            val localBlobIndex = if (appCtx != null) {
+                buildVerifiedLocalBlobIndex(LiveryStore.loadDownloads(appCtx), shaCache)
             } else {
-                "liveries/trial_blobs/${subId}_${slotKey.replace(':', '_')}.aliv"
+                HashMap()
             }
+            var completedProgress = 0
+            var reusedTrial = 0
+            var reusedLocal = 0
+            onProgress(0, total)
 
-            if (expectedSize > 0 && LiveryStore.hasValidTrialBlob(relPath, expectedSize)) {
-                resolvedEntries[i] = LiveryStore.TrialSlotEntry(
-                    slotKey = slotKey,
-                    era = o.optInt("era", 0),
-                    teamId = o.optInt("team_id", 0),
-                    slotType = o.optString("slot_type", ""),
-                    carOrDriverId = o.optInt("car_or_driver_id", 0),
-                    paintMetallic = o.optInt("paint_metallic", 0),
-                    finishMatte = o.optInt("finish_matte", 0),
-                    blobRelPath = relPath,
-                )
-                completedProgress++
-                onProgress(completedProgress, total)
-            } else {
-                pendingRemote.add(Triple(i, o, relPath))
-            }
-        }
-
-        if (pendingRemote.isNotEmpty()) {
-            val workers = minOf(MAX_PARALLEL_BLOB_DOWNLOADS, pendingRemote.size)
-            val pool = Executors.newFixedThreadPool(workers)
-            val ecs = ExecutorCompletionService<Triple<Int, LiveryStore.TrialSlotEntry?, String?>>(pool)
-            val futures = ArrayList<Future<Triple<Int, LiveryStore.TrialSlotEntry?, String?>>>(pendingRemote.size)
-            try {
-                for ((slotIdx, o, relPath) in pendingRemote) {
-                    futures.add(
-                        ecs.submit(
-                            Callable {
-                                val slotKey = o.optString("slot_key", "")
-                                val blobUrl = o.optString("trial_blob_url", "")
-                                val bytes = downloadBinary(blobUrl, withAuth = true)
-                                    ?: return@Callable Triple(slotIdx, null, "下载试用密文失败 ($slotKey)")
-                                LiveryStore.writeTrialBlobAtRel(relPath, bytes)
-                                    ?: return@Callable Triple(slotIdx, null, "写入临时试用槽失败，请检查「所有文件访问」权限")
-                                val entry = LiveryStore.TrialSlotEntry(
-                                    slotKey = slotKey,
-                                    era = o.optInt("era", 0),
-                                    teamId = o.optInt("team_id", 0),
-                                    slotType = o.optString("slot_type", ""),
-                                    carOrDriverId = o.optInt("car_or_driver_id", 0),
-                                    paintMetallic = o.optInt("paint_metallic", 0),
-                                    finishMatte = o.optInt("finish_matte", 0),
-                                    blobRelPath = relPath,
-                                )
-                                Triple(slotIdx, entry, null)
-                            }
-                        )
-                    )
+            for (i in 0 until total) {
+                val o = arr.optJSONObject(i) ?: continue
+                val slotKey = o.optString("slot_key", "")
+                val expectedSha = (if (o.isNull("blob_sha256")) "" else o.optString("blob_sha256", "")).trim().lowercase()
+                val expectedSize = o.optInt("blob_size", 0)
+                val relPath = if (expectedSha.isNotBlank() && expectedSize > 0) {
+                    LiveryStore.trialBlobRelPathBySha(expectedSha)
+                } else {
+                    "liveries/trial_blobs/${subId}_${slotKey.replace(':', '_')}.aliv"
                 }
 
-                repeat(pendingRemote.size) {
-                    val (slotIdx, entry, errMsg) = ecs.take().get()
-                    if (errMsg != null || entry == null) {
-                        futures.forEach { it.cancel(true) }
-                        return Result.Err(errMsg ?: "下载试用密文失败")
+                val alreadyInTrial = if (expectedSha.isNotBlank() && expectedSize > 0) {
+                    verifyMailboxBlobSha256(relPath, expectedSha, expectedSize, shaCache)
+                } else {
+                    expectedSize > 0 && LiveryStore.hasValidTrialBlob(relPath, expectedSize)
+                }
+
+                var reused = alreadyInTrial
+                if (alreadyInTrial) {
+                    reusedTrial++
+                } else if (expectedSha.isNotBlank() && expectedSize > 0) {
+                    val srcRel = localBlobIndex[expectedSha to expectedSize]
+                    if (srcRel != null) {
+                        val stageRel = "$relPath.trial_stage"
+                        val stagedOk = try {
+                            CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                                val actual = CrossPkgMailbox.copyLocalToStageAndSha256(pkg, srcRel, stageRel)
+                                actual.equals(expectedSha, ignoreCase = true)
+                            }
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (stagedOk) {
+                            val committed = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                                CrossPkgMailbox.commitStagedFile(pkg, stageRel, relPath)
+                            }
+                            if (committed) {
+                                if (appCtx != null) {
+                                    tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(
+                                        appCtx,
+                                        CrossPkgMailbox.GAME_PACKAGES.first(),
+                                        relPath,
+                                    )
+                                }
+                                reused = true
+                                reusedLocal++
+                            }
+                        }
+                        if (!reused) {
+                            for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                                runCatching { CrossPkgMailbox.file(pkg, stageRel).delete() }
+                            }
+                        }
                     }
-                    resolvedEntries[slotIdx] = entry
+                }
+
+                if (reused) {
+                    resolvedEntries[i] = LiveryStore.TrialSlotEntry(
+                        slotKey = slotKey,
+                        era = o.optInt("era", 0),
+                        teamId = o.optInt("team_id", 0),
+                        slotType = o.optString("slot_type", ""),
+                        carOrDriverId = o.optInt("car_or_driver_id", 0),
+                        paintMetallic = o.optInt("paint_metallic", 0),
+                        finishMatte = o.optInt("finish_matte", 0),
+                        blobRelPath = relPath,
+                    )
                     completedProgress++
                     onProgress(completedProgress, total)
+                } else {
+                    pendingRemote.add(Triple(i, o, relPath))
                 }
-            } finally {
-                pool.shutdownNow()
             }
+
+            if (pendingRemote.isNotEmpty()) {
+                val workers = minOf(MAX_PARALLEL_BLOB_DOWNLOADS, pendingRemote.size)
+                val pool = Executors.newFixedThreadPool(workers)
+                val ecs = ExecutorCompletionService<Triple<Int, LiveryStore.TrialSlotEntry?, String?>>(pool)
+                val futures = ArrayList<Future<Triple<Int, LiveryStore.TrialSlotEntry?, String?>>>(pendingRemote.size)
+                try {
+                    for ((slotIdx, o, relPath) in pendingRemote) {
+                        futures.add(
+                            ecs.submit(
+                                Callable {
+                                    val slotKey = o.optString("slot_key", "")
+                                    val cdnUrl = if (o.isNull("cdn_url")) "" else o.optString("cdn_url", "").trim()
+                                    val blobUrl = o.optString("trial_blob_url", "")
+                                    val expectedSize = o.optInt("blob_size", 0)
+                                    var bytes = if (cdnUrl.isNotBlank()) {
+                                        downloadBlobWithFallback(cdnUrl, blobUrl)
+                                    } else {
+                                        downloadBinary(blobUrl, withAuth = true)
+                                    }
+                                    if (bytes != null && expectedSize > 0 && bytes.size != expectedSize) {
+                                        Logger.w(
+                                            TAG,
+                                            "Trial blob size mismatch ($slotKey: got=${bytes.size} expected=$expectedSize), retrying via proxy",
+                                        )
+                                        val fallbackUrl = if (cdnUrl.isNotBlank()) appendProxyBypassQuery(blobUrl) else blobUrl
+                                        bytes = downloadBinary(fallbackUrl, withAuth = true)
+                                            ?.takeIf { it.size == expectedSize }
+                                    }
+                                    if (bytes == null) {
+                                        return@Callable Triple(slotIdx, null, "下载试用密文失败 ($slotKey)")
+                                    }
+                                    LiveryStore.writeTrialBlobAtRel(relPath, bytes)
+                                        ?: return@Callable Triple(slotIdx, null, "写入临时试用槽失败，请检查「所有文件访问」权限")
+                                    val entry = LiveryStore.TrialSlotEntry(
+                                        slotKey = slotKey,
+                                        era = o.optInt("era", 0),
+                                        teamId = o.optInt("team_id", 0),
+                                        slotType = o.optString("slot_type", ""),
+                                        carOrDriverId = o.optInt("car_or_driver_id", 0),
+                                        paintMetallic = o.optInt("paint_metallic", 0),
+                                        finishMatte = o.optInt("finish_matte", 0),
+                                        blobRelPath = relPath,
+                                    )
+                                    Triple(slotIdx, entry, null)
+                                }
+                            )
+                        )
+                    }
+
+                    repeat(pendingRemote.size) {
+                        val (slotIdx, entry, errMsg) = ecs.take().get()
+                        if (errMsg != null || entry == null) {
+                            futures.forEach { it.cancel(true) }
+                            return Result.Err(errMsg ?: "下载试用密文失败")
+                        }
+                        resolvedEntries[slotIdx] = entry
+                        completedProgress++
+                        onProgress(completedProgress, total)
+                    }
+                } finally {
+                    pool.shutdownNow()
+                }
+            }
+            val entries = resolvedEntries.filterNotNull()
+            if (!LiveryStore.installTrialOverride(subId, title, entries, expiresAtMs = expiresAtMs)) {
+                return Result.Err("激活临时试用清单失败")
+            }
+            Logger.i(
+                TAG,
+                "Trial sandbox ready sub=$subId total=$total reusedTrial=$reusedTrial reusedLocal=$reusedLocal downloaded=${pendingRemote.size}",
+            )
+            return Result.Ok(title)
+        } finally {
+            LiveryStore.endTrialDownload()
         }
-        val entries = resolvedEntries.filterNotNull()
-        if (!LiveryStore.installTrialOverride(subId, title, entries, expiresAtMs = expiresAtMs)) {
-            return Result.Err("激活临时试用清单失败")
-        }
-        return Result.Ok(title)
     }
 
     fun decideSubmission(
