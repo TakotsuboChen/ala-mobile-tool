@@ -1,6 +1,6 @@
 # 云端涂装系统与本地涂装装配设计契约
 
-> **状态**：活跃（已上线并通过本地原生 C 加速、v4 全流程、`liveries19` 25-VIP 高强压测、`1.0.6 Beta 1` 双端真机实时切换及 `1.0.7 Alpha 1` 四态默认不修改与现实涂装车队车手元数据/官方色真机验收） · 最后编纂：2026-12-22
+> **状态**：活跃（已上线并通过本地原生 C 加速、v4 全流程、`liveries19` 25-VIP 高强压测、`1.0.6 Beta 1` 双端真机实时切换、`1.0.7 Alpha 1` 四态默认不修改与现实涂装元数据/官方色、`1.0.7 Fix 2` 上传分层与 `paddock-api:2.0.0-trial-cdn1` 审核试用 CDN/续传全链路验收） · 最后编纂：2026-12-26
 > 一句话结论：在「配置 → 涂装」交付双端联动的涂装市场与本地编辑生态（市场 / 我的下载 / 上传草稿 / 双向反馈中心 / 审核试用，以及涂装编辑本地图片直读），以 **R2 私有桶 + 异步 `publishing` 全网 25-VIP 预热闸门 CDN + 客户端 `6` 并发/本地 Garage `3 GiB` 断流应急热备** 实现全链路高速分发与月度下载流量配额体系，遵循游戏原生「每队 1 车贴 + 1 赛车服 + 2 头盔」槽位模型，以 **`256×256` 预览 + 原生 C `liblivery-png.so` + 全链路 `ALIV1` AES-256-GCM 密文与游戏内 `Texture2D` 纯内存注入** 保护云端创作。
 > **相关文档**：[`LIVERY_CDN_RESEARCH.md`](LIVERY_CDN_RESEARCH.md)、[`PADDOCK_PLAN.md`](PADDOCK_PLAN.md)、[`AVATAR_OSS.md`](AVATAR_OSS.md)、[`../notes/CAR_IDENTIFICATION.md`](../notes/CAR_IDENTIFICATION.md)
 > **证据图例**：`[V]` 源码 / 实测 / 命令实证 · `[?]` 窄分支待观察 · `[X]` 已证伪或被取代方案
@@ -91,6 +91,9 @@
 - **`[X]` 向游戏注入含非 ASCII 变音拉丁字母（如 `Pérez`、`Hülkenberg`、`Räikkönen`）或超过两段/含 `Jr.`/`Sr.` 的车手姓名**（2026-12-22 `MEIZU_20` 实机反馈）：Ala Mobile 内置 TMP 字体图集对非 ASCII 字母渲染适配极差，多段姓名亦破坏游戏 UI 分段；现已全量规范为纯可打印 ASCII（`0x20..0x7E`）与严格两段 `FirstName LastName`（如 `Carlos Sainz`、`Nyck De-Vries`）并以单测锁死。
 - **`[X]` 增量更新时逐项就地 `CrossPkgMailbox.copyLocal(src, dst)` 复用 `.aliv` 且仅按 `fileLength` 判定完好**（2026-12-26 `1.0.7` 线上迈凯伦头盔事故实证）：服务端 `ON CONFLICT (pack_id, era, team_id, slot_type) DO UPDATE` 互换头盔后保留原 `itemId` 且按 `helmet_1` → `helmet_2` 排序，就地复制第一步把 `helmet_1` 覆写成 `helmet_2` 后，第二步又把刚被污染的 `helmet_1` 拷回 `helmet_2`，导致双车手同盔并同步污染 `GameMirror`。现已改为两阶段 `.stage` 暂存 + 实盘 SHA-256 校验后再统一原子提交（`LiveryClient.executeTwoPhaseLocalReuse`）。
 - **`[X]` `LiveryStore.syncPackMeta` / `syncPackDriverMeta` 不校验 `blobSha256` 直接拿远端最新版车手元数据覆写本地旧版槽位**（2026-12-26 同起事故前半段）：会导致本地尚未更新 `.aliv` 时车手名先被换新、游戏内名盔反转。现已通过 `shouldSyncSlotMeta` 锁死同 `blobSha256`（或版本不落后）方可同步槽位级元数据。
+- **`[X]` 审核试用更新单将原包已上架 R2 槽位全部经 VPS 代理串流（`allowRedirect=false` 且不下发 `cdn_url`）、且客户端不复用本地市场 `.aliv`**（2026-12-26 小米 `elish` 44 槽更新单 `01a2b1f3` 实证）：仅改 7 槽却从 VPS 串流全部 44 槽（~39.4 MB）耗时 ~80s，极易被系统切后台/省电断网打断。现已改为服务端 `trial-manifest` 下发原包 `cdn_url`、`trial-blob` 原包槽位按 `proxy!=1` 放行 `302` 跳 EdgeOne CDN（`Cache-Control: no-store`），客户端优先本地市场两阶段 0 流量复用再走 CDN→`?proxy=1` 回退。
+- **`[X]` `purgeExpiredTrialIfLocalExpired()` 在 `readActiveTrialInfo() == null` 时无条件 `pruneUnreferencedTrialBlobs(emptySet())`**（2026-12-26 同起事故实证）：试用下载全量完成后才写 `trial_override.json`，中途断网刷新页面后把刚下好的 20–30 个 `.aliv` 全部清空，彻底摧毁按 SHA 命名的断点续传，导致每次「重载」从 0/44 重头来。现已改为仅在 `reconcileTrialOverride` 确认无活跃认领且无在途下载（`trialDownloadInFlight == 0`）时清理孤儿文件。
+- **`[X]` 二进制下载仅对建连/拿响应头做 0ms 重试、读 `resp.body?.bytes()` 抛 `SocketException` 直接失败并取消整批 44 槽**（2026-12-26 同起事故实证）：HyperOS 后台瞬断报 `Software caused connection abort` 紧跟 `UnknownHostException`（8ms 内即二次失败）导致单槽失败即全批中止。现已将读正文纳入 3 次退避重试（`400ms / 1200ms` + `rotatePool`，4xx 快失败），并接入 `onProgress` 实时展示下载进度。
 
 ---
 
@@ -121,3 +124,7 @@
   - 复盘线上反馈（荣耀 `ALI-AN00` 44 槽套装反复报「请为二号车手头盔选择对应的车手」且无法选回同一车手）：新增纯逻辑事实源 `LiveryUploadSlotLogic.kt`，统一 `picked > staged > inherited` 分层车手解析（杜绝穿透 `inherited` 制造假象并被 `drv.id == curDriverId` 锁死）、替换头盔图自动继承原车手/涂装车队（先删后选置空）、`dirtyStagedFlagKeys` + `syncStagedSlotFlags`/`flushDirtyStagedSlotFlags` 防止切网 `PATCH` 静默丢同步及预传在途竞态、`findMissingHelmetDrivers`/`findMissingDisplayTeams` 覆盖 `inheritedFlagOverrides` 并在 Toast 标明车队名与`（另有 N 处未选）`同时自动切队。
   - 修正 `LiveryConstants.activeAeroHelmetTCamLabel` 标反问题：主动空力一号车手为 `黑色 T 架`、二号车手为 `黄色 T 架`。
   - `./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease`（`45/45` 单测含 `LiveryUploadSlotLogicTest` 全绿）、APK DEX 实证、`MEIZU_20` 装机及 CI Run `51929252151`（源仓 `v1.0.7-Fix-2` + 镜像仓 `107302-1.0.7_Fix_2` + 镜像 README）全部验收通过。
+- **`2026-12-26` 审核试用槽位下载全链路加速、断点续传保活与读流重试（`paddock-api:2.0.0-trial-cdn1` + `ala-mobile-tool`） `[V]`**：
+  - 服务端（`d85bb72`）：`MobileLiveryModTrialManifest` 对更新单原包继承槽位附带 `cdn_url`（`staged` 槽位不暴露）；`MobileLiveryModTrialBlob` 对原包继承槽位默认 `302 Found` 跳转 EdgeOne CDN（`Cache-Control: no-store`，`?proxy=1` 走 VPS 本地热备兜底），已通过真库集成测试 `TestLiveryModTrial_InheritedSlotUsesCDNAndProxyFallback` 并上线广州 VPS（现网老版审核客户端即刻受益）。
+  - 客户端（`e4c9dac`）：`LiveryStore` 移除 `purgeExpiredTrialIfLocalExpired()` 对 `trial_blobs/` 的无条件清空，改由 `reconcileTrialOverride` 在无活跃认领且 `trialDownloadInFlight == 0` 时清理；`LiveryClient.downloadTrialToSandbox` 增加本地市场 `buildVerifiedLocalBlobIndex` 两阶段 0 流量复用 + 原包 `downloadBlobWithFallback(cdnUrl, trialBlobUrl)` + `expectedSize` 校验；`downloadBinaryWithStallGuard` 将读响应体纳入 3 次退避重试（`400ms/1200ms` + `rotatePool`）；`LiveryModerationScreen` 认领/重载按钮接入 `onProgress` 展示 `载入中 X/Y` / `重载 X/Y`。
+  - 验收：`LiveryOptimizationTest` 新增 2 项单测（模拟 `DISCONNECT_DURING_RESPONSE_BODY` + 502 恢复与孤儿清理门控），`:app:testDebugUnitTest :app:lint :app:assembleRelease` 全绿，DEX 实证通过并已装机至 `MEIZU_20`。

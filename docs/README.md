@@ -203,7 +203,7 @@
 | [`design/TC_LEVEL_DESIGN.md`](design/TC_LEVEL_DESIGN.md) | 活跃 | TC 档位调节设计 |
 | [`design/AVATAR_OSS.md`](design/AVATAR_OSS.md) | 活跃 | **头像对象存储直连**：OSS V4 与 AWS SigV4 的三处差异、版本号进路径不进 query、迁移三条红线、缓存/解码阈值耦合 |
 | [`design/BUILTIN_NPATCH_DESIGN.md`](design/BUILTIN_NPATCH_DESIGN.md) | 活跃 | **内置免管理器 NPatch 设计方案**（单轨 `8.1.0 Fix 7`）：零清单直载 `AlaMobileModule`、`InstanceMode` 实例隔离、**Lv0 (`-l 0 --injectdex`) 零 `origin.apk` 缓存直启 + 移除 `:npatch_splash` 中转**、离线全量 DLC + 极速纯白冷启、`Takotsubo.jks` 原签名覆盖 |
-| [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 四态涂装编辑默认不修改与原厂分离 / 本地 `.aloc` 直读防 Android 16+ FUSE 白模 / 1950–2026 现实涂装车队车手英文名·型号引擎·国籍·F1 官方色自动注入与存量免重下回填 / 增量复用 / 上传草稿事务 / 双向反馈与认领 / 审核 `publishing` 异步缓存 / 审核历史快照 / `.aliv` 内存解密 + C `liblivery-png.so`） |
+| [`design/LIVERY_DESIGN.md`](design/LIVERY_DESIGN.md) | 活跃 | **云端涂装系统与本地涂装装配设计契约（v4）**（市场 / 下载配额与赞助提额 / 四态涂装编辑默认不修改与原厂分离 / 本地 `.aloc` 直读防 Android 16+ FUSE 白模 / 1950–2026 现实涂装车队车手英文名·型号引擎·国籍·F1 官方色自动注入与存量免重下回填 / 增量复用与免配额自愈 / 上传草稿分层与事务 / 双向反馈与认领 / 审核试用原包 CDN 302+本地复用+断点续传+读流退避重试 / 审核 `publishing` 异步缓存 / 审核历史快照 / `.aliv` 内存解密 + C `liblivery-png.so`） |
 | [`design/LIVERY_CDN_RESEARCH.md`](design/LIVERY_CDN_RESEARCH.md) | 活跃 | **涂装市场低成本存储与 CDN 分发研究**（Cloudflare R2 + EdgeOne 上线 `publishing` ~23–25 VIP 预热与熔断 + 平时 `6` 个三网跨大区核心 L2 锚点纯完整 `GET` 双轨保活 + `3 GiB` 有界 `?proxy=1` 热备、`liveries19` & `liveries29` 实测） |
 
 ### 归档（`archive/`）
