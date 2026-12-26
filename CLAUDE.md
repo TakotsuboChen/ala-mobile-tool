@@ -5,7 +5,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Cross-session handoff
 
 - On session start: invoke the `lsposed-mod-dev` skill first, then read [HANDOFF.md](HANDOFF.md) fully, then summarize the previous session's goal, current state, and next step before proceeding.
-- ⚠️ **`/handoff` 在本项目 = skill 固定流程 + `docs/` 固化**（用户 2026-10-26 定案）。skill 自带的固化只覆盖 CLAUDE.md / 记忆 / Skill 三个载体，**完全不提 `docs/`**；而本项目的全部逆向研究成果都在 `docs/` 下（`TECHNICAL_ANALYSIS.md` / `notes/` / `design/`）。执行 `/handoff` 时**必须额外**按 [`docs/README.md`](docs/README.md) §2 分流判据把本次的研究结论、踩坑、已否决方案写进对应文档（§1 五节骨架 + `[V]/[?]/[X]` 标注），并同步 §5 索引。**唯一豁免**：本次会话纯属 UI 微调 / 构建 / 部署、没有产生新逆向结论 → 可跳过并在报告里说明。理由见 memory `handoff-must-also-update-docs`。
+- ⚠️ **`/handoff` 在本项目 = skill 固定流程 + `docs/` 固化 + 姊妹仓 `../ala-mobile-paddock` 同步提交**（用户 2026-10-26 / 2026-12-26 定案）。skill 自带的固化只覆盖当前仓的 Git 与 CLAUDE.md / 记忆 / Skill 三个载体，**完全不提 `docs/` 与姊妹仓**：
+  1. **`docs/` 固化**：执行 `/handoff` 时必须按 [`docs/README.md`](docs/README.md) §2 分流判据把本次的研究结论、踩坑、已否决方案写进对应文档（§1 五节骨架 + `[V]/[?]/[X]` 标注），并同步 §5 索引（唯一豁免：纯属 UI 微调 / 构建 / 部署、没有产生新逆向结论 → 可跳过并在报告里说明；见 memory `handoff-must-also-update-docs`）。
+  2. **姊妹仓 `../ala-mobile-paddock` 必检与同步提交**：执行 `/handoff` 步骤 1/3 时**必须同步检查 `git -C ../ala-mobile-paddock status --short`**；凡本会话产生、或核对 VPS 线上运行镜像已实际部署的未提交服务端改动，**必须一并跑单测验证并切片 `git commit && git push` 到 `../ala-mobile-paddock` 的 `origin/main`**，严禁将其当作「跨会话在途改动」机械跳过（2026-12-26 教训：`service/cdn_warmup.go` 于 11:43 部署 `paddock-api:2.0.0-cdn-smooth1` 后，连续 3 次 `/handoff` 均漏提未核对线上镜像）。只有确属未完成/未部署的草稿才保留并明确说明原因。
 
 ## Project Overview
 
