@@ -1,6 +1,6 @@
 # 渲染分辨率覆盖与抗锯齿（DirectTAA / MSAA）逆向与实测研究
 
-> 状态：**活跃** · 最后编纂：2026-12-24
+> 状态：**活跃** · 最后编纂：2026-12-26
 > 一句话结论：Ala Mobile 8.1.0（Unity 2022.3.62f3 Built-in Forward / Vulkan）原生将渲染分辨率封顶在 80% 且赛道关闭 Beautify 直绘 Backbuffer；`main` 已合入低开销「覆盖渲染分辨率（50%–200%）」、照相模式快门开/关输出分辨率全量对齐、「去除照相模式的 Logo」开关（`res_hook.c`）以及解耦协作的「抗锯齿覆盖（实验性）」（不修改 / 关闭抗锯齿 / `DirectTAA v1`，`aa_hook.c`）。
 
 ---
@@ -56,6 +56,10 @@
 - `MEIZU_20` 实机日志实证（`1.0.7 Alpha 4`，2026-12-24）：
   - `pid=28763`（关特效 `beautifyActive=0, standaloneTAA=1, 200% 4800×2160`）：`44.3–50.6 FPS`，修复前 `00:01:33` / `00:04:24` 拍照日志实证误抓裸 `superResRT` 导致静态对比几乎无抗锯齿；修复为 `res_set_photo_source_rt(hist_write)` 后 `libala-core.so` 命中 `taaRT` 路径。
   - `pid=3935`（开特效 `beautifyActive=1, standaloneTAA=0, 200% 4800×2160, fmt=22, dm=1`）：`DirectTAA v1` 经 Beautify FXAA3 槽位持续运行（`preCull=2682 dTaa=2682`），受 200% + Beautify 全套 HDR 后处理 + `dm=1` Depth Pre-Pass 叠加影响帧率为 `6.5–9.4 FPS`，`00:14:05` 照相模式成片抗锯齿效果经用户实测确认通过 `[V]`。
+- 远端用户 `vivo V1981A`（iQOO Neo3 / SD865 / Adreno 650 / Android 12 / Vulkan 1.1 `gfxDeviceType=21`）黑屏取证与 `DirectTAA v1r2` 实证（2026-12-26）：
+  - `ala_tool_log_20261226_182455.txt` 实证：`mode=0` + `200%`（`4816×2160 fmt=22`）车库与赛道游玩 6 分钟正常；连续 3 次在车库（`beautifyActive=1, standaloneTAA=0, pass=0, copyTex=1`）切至 `mode=2` 均立即黑屏、切回 `mode=0` 即恢复，全程无崩溃与 C# 异常。
+  - 对 `datapack.unity3d` 中 18 个 Unity 原生 Vulkan Shader（`Custom/FXAA3`、`TemporalAntialiasing`、`BeautifyMobile`、`MotionBlur`）做 SPIR-V 扫描：`OpSwitch=0`、`OpUndef=0`、`OpIsNan=0`、`OpIsInf=0`、`CullDistance=0`、`Fma=0`；而旧 `DirectTAA v1` 因 `glslc -O`（`spirv-opt` 冗余消除在 Adreno 650 闭源驱动已知静默误编译，且 `--merge-return` 将早 `return` 展开成 11 处 0-case `OpSwitch` + `OpUndef`）、`mediump` 下 10 处带 `RelaxedPrecision` 装饰的 `OpIsNan`/`OpIsInf`、未重声明 `gl_PerVertex` 携带 `BuiltIn CullDistance`，以及 `Graphics.CopyTexture(hist_write, dst)` 叠加触发黑屏 `[V]`。
+  - 改由 `.tools/build_taa_bundle_v1.py` 以 `glslc --target-env=vulkan1.0 -O0` 重编（`OpSwitch/OpUndef/OpIsNan/OpIsInf/CullDistance/OpFunctionCall` 全为 0，保留 FP16 `RelaxedPrecision` p0 `626` / p1 `574`）并将 `beautify` 回写改走 `Graphics.Blit` 后，`MEIZU_20`（`pid=21792`）实机复测 `2400×1080 fmt=22` 达 `115.6–120.2 FPS`，两次热切 `-1→2→-1` 正常释放历史 RT、画面正常无报错 `[V]`。
 
 ---
 
@@ -76,14 +80,14 @@
 
 ### 3.2 已合入 `main`：抗锯齿覆盖（实验性）与 `DirectTAA v1`（`1.0.7 Alpha 4`）
 
-- **Native 与着色器资产**：`native/src/aa_hook.h`、`native/src/aa_hook.c`（由 `native/src/ala_core.c` 暴露 `initHardwareAa` / `setHardwareAaMode` / `getAaDiagStatus`，传入 117 项偏移；在 `livery_hook.c` 的 `EventSystem.Update` 中紧随 `res_on_unity_main_tick()` 后调 `aa_on_unity_main_tick()`），配套 `app/src/main/assets/ala_taa_modern.bundle`（`29,078 B`，`Hidden/AlaMobile/DirectTAAv1`，Vulkan SMOL-V + GLES3 双后端，解压缓存名 `ala_taa_direct_v1.bundle`）。
+- **Native 与着色器资产**：`native/src/aa_hook.h`、`native/src/aa_hook.c`（由 `native/src/ala_core.c` 暴露 `initHardwareAa` / `setHardwareAaMode` / `getAaDiagStatus`，传入 117 项偏移；在 `livery_hook.c` 的 `EventSystem.Update` 中紧随 `res_on_unity_main_tick()` 后调 `aa_on_unity_main_tick()`），配套 `app/src/main/assets/ala_taa_modern.bundle`（`32,547 B`，`.tools/build_taa_bundle_v1.py` 以 `glslc --target-env=vulkan1.0 -O0` 构建，`Hidden/AlaMobile/DirectTAAv1` `CAB-ala0direct0taa0v1r200000000000`，Vulkan SMOL-V + GLES3 双后端，解压缓存名 `ala_taa_direct_v1_r2.bundle` 并自动清理旧缓存）。
 - **核心策略**：
   - 与 `res_hook.c` 解耦：`aa_hook` 不再 hook `applyChosenResolution` 或自建 `PresentCamera`/`superResRT`，通过 `res_hook.h` 6 个协作接口共享 `sceneRT` 与拍照源 `taaRT`。
-  - `DirectTAA v1` 还原 `v11 DirectTAAv9` 完整算法（5-tap Cross + 亚像素多项式钟形重建 + 零 Pre-Pass 硬件深度重投影 + 座舱双假设锁 `d > 0.02` + `thinPad=0.42` + 高频防闪锁 + `0.94 / 0.87` 混合权重），保留 32-bit `RGB111110Float` + `PresentCamera Clear Nothing` 零画质代价优化、方向盘 SDF 增强（`0.18 / 0.28 / 0.35`）与 `Trilinear + Aniso 4x`。
+  - `DirectTAA v1r2` 保持 `v11 DirectTAAv9` 完整算法与 `0.94 / 0.87` 混合权重（5-tap Cross + 亚像素多项式钟形重建 + 零 Pre-Pass 硬件深度重投影 + 座舱双假设锁 `d > 0.02` + `thinPad=0.42` + 高频防闪锁），同时加固老驱动兼容性：显式 `out gl_PerVertex { vec4 gl_Position; };` 去 `CullDistance`、全内联零 `OpSwitch`/`OpUndef`、`highp` 范围检测 + `OpSelect` 替代 `mediump` `OpIsNan`/`OpIsInf`、防 `NaN` 逃逸 `offscreen` 判定，以及 `beautify` 路径 seed/回写统一使用 `Graphics.Blit`；保留 32-bit `RGB111110Float` + `PresentCamera Clear Nothing`、方向盘 SDF 增强与 `Trilinear + Aniso 4x`。
 - **Kotlin 配置与 UI**：
   - `ModConfig.kt`：`HardwareAaMode` 精简为 3 档：`UNCHANGED`（不修改）、`OFF`（关闭抗锯齿）、`TAA`（DirectTAA v1）；旧测试版 SMAA/MSAA/SSAA 配置值在 `from()` 安全回落至 `UNCHANGED`。
   - `ConfigurePagerMiuix.kt`：杂项页「去除照相模式的 Logo」下方展示「抗锯齿覆盖（实验性）」（副标题 `替换游戏原生的软件抗锯齿`，图标 `AntiAliasingIcon`），从其他档位切至 `DirectTAA v1` 时弹出 `⚠️ DirectTAA v1 说明` 双按钮确认弹窗（取消 / 确认开启），说明 Unity 2022.3.62f3 Built-in Forward 局限、自研原理与 120 FPS 功耗增幅 ~30% / 轻微拖影软化代价。
-- **日志指纹**：`aa_hook: installed DirectTAA v1`、`aa_hook: DirectTAA v1 preCull jitter active`、`aa_hook: DirectTAA v1 active[beautify|standalone]`、`res_hook: photo(shutter=off) captured taaRT|superResRT`。
+- **日志指纹**：`aa_hook: installed DirectTAA v1r2`、`aa_hook: DirectTAA v1 preCull jitter active`、`aa_hook: DirectTAA v1r2 active[beautify|standalone]`（`beautify` 附 `copyTex=0`）、`res_hook: photo(shutter=off) captured taaRT|superResRT`。
 
 ---
 
@@ -101,10 +105,13 @@
 10. **在 120 FPS 下试图把 3-Pass TAA 功耗压回与原生 1-Pass（`4.18 W @ 220 MHz 72.8%`）持平** → 物理上不可达 `[V]`——原生 220 MHz 余量不足 10%，任何额外离屏 RenderPass 必然触发 Adreno 升频至 `295+ MHz`。不要再试。
 11. **快门开启路径直接将 `superResRT` 无翻转 `Graphics.Blit` 进 `rt2`，或保留原版 5 张 `ARGBFloat` RT + C# 逐像素 `GetPixel`/`powf`/`SetPixel` 跑 200% 超采** → 前者会被 `Hidden/MotionBlur/Apply` 无条件 `uv.y = 1.0 - uv.y` 翻成倒图，后者在 200%（`4800×2160`）下占 ~830 MB 显存并在主线程卡死 1000 万次 `powf` `[V]`。必须预 Y-flip + `ARGBHalf` + GPU Linear→sRGB 读回。不要再试。
 12. **在 `res_hook` 与 `aa_hook` 并存时重复 hook `applyChosenResolution` / 双建 `PresentCamera`，或在独立 `DirectTAA`（`standaloneTAA=1`）下让 `>100%` 照相模式直读 `superResRT`** → 前者引发双重拦截与相机目标互相覆盖，后者抓到的是 `DirectTAA` 处理前的原始抖动帧，导致 `>100%` 静态拍照几乎无抗锯齿 `[V]`。必须由 `res_hook` 独占分辨率与 `PresentCamera`，并由 `aa_hook` 每帧经 `res_set_photo_source_rt(hist_write)` 登记融合后成品 `taaRT`。不要再试。
+13. **用 `glslc -O` 编译自注入 Vulkan Shader、保留隐式 `BuiltIn CullDistance` / 早 `return` 展开的 0-case `OpSwitch` / `mediump` `OpIsNan`/`OpIsInf`，并在 `beautify` 路径用 `Graphics.CopyTexture(hist_write, dst)` 回写** → 在 Adreno 740 与 `spirv-val` 上全绿，但在 `vivo V1981A`（SD865 / Adreno 650 / Android 12 Vulkan 1.1）车库 `beautifyActive=1` 下 100% 黑屏 `[V]`。必须使用 `glslc --target-env=vulkan1.0 -O0` + 显式 `gl_PerVertex` + 无早 `return` 内联 + `highp` 范围判定替代 `isnan`/`isinf` + `Graphics.Blit` 回写（`v1r2`）。不要再试。
 
 ---
 
 ## 5. 待验证
+
+- `[?]` 远端 `vivo V1981A`（Adreno 650 / Android 12）用户复测 `DirectTAA v1r2`（`ala_taa_direct_v1_r2.bundle` + `copyTex=0`），确认黑屏已彻底解决。
 
 - `[?]` 若未来切回 `feat/aa-override` 继续优化 TAA：调回中间黄金点（去掉 `disocc` 对锯齿边的误杀 + `0.90/0.78` 权重 + 轻度 CAS `0.25–0.30`），并实测 `CommandBuffer.CopyTexture`（`0x3383568`）硬件 DMA 替代 `PresentCamera Blit` 在 Adreno Vulkan 上的兼容性与功耗降幅；同时实测 `SteeringWheelUI.BuildHUD`（`0x1A9DD58`）源头替换下划线或 SDF 参数 `dilate=0.18 / softness=0.28 / persp=0.35` 对方向盘断线的实际改善。
 - `[?]` 在平板 `OPD2413` 与其他分辨率/刷新率设备上验证 `res_hook`（50%–200% 切换与切回「不修改」还原）。
