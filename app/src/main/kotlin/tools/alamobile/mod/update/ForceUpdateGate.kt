@@ -53,37 +53,18 @@ object ForceUpdateGate {
 
     private const val TAG = "ForceUpdateGate"
 
-    private const val TOAST_TEXT_MODULE =
-        "模块已更新，当前版本功能失效，请到 Ala Mobile Tool、GitHub 或 QQ 群下载更新！"
-    private const val TOAST_TEXT_GAME =
-        "Ala Mobile Pro 版本未适配，功能失效，请到 QQ 群下载最新 Ala Mobile Pro！"
-    /**
-     * 引擎版本正确，但打包修订号低于当前适配值（Fix N < SUPPORTED_COEX_FIX）。
-     */
-    private const val TOAST_TEXT_GAME_OUTDATED =
-        "Ala Mobile Pro 版本过旧，功能失效，请到 QQ 群下载最新 Ala Mobile Pro！"
-    /**
-     * 引擎版本正确，但打包修订号高于当前适配值（Fix N > SUPPORTED_COEX_FIX）。
-     */
-    private const val TOAST_TEXT_GAME_NEWER =
-        "当前 Ala Mobile Pro 版本较新，功能失效，请更新 Ala Mobile Tool！"
-
-    /**
-     * 内置 NPatch 框架不匹配（版本号匹配，但非配套内置 NPatch 875）。
-     */
-    private const val TOAST_TEXT_NPATCH =
-        "Ala Mobile Pro 框架不兼容，功能失效，请到 QQ 群下载最新 Ala Mobile Pro！"
-    private const val TOAST_TEXT_BOTH =
-        "Ala Mobile Pro 与模块版本不匹配，功能失效，请到 QQ 群更新 Ala Mobile Pro 和 Ala Mobile Tool！"
     private const val TOAST_TEXT_NOT_LOGIN =
-        "您尚未登录围场，模块功能将不会生效，请先返回 Ala Mobile Tool 登录！"
+        "您尚未登录围场，模块功能将不会生效，请返回 Ala Mobile Tool 登录后彻底关闭并重启游戏！"
+    /** 门控拦截后在信箱检测到有效登录态：明确引导用户重启游戏，而非继续误以为“重登还是不行”。 */
+    private const val TOAST_TEXT_LOGIN_RESTART =
+        "已检测到围场登录态，请彻底关闭并重启 Ala Mobile Pro 使模块生效！"
     /** 已登录但服务端不可达/凭据失效：放行模块，仅提示成绩上传风险。 */
     private const val TOAST_TEXT_OFFLINE =
         "网络连接异常，成绩上传可能会失败，未上传的成绩将会保存在本地，连接成功后自动补传"
     private const val TOAST_INTERVAL_MS = 2500L
 
     /** 游戏版本失配细分类型，与概览页 ActivationCard 状态保持同源。 */
-    private enum class GameMismatchKind {
+    internal enum class GameMismatchKind {
         NONE,
         ENGINE,
         GAME_OUTDATED,
@@ -100,6 +81,14 @@ object ForceUpdateGate {
     private val gameMismatchKind =
         java.util.concurrent.atomic.AtomicReference(GameMismatchKind.NONE)
 
+    /** 本进程当前已安装的游戏版本名（如 "8.1.0 Fix 6"），用于 Toast 明确对比当前版本与要求版本。 */
+    private val installedGameVer =
+        java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    /** 已知最新模块版本名（来自公网 Release 或由 latestKnownVersionCode 反推，如 "1.0.7 Fix 1"）。 */
+    private val latestModuleVer =
+        java.util.concurrent.atomic.AtomicReference<String?>(null)
+
     /** 游戏版本已确认匹配（≠ 不匹配）：verdict 放行的前置条件之一。 */
     private val gameVersionVerified = AtomicBoolean(false)
 
@@ -111,6 +100,10 @@ object ForceUpdateGate {
      * （更新优先于登录），且三级回落读不到本地 token。判定无网络。
      */
     private val notLoggedIn = AtomicBoolean(false)
+
+    /** 仅未登录门控激活后，后台信箱轮询检测到用户已在模块 App 完成登录（需彻底重启游戏生效）。 */
+    private val loginDetectedAfterGate = AtomicBoolean(false)
+    private val loginRecheckInFlight = AtomicBoolean(false)
 
     /**
      * 内置 NPatch 框架门控激活（2026-12-02 单轨化，2026-12-20 彻底废除 LSPosed）：
@@ -214,6 +207,13 @@ object ForceUpdateGate {
             return
         }
 
+        // 记录当前游戏 versionName，用于后续任何门控 Toast 直接标出"当前 xxx"，避免用户误以为版本一致
+        if (installedGameVer.get() == null) {
+            tools.alamobile.mod.util.installedVersionName(context)?.let {
+                installedGameVer.compareAndSet(null, it)
+            }
+        }
+
         // ① 游戏版本门控：同步本地判定，一次定案。不匹配 → 终局激活（零 hook +
         //    toast），无需网络判定，verdict 立即放行（放行的意义只是让 hook 路径
         //    走到 isActive 检查然后 return，不会装任何 hook）。
@@ -302,6 +302,7 @@ object ForceUpdateGate {
         if (!moduleOutdated.get()) {
             val cached = UpdatePreferences.getLatestKnownVersionCode(context)
             if (cached > current) {
+                UpdateChecker.formatVersionCode(cached)?.let { latestModuleVer.compareAndSet(null, it) }
                 activateModuleOutdated(context)
                 return
             }
@@ -488,9 +489,16 @@ object ForceUpdateGate {
                     result.info.latestVersionCode?.let { latest ->
                         recordLatestVersionCode(context, latest)
                         if (latest > current && !moduleOutdated.get()) {
+                            val resolvedName = result.info.latestVersionName
+                                .removePrefix("v").removePrefix("V").trim()
+                                .takeIf { it.isNotEmpty() }
+                                ?: UpdateChecker.formatVersionCode(latest)
+                            if (resolvedName != null) {
+                                latestModuleVer.set(resolvedName)
+                            }
                             AlaMobileModule.logX(
                                 android.util.Log.INFO, TAG,
-                                "background check: latest=$latest > current=$current, activating & revoking features"
+                                "background check: latest=$latest ($resolvedName) > current=$current, activating & revoking features"
                             )
                             activateModuleOutdated(context)
                         }
@@ -563,12 +571,16 @@ object ForceUpdateGate {
     }
 
     /** 起 Toast 循环（单实例）：每轮按当前命中组合动态取文案——模块过期可能
-     *  晚于游戏版本失判定案（后台网络检查回来才命中），文案随之升级为双失配。 */
+     *  晚于游戏版本失判定案（后台网络检查回来才命中），文案随之升级为双失配；
+     *  纯未登录门控期间每轮轻量异步探查跨包信箱，若检测到用户刚完成登录则切换为重启提示。 */
     private fun startToastLoop(context: Context) {
         if (!toastLoopStarted.compareAndSet(false, true)) return
         val handler = Handler(Looper.getMainLooper())
         val toastLoop = object : Runnable {
             override fun run() {
+                if (isPureLoginGateActive() && !loginDetectedAfterGate.get()) {
+                    probeLoginMailboxAsync()
+                }
                 try {
                     Toast.makeText(context, currentToastText(), Toast.LENGTH_SHORT).show()
                 } catch (_: Throwable) {
@@ -579,23 +591,125 @@ object ForceUpdateGate {
         handler.post(toastLoop)
     }
 
-    private fun currentToastText(): String = when {
-        gameMismatch.get() && moduleOutdated.get() ->
-            if (gameMismatchKind.get() == GameMismatchKind.GAME_NEWER) {
-                TOAST_TEXT_GAME_NEWER
-            } else {
-                TOAST_TEXT_BOTH
+    private fun isPureLoginGateActive(): Boolean =
+        notLoggedIn.get() && !gameMismatch.get() && !npatchMismatch.get() && !moduleOutdated.get()
+
+    /**
+     * 轻量异步重探跨包信箱 `paddock_auth.json`（只读游戏自身 media 目录，不发 ConfigProvider IPC，
+     * 避免在华为等限制后台拉起 Provider 的 ROM 上反复刷 `Unknown authority`）。
+     * 一旦检测到非空 token 即置 [loginDetectedAfterGate]，把 Toast 文案切换为引导彻底重启游戏。
+     */
+    private fun probeLoginMailboxAsync() {
+        if (!loginRecheckInFlight.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val raw = tools.alamobile.mod.config.CrossPkgMailbox.read(
+                    GAME_PKG_COEX,
+                    tools.alamobile.mod.config.CrossPkgMailbox.AUTH_FILE
+                )
+                if (raw != null && hasValidMailboxToken(raw)) {
+                    if (loginDetectedAfterGate.compareAndSet(false, true)) {
+                        AlaMobileModule.logX(
+                            android.util.Log.INFO, TAG,
+                            "paddock login detected in mailbox after gate lock → switching toast to restart prompt"
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                loginRecheckInFlight.set(false)
             }
-        gameMismatch.get() && gameMismatchKind.get() == GameMismatchKind.GAME_OUTDATED ->
-            TOAST_TEXT_GAME_OUTDATED
-        gameMismatch.get() && gameMismatchKind.get() == GameMismatchKind.GAME_NEWER ->
-            TOAST_TEXT_GAME_NEWER
-        gameMismatch.get() -> TOAST_TEXT_GAME
-        // 内置 NPatch 框架失配：包版本号匹配，但非配套内置 NPatch 875。
-        npatchMismatch.get() -> TOAST_TEXT_NPATCH
-        moduleOutdated.get() -> TOAST_TEXT_MODULE
-        notLoggedIn.get() -> TOAST_TEXT_NOT_LOGIN
-        else -> TOAST_TEXT_MODULE
+        }, "AlaLoginMailboxProbe").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 校验信箱 JSON 中 `token` 字段为非空且非 JSON null。 */
+    internal fun hasValidMailboxToken(rawJson: String): Boolean = try {
+        val obj = org.json.JSONObject(rawJson)
+        !obj.isNull("token") && obj.optString("token", "").isNotBlank()
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun currentToastText(): String = buildToastText(
+        gameMismatch = gameMismatch.get(),
+        gameMismatchKind = gameMismatchKind.get(),
+        npatchMismatch = npatchMismatch.get(),
+        moduleOutdated = moduleOutdated.get(),
+        notLoggedIn = notLoggedIn.get(),
+        loginDetectedAfterGate = loginDetectedAfterGate.get(),
+        installedGameVersion = installedGameVer.get(),
+        expectedGameVersion = tools.alamobile.mod.util.SUPPORTED_GAME_DISPLAY_VERSION,
+        expectedFixReminder = tools.alamobile.mod.util.SUPPORTED_GAME_FIX_REMINDER,
+        currentModuleVersion = tools.alamobile.mod.BuildConfig.VERSION_NAME,
+        latestModuleVersion = latestModuleVer.get(),
+    )
+
+    /**
+     * 纯函数构造门控 Toast 文案：
+     * - 所有下载引导均明确写「QQ 群文件」，不简写为「QQ 群」；
+     * - 明确列出当前已装版本与目标版本（含 Fix 后缀）并提醒看清 Fix 版本号，避免用户误判大版本一致。
+     */
+    internal fun buildToastText(
+        gameMismatch: Boolean,
+        gameMismatchKind: GameMismatchKind,
+        npatchMismatch: Boolean,
+        moduleOutdated: Boolean,
+        notLoggedIn: Boolean,
+        loginDetectedAfterGate: Boolean,
+        installedGameVersion: String?,
+        expectedGameVersion: String,
+        expectedFixReminder: String,
+        currentModuleVersion: String,
+        latestModuleVersion: String?,
+    ): String {
+        val curGame = installedGameVersion?.trim()?.takeIf { it.isNotEmpty() }
+        val targetModule = latestModuleVersion?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "Ala Mobile Tool $it" }
+            ?: "最新 Ala Mobile Tool"
+        val moduleToast =
+            "模块已更新，当前 Ala Mobile Tool $currentModuleVersion 功能失效，请到 Ala Mobile Tool、GitHub 或 QQ 群文件下载 $targetModule（注意看清 Fix 版本号）！"
+        val gameNewerToast = if (curGame != null) {
+            "当前游戏版本 $curGame 较新，当前模块为 $currentModuleVersion，功能失效，请到 QQ 群文件下载 $targetModule（注意看清 Fix 版本号）！"
+        } else {
+            "当前 Ala Mobile Pro 版本较新，当前模块为 $currentModuleVersion，功能失效，请到 QQ 群文件下载 $targetModule（注意看清 Fix 版本号）！"
+        }
+        val bothToast = if (curGame != null) {
+            "当前游戏版本 $curGame 与模块 $currentModuleVersion 不匹配，功能失效，请到 QQ 群文件下载最新 Ala Mobile Pro 和 $targetModule（注意看清 Fix 版本号）！"
+        } else {
+            "Ala Mobile Pro 与模块 $currentModuleVersion 不匹配，功能失效，请到 QQ 群文件下载最新 Ala Mobile Pro 和 $targetModule（注意看清 Fix 版本号）！"
+        }
+        val gameOutdatedToast = if (curGame != null) {
+            "当前游戏版本 $curGame 过旧，功能失效，请到 QQ 群文件下载 Ala Mobile Pro $expectedGameVersion$expectedFixReminder！"
+        } else {
+            "Ala Mobile Pro 版本过旧，功能失效，请到 QQ 群文件下载 Ala Mobile Pro $expectedGameVersion$expectedFixReminder！"
+        }
+        val gameEngineToast = if (curGame != null) {
+            "当前游戏版本 $curGame 未适配，功能失效，请到 QQ 群文件下载 Ala Mobile Pro $expectedGameVersion$expectedFixReminder！"
+        } else {
+            "Ala Mobile Pro 版本未适配，功能失效，请到 QQ 群文件下载 Ala Mobile Pro $expectedGameVersion$expectedFixReminder！"
+        }
+        val npatchToast = if (curGame != null) {
+            "当前游戏版本 $curGame 框架不兼容，功能失效，请到 QQ 群文件下载 Ala Mobile Pro $expectedGameVersion$expectedFixReminder！"
+        } else {
+            "Ala Mobile Pro 框架不兼容，功能失效，请到 QQ 群文件下载 Ala Mobile Pro $expectedGameVersion$expectedFixReminder！"
+        }
+
+        return when {
+            gameMismatch && moduleOutdated ->
+                if (gameMismatchKind == GameMismatchKind.GAME_NEWER) gameNewerToast else bothToast
+            gameMismatch && gameMismatchKind == GameMismatchKind.GAME_OUTDATED -> gameOutdatedToast
+            gameMismatch && gameMismatchKind == GameMismatchKind.GAME_NEWER -> gameNewerToast
+            gameMismatch -> gameEngineToast
+            // 内置 NPatch 框架失配：包版本号匹配，但非配套内置 NPatch 875。
+            npatchMismatch -> npatchToast
+            moduleOutdated -> moduleToast
+            notLoggedIn ->
+                if (loginDetectedAfterGate) TOAST_TEXT_LOGIN_RESTART else TOAST_TEXT_NOT_LOGIN
+            else -> moduleToast
+        }
     }
 
     /**

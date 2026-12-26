@@ -70,8 +70,9 @@ import tools.alamobile.mod.update.UpdatePreferences
 import tools.alamobile.mod.util.COEXISTENCE_PKG
 import tools.alamobile.mod.util.GameVersionStatus
 import tools.alamobile.mod.util.SUPPORTED_COEX_FIX
+import tools.alamobile.mod.util.SUPPORTED_GAME_DISPLAY_VERSION
+import tools.alamobile.mod.util.SUPPORTED_GAME_FIX_REMINDER
 import tools.alamobile.mod.util.SUPPORTED_NPATCH_VERSION_CODE
-import tools.alamobile.mod.util.SUPPORTED_VERSION_NAME
 import tools.alamobile.mod.util.checkGameVersion
 import tools.alamobile.mod.util.openExternalUrl
 import tools.alamobile.mod.util.MODULE_QQ_GROUP_CODE
@@ -428,7 +429,8 @@ private fun activationCardVisual(
     state: ActivationCardState?,
     isDark: Boolean,
 ): ActivationCardVisual {
-    val expectedVersion = "$SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX"
+    val expectedVersion = SUPPORTED_GAME_DISPLAY_VERSION
+    val fixReminder = SUPPORTED_GAME_FIX_REMINDER
     val primaryText = if (isDark) Color.White else MiuixTheme.colorScheme.onSurface
     val secondaryText = if (isDark) Color(0xCCFFFFFF) else MiuixTheme.colorScheme.onSurfaceVariantSummary
     val greenBg = if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4)
@@ -455,7 +457,7 @@ private fun activationCardVisual(
             desc = "Ala Mobile Pro ${displayGameVersion(state.versionName)}",
         )
         ActivationCardState.NotInstalled -> {
-            val msg = "请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion"
+            val msg = "请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion$fixReminder"
             ActivationCardVisual(
                 bgColor = yellowBg,
                 titleColor = primaryText,
@@ -468,7 +470,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.GameOutdated -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，请前往 QQ 群文件下载 Fix $SUPPORTED_COEX_FIX"
+            val msg = "当前 ${displayGameVersion(state.versionName)} 过旧，请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion$fixReminder"
             ActivationCardVisual(
                 bgColor = yellowBg,
                 titleColor = primaryText,
@@ -481,7 +483,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.ModuleOutdated -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，请前往 QQ 群文件下载最新 Ala Mobile Tool"
+            val msg = "当前游戏 ${displayGameVersion(state.versionName)} 较新，当前模块 ${BuildConfig.VERSION_NAME}，请前往 QQ 群文件下载最新 Ala Mobile Tool（注意看清 Fix 版本号）"
             ActivationCardVisual(
                 bgColor = yellowBg,
                 titleColor = primaryText,
@@ -494,7 +496,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.NotAdapted -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，仅支持 $expectedVersion，请前往 QQ 群文件下载"
+            val msg = "当前 ${displayGameVersion(state.versionName)} 未适配，仅支持 Ala Mobile Pro $expectedVersion，请前往 QQ 群文件下载对应版本$fixReminder"
             ActivationCardVisual(
                 bgColor = redBg,
                 titleColor = primaryText,
@@ -507,7 +509,7 @@ private fun activationCardVisual(
             )
         }
         is ActivationCardState.IncompatibleFramework -> {
-            val msg = "当前 ${displayGameVersion(state.versionName)}，非配套内置 NPatch $SUPPORTED_NPATCH_VERSION_CODE，请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion"
+            val msg = "当前 ${displayGameVersion(state.versionName)} 非配套内置 NPatch $SUPPORTED_NPATCH_VERSION_CODE，请前往 QQ 群文件下载 Ala Mobile Pro $expectedVersion$fixReminder"
             ActivationCardVisual(
                 bgColor = redBg,
                 titleColor = primaryText,

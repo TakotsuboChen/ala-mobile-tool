@@ -233,13 +233,15 @@ object UpdateChecker {
      * 实际上 CI 重命名 APK 文件名不含 versionCode，Release tag 也不含，
      * 所以用 tag_name 的版本号+阶段反推 versionCode。
      */
-    private fun parseRelease(release: GitHubRelease): UpdateInfo? {
+    internal fun parseRelease(release: GitHubRelease): UpdateInfo? {
         val tagName = release.tagName
         val versionName = release.name ?: tagName
         val releaseNote = release.body ?: ""
 
-        // 从 tag_name 提取 versionCode
+        // 从 tag_name 提取 versionCode；无法解析时依次回落到 release.name 与 release.body 里的 Version Code
         val versionCode = parseVersionCode(tagName)
+            ?: release.name?.let { parseVersionCode(it) }
+            ?: parseVersionCodeFromBody(releaseNote)
 
         // 找 CI 构建的 APK（文件名含 "CI"），没有就找第一个 APK
         val ciAsset = release.assets.firstOrNull { it.name.contains("CI", ignoreCase = true) }
@@ -260,33 +262,48 @@ object UpdateChecker {
     }
 
     /**
+     * 从 Release 正文提取 `Version Code: 107301`（作为 tag 解析失败时的兜底）。
+     */
+    private fun parseVersionCodeFromBody(body: String): Int? {
+        if (body.isBlank()) return null
+        val match = Regex("""Version\s*Code\s*[:：]\s*(\d{6})\b""", RegexOption.IGNORE_CASE).find(body)
+            ?: return null
+        return match.groupValues[1].toIntOrNull()
+    }
+
+    /**
      * 从 tag_name / versionName 反推 6 位 versionCode。
      *
      * 支持的格式：
      * - `v1.0.0-Beta5` / `1.0.0 Beta 5` → 100250（1.0.0 Beta 5）
      * - `v1.5.9-Alpha3` / `1.5.9 Alpha 3` → 159130
      * - `v1.5.9` / `1.5.9` → 159300（stable）
+     * - `v1.0.7-Fix-1` / `1.0.7 Fix 1` → 107301（stable 修订版）
+     * - `v1.0.7-Beta-2-Fix-1` / `1.0.7 Beta 2 Fix 1` → 107221
      * - 纯 6 位数字 `100240` → 100240
      *
      * 版本号编码规则见 CLAUDE.md：
-     * A.B.C + 阶段(1=Alpha,2=Beta,3=Stable) + D(序列) + 0
+     * A.B.C + 阶段(1=Alpha,2=Beta,3=Stable) + D(序列) + E(Fix 修订号，默认 0)
      */
-    private fun parseVersionCode(tag: String): Int? {
-        // 先试纯数字（6 位数）
-        val pureDigits = tag.filter { it.isDigit() }
-        if (pureDigits.length == 6) return pureDigits.toIntOrNull()
+    internal fun parseVersionCode(tag: String): Int? {
+        val trimmed = tag.trim()
+        // 仅当整串就是纯 6 位数字时直接返回，避免把含 6 个数字的复合 tag 误拼成 versionCode
+        if (Regex("""^\d{6}$""").matches(trimmed)) {
+            return trimmed.toIntOrNull()
+        }
 
         // 提取版本号 A.B.C
         val versionRegex = Regex("""(\d+)\.(\d+)\.(\d+)""")
-        val match = versionRegex.find(tag) ?: return null
+        val match = versionRegex.find(trimmed) ?: return null
         val major = match.groupValues[1].toIntOrNull() ?: return null
         val minor = match.groupValues[2].toIntOrNull() ?: return null
         val patch = match.groupValues[3].toIntOrNull() ?: return null
+        if (major !in 0..9 || minor !in 0..9 || patch !in 0..9) return null
 
-        // 提取阶段和序列号（支持 Alpha-4 / Alpha 4 / Alpha4 三种格式）
-        val alphaMatch = Regex("""Alpha[-\s]*(\d+)""", RegexOption.IGNORE_CASE).find(tag)
-        val betaMatch = Regex("""Beta[-\s]*(\d+)""", RegexOption.IGNORE_CASE).find(tag)
-        val isStable = alphaMatch == null && betaMatch == null
+        // 提取阶段、序列号和可选 Fix 修订号（支持 Fix-1 / Fix 1 / Fix1 三种格式）
+        val alphaMatch = Regex("""Alpha[-\s]*(\d+)""", RegexOption.IGNORE_CASE).find(trimmed)
+        val betaMatch = Regex("""Beta[-\s]*(\d+)""", RegexOption.IGNORE_CASE).find(trimmed)
+        val fixMatch = Regex("""Fix[-\s]*(\d+)""", RegexOption.IGNORE_CASE).find(trimmed)
 
         val stage: Int
         val sequence: Int
@@ -304,8 +321,37 @@ object UpdateChecker {
                 sequence = 0
             }
         }
+        val fix = if (fixMatch != null) {
+            fixMatch.groupValues[1].toIntOrNull() ?: return null
+        } else {
+            0
+        }
+        if (sequence !in 0..9 || fix !in 0..9) return null
 
-        // versionCode = A.B.C 阶段 D 0 = A*100000 + B*10000 + C*1000 + 阶段*100 + D*10 + 0
-        return major * 100000 + minor * 10000 + patch * 1000 + stage * 100 + sequence * 10
+        // versionCode = A*100000 + B*10000 + C*1000 + 阶段*100 + D*10 + Fix
+        return major * 100000 + minor * 10000 + patch * 1000 + stage * 100 + sequence * 10 + fix
+    }
+
+    /**
+     * 将 6 位 versionCode 还原为面向用户的版本名（与 [parseVersionCode] 互逆）。
+     * 例如：`107300` → `"1.0.7"`，`107301` → `"1.0.7 Fix 1"`，`107221` → `"1.0.7 Beta 2 Fix 1"`。
+     * 用于门控仅命中本地 `latestKnownVersionCode` 缓存时也能在 Toast 里准确点名新版本号。
+     */
+    internal fun formatVersionCode(code: Int): String? {
+        if (code !in 100000..999999) return null
+        val major = code / 100000
+        val minor = (code / 10000) % 10
+        val patch = (code / 1000) % 10
+        val stage = (code / 100) % 10
+        val seq = (code / 10) % 10
+        val fix = code % 10
+        val stagePart = when (stage) {
+            1 -> " Alpha $seq"
+            2 -> " Beta $seq"
+            3 -> if (seq == 0) "" else return null
+            else -> return null
+        }
+        val fixPart = if (fix > 0) " Fix $fix" else ""
+        return "$major.$minor.$patch$stagePart$fixPart"
     }
 }

@@ -79,6 +79,14 @@ const val SUPPORTED_VERSION_CODE = 200155
  */
 const val SUPPORTED_COEX_FIX = 7
 
+/** 当前适配的完整游戏版本展示名（如 `"8.1.0 Fix 7"`），供门控 Toast 与概览页卡片共用。 */
+val SUPPORTED_GAME_DISPLAY_VERSION: String =
+    if (SUPPORTED_COEX_FIX > 0) "$SUPPORTED_VERSION_NAME Fix $SUPPORTED_COEX_FIX" else SUPPORTED_VERSION_NAME
+
+/** 面向用户的 Fix 后缀强提醒片段（有 Fix 修订号时显式点名，避免用户误以为大版本相同就不用更新）。 */
+val SUPPORTED_GAME_FIX_REMINDER: String =
+    if (SUPPORTED_COEX_FIX > 0) "（注意看清 Fix $SUPPORTED_COEX_FIX 后缀）" else ""
+
 // 8.0.4 (200146) 与 8.0.6 (200150) 的 offsets 已不再匹配 8.1.0 的 libil2cpp.so。
 // 当前实现只支持一个版本（8.1.0），旧版本用户会收到 unsupported 警告。
 // 围场版本榜保留 8.0.6 / 8.0.4 历史键（LeaderboardScreen VERSION_CODES）。
@@ -142,6 +150,29 @@ fun isSupportedVersion(context: Context?): Boolean {
         }
     } catch (e: Throwable) {
         false
+    }
+}
+
+/**
+ * 供提示文案：返回本进程所装游戏的纯 `versionName`（如 `"8.1.0 Fix 6"` / `"8.1.0"`），
+ * 读不到时返回 null。
+ */
+fun installedVersionName(context: Context?): String? {
+    if (context == null) return null
+    return try {
+        val packageName = context.packageName
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(packageName, 0)
+        }
+        info.versionName?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (_: Throwable) {
+        null
     }
 }
 
