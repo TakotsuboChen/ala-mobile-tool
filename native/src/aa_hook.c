@@ -396,7 +396,6 @@ static void    (*g_fn_shader_set_global_tex_str)(void *name, void *tex, void *mi
 static void    (*g_fn_mat_set_tex_str)(void *mat, void *name, void *tex, void *mi) = NULL;
 static void    (*g_fn_blit_mat_pass)(void *src, void *dst, void *mat, int pass, void *mi) = NULL;
 static void    (*g_fn_obj_set_hide_flags)(void *obj, int flags, void *mi) = NULL;
-static void    (*g_fn_copy_texture)(void *src, void *dst, void *mi) = NULL;
 static int     (*g_fn_shader_prop_to_id)(void *name, void *mi) = NULL;
 static void    (*g_fn_mat_set_tex_id)(void *mat, int id, void *tex, void *mi) = NULL;
 static void    (*g_fn_mat_set_float_id)(void *mat, int id, float val, void *mi) = NULL;
@@ -1091,11 +1090,10 @@ static bool run_direct_taa_blit_on_unity_main(void *src, void *dst) {
     void *hist_write = (g_taa_hist_idx == 0) ? rt1 : rt0;
 
     if (g_taa_hist_need_seed) {
-        if (g_fn_copy_texture != NULL) {
-            g_fn_copy_texture(src, hist_read, NULL);
-        } else {
-            g_fn_blit_2(src, hist_read, NULL);
-        }
+        // 统一使用 Graphics.Blit 替代 Graphics.CopyTexture，避免 Adreno 650 等老 Vulkan 1.1 驱动
+        // 在 depth=0 历史 RT 与源 RT 间 vkCmdCopyImage 布局/格式不兼容导致静默黑屏，
+        // 同时保持 RenderTexture.active 语义与原版 Beautify 一致。
+        g_fn_blit_2(src, hist_read, NULL);
         g_taa_hist_need_seed = false;
     }
 
@@ -1110,26 +1108,13 @@ static bool run_direct_taa_blit_on_unity_main(void *src, void *dst) {
         g_blit_mat_orig(src, hist_write, taa_mat, NULL);
     }
 
-    // 用 Vulkan vkCmdCopyImage DMA 拷贝替代二次全屏 Fragment Blit
-    bool use_copy_tex = false;
-    if (g_fn_copy_texture != NULL && is_unity_obj_alive(dst)) {
-        int dw = g_fn_rt_get_width(dst, NULL);
-        int dh = g_fn_rt_get_height(dst, NULL);
-        int df = g_fn_rt_get_format ? g_fn_rt_get_format(dst, NULL) : fmt;
-        if (dw == w && dh == h && df == fmt) {
-            g_fn_copy_texture(hist_write, dst, NULL);
-            use_copy_tex = true;
-        }
-    }
-    if (!use_copy_tex) {
-        g_fn_blit_2(hist_write, dst, NULL);
-    }
+    g_fn_blit_2(hist_write, dst, NULL);
     g_taa_hist_idx ^= 1;
 
     if (main_cam != managed_ref_get_alive(&g_dtaa_logged_cam_ref)) {
         managed_ref_set(&g_dtaa_logged_cam_ref, main_cam);
-        LOGI("aa_hook: DirectTAA v1 active[beautify] on cam=%p (%dx%d fmt=%d pass=%d depthReproj=%d copyTex=%d)",
-             main_cam, w, h, fmt, pass_idx, use_depth_reproj ? 1 : 0, use_copy_tex ? 1 : 0);
+        LOGI("aa_hook: DirectTAA v1r2 active[beautify] on cam=%p (%dx%d fmt=%d pass=%d depthReproj=%d copyTex=0)",
+             main_cam, w, h, fmt, pass_idx, use_depth_reproj ? 1 : 0);
     }
 
     tick_direct_taa_perf_telemetry(main_cam, w, h, fmt, "beautify");
@@ -1232,7 +1217,7 @@ static bool prepare_standalone_direct_taa_frame_on_unity_main(void *cam) {
 
     if (cam != managed_ref_get_alive(&g_dtaa_logged_cam_ref)) {
         managed_ref_set(&g_dtaa_logged_cam_ref, cam);
-        LOGI("aa_hook: DirectTAA v1 active[standalone] on cam=%p (%dx%d fmt=%d pass=%d zeroPrepass=%d)",
+        LOGI("aa_hook: DirectTAA v1r2 active[standalone] on cam=%p (%dx%d fmt=%d pass=%d zeroPrepass=%d)",
              cam, w, h, fmt, pass_idx, use_depth_reproj ? 1 : 0);
     }
     return true;
@@ -2175,7 +2160,6 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
     g_fn_mat_set_tex_str       = g_config.mat_set_texture_str_offset     ? (void (*)(void *, void *, void *, void *)) (base + g_config.mat_set_texture_str_offset) : NULL;
     g_fn_blit_mat_pass         = g_config.graphics_blit_mat_pass_offset  ? (void (*)(void *, void *, void *, int, void *)) (base + g_config.graphics_blit_mat_pass_offset) : NULL;
     g_fn_obj_set_hide_flags    = g_config.object_set_hide_flags_offset   ? (void (*)(void *, int, void *)) (base + g_config.object_set_hide_flags_offset) : NULL;
-    g_fn_copy_texture          = g_config.graphics_copy_texture_offset   ? (void (*)(void *, void *, void *)) (base + g_config.graphics_copy_texture_offset) : NULL;
     g_fn_shader_prop_to_id     = g_config.shader_property_to_id_offset   ? (int (*)(void *, void *)) (base + g_config.shader_property_to_id_offset) : NULL;
     g_fn_mat_set_tex_id        = g_config.mat_set_texture_id_offset      ? (void (*)(void *, int, void *, void *)) (base + g_config.mat_set_texture_id_offset) : NULL;
     g_fn_mat_set_float_id      = g_config.mat_set_float_id_offset        ? (void (*)(void *, int, float, void *)) (base + g_config.mat_set_float_id_offset) : NULL;
@@ -2325,7 +2309,7 @@ bool aa_install_hooks(const aa_hook_config_t *config) {
     }
     atomic_store_explicit(&g_hooks_installed, true, memory_order_release);
 
-    LOGI("aa_hook: installed DirectTAA v1 (mode=%d, resPct=%d, bundle=%s, firePC=%d, firePR=%d, planar=%d, depthReproj=%d, hideFlags=%d)",
+    LOGI("aa_hook: installed DirectTAA v1r2 (mode=%d, resPct=%d, bundle=%s, firePC=%d, firePR=%d, planar=%d, depthReproj=%d, hideFlags=%d)",
          mode, res_get_override_pct(),
          g_config.taa_bundle_path[0] ? g_config.taa_bundle_path : "(none)",
          (g_cam_fire_precull_stub != NULL) ? 1 : 0,
