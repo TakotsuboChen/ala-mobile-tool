@@ -1495,4 +1495,23 @@ object NativeBridge {
             "symbol_missing"
         }
     }
+
+    /** 安装 Unity C# 异常/错误只读捕手（落盘 ala_tool_native.log，不改变游戏行为）。 */
+    @JvmStatic
+    external fun initUnityLogHook(
+        hasLogCallback: Long,
+        callLogCallback: Long,
+    ): Boolean
+
+    fun initUnityLogHookSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initUnityLogHook(
+                OffsetTable.UNITY_APPLICATION_HAS_LOG_CALLBACK,
+                OffsetTable.UNITY_APPLICATION_CALL_LOG_CALLBACK,
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
 }

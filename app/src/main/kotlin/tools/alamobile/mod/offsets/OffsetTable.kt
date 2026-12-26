@@ -131,6 +131,11 @@ object OffsetTable {
     const val UNITY_TRANSFORM_GET_CHILD_COUNT: Long = 0x3376054L
     const val UNITY_OBJECT_GET_NAME: Long = 0x336A9E8L
 
+    // ── Unity C# 异常/错误捕手（unity_log_hook）─────────────────────────────
+    // UnityEngine.Application.HasLogCallback() & CallLogCallback(string, string, LogType, bool)
+    const val UNITY_APPLICATION_HAS_LOG_CALLBACK: Long = 0x3319F78L
+    const val UNITY_APPLICATION_CALL_LOG_CALLBACK: Long = 0x3319FFCL
+
     // ── 强制全局 120 FPS（fps_unlock_hook）─────────────────────────────────
     // UnityEngine.Application::set_targetFrameRate(int) — ICall thunk (尾部 br x1)
     const val APPLICATION_SET_TARGET_FRAME_RATE: Long = 0x3319CF0L

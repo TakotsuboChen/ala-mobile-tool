@@ -26,6 +26,7 @@
 #include "settings_defaults_hook.h"
 #include "res_hook.h"
 #include "aa_hook.h"
+#include "unity_log_hook.h"
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -1272,4 +1273,18 @@ Java_tools_alamobile_mod_NativeBridge_getAaDiagStatus(JNIEnv *env, jclass clazz)
     char buf[256] = {0};
     aa_format_diag_status(buf, sizeof(buf));
     return (*env)->NewStringUTF(env, buf);
+}
+
+// ── Unity C# 异常/错误只读捕手（写入 ala_tool_native.log）──
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initUnityLogHook(JNIEnv *env, jclass clazz,
+                                                       jlong has_log_callback,
+                                                       jlong call_log_callback) {
+    (void) env;
+    (void) clazz;
+    unity_log_hook_config_t cfg = {
+        .has_log_callback_offset = (uintptr_t) has_log_callback,
+        .call_log_callback_offset = (uintptr_t) call_log_callback,
+    };
+    return unity_log_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }

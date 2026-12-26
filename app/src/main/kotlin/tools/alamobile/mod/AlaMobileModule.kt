@@ -712,6 +712,8 @@ class AlaMobileModule : XposedModule() {
                     audioSourceSetVolumeReal = tools.alamobile.mod.offsets.OffsetTable.AUDIO_SOURCE_SET_VOLUME_REAL
                 )
                 logX(Log.INFO, TAG, "Early intro hooks installed (deferred, v10=$enableV10Sound, nativeAvail=${NativeBridge.isAvailable})")
+                val unityLogReady = NativeBridge.initUnityLogHookSafe()
+                logX(Log.INFO, TAG, "Early unity-log hook installed (ready=$unityLogReady)")
             } else {
                 logX(Log.ERROR, TAG, "Early intro: NativeBridge not available after forceLoad")
             }
