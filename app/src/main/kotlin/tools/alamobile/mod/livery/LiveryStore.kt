@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import tools.alamobile.mod.config.ConfigReceiver
 import tools.alamobile.mod.config.CrossPkgMailbox
+import tools.alamobile.mod.util.AllFilesPermission
 import tools.alamobile.mod.util.Logger
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -89,6 +90,8 @@ object LiveryStore {
 
     private const val MAILBOX_ACTIVE_JSON = "liveries/active_equipped.json"
     private const val MAILBOX_TRIAL_JSON = "liveries/trial_override.json"
+    private const val MAILBOX_ACTIVE_SCHEMA_VERSION = 4
+    private const val KEY_BLOB_INTEGRITY_FP = "livery_blob_integrity_fp_v1"
 
     private val lock = Any()
     private val _badges = MutableStateFlow(LiveryBadgeCounts())
@@ -268,6 +271,59 @@ object LiveryStore {
         val list = loadDownloads(context)
         val updates = list.count { it.remoteVersion > it.downloadedVersion }
         _badges.update { it.copy(downloadedCount = list.size, downloadUpdates = updates) }
+    }
+
+    /**
+     * 密文是否存在：游戏媒体目录或模块私有镜像任一有即可（2026-12-25）。
+     * 游戏媒体目录会被「清除游戏数据」删掉，镜像不受影响。
+     */
+    private fun blobExistsInGameOrMirror(context: Context, relPath: String): Boolean {
+        if (relPath.isBlank()) return false
+        if (CrossPkgMailbox.GAME_PACKAGES.any { CrossPkgMailbox.fileLength(it, relPath) > 0L }) return true
+        val mf = tools.alamobile.mod.config.GameMirror.mirrorFile(context, relPath)
+        return mf.isFile && mf.length() > 0L
+    }
+
+    /**
+     * 清理「索引还在、密文已丢」的孤儿记录（2026-12-25 定案）。
+     *
+     * 清游戏数据会把 `Android/media/<游戏包>/liveries/` 下的密文一起删掉，而模块
+     * 私有索引（downloads / equipped）不受影响；镜像功能只保护写入之后的数据，
+     * 镜像安装前已丢失的密文无法恢复。这类记录在 UI 里显示"已下载/已装配"，
+     * 实际装上会回退原厂 —— 直接清掉索引，不显示。
+     *
+     * 仅在模块进程 + 已授 AFA 时执行（否则无法判断密文是否真的不存在）。
+     */
+    fun reconcileMissingBlobs(context: Context): Boolean = synchronized(lock) {
+        if (!tools.alamobile.mod.config.GameMirror.isModuleProcess(context)) return false
+        if (!AllFilesPermission.isGranted()) return false
+        var changed = false
+
+        val downloads = loadDownloads(context)
+        val keptDownloads = downloads.filter { p ->
+            p.items.all { blobExistsInGameOrMirror(context, it.blobRelPath) }
+        }
+        if (keptDownloads.size != downloads.size) {
+            val removed = downloads.filter { it !in keptDownloads }
+            saveDownloadsLocked(context, keptDownloads)
+            val updates = keptDownloads.count { it.remoteVersion > it.downloadedVersion }
+            _badges.update { it.copy(downloadedCount = keptDownloads.size, downloadUpdates = updates) }
+            Logger.i(TAG, "reconcileMissingBlobs: dropped ${removed.size} pack(s) with missing blobs: ${removed.joinToString { it.title }}")
+            changed = true
+        }
+
+        val equipped = loadEquippedMap(context)
+        val keptEquipped = equipped.filter { (_, rec) ->
+            if (rec.isStockOverride) true
+            else blobExistsInGameOrMirror(context, rec.blobRelPath)
+        }
+        if (keptEquipped.size != equipped.size) {
+            val removed = equipped.filterKeys { it !in keptEquipped.keys }
+            saveEquippedMapLocked(context, keptEquipped)
+            Logger.i(TAG, "reconcileMissingBlobs: dropped ${removed.size} equipped slot(s) with missing blobs")
+            changed = true
+        }
+        changed
     }
 
     private fun computeUploadAlertsLocked(
@@ -646,6 +702,201 @@ object LiveryStore {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    fun sha256Hex(file: File): String? = try {
+        if (!file.isFile) {
+            null
+        } else {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            file.inputStream().use { inp ->
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    data class CorruptedBlobSlot(
+        val packId: String,
+        val packTitle: String,
+        val slot: DownloadedSlotRecord,
+    )
+
+    private fun computeBlobIntegrityFingerprintLocked(downloads: List<DownloadedPackRecord>): String {
+        val sb = StringBuilder(2048)
+        for (p in downloads) {
+            for (it in p.items) {
+                val sha = it.blobSha256.trim().lowercase()
+                if (sha.isBlank() || it.blobSize <= 0 || it.blobRelPath.isBlank()) continue
+                sb.append(it.blobRelPath).append('|').append(it.blobSize).append('|').append(sha)
+                for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                    sb.append('|')
+                        .append(CrossPkgMailbox.fileLength(pkg, it.blobRelPath))
+                        .append(':')
+                        .append(CrossPkgMailbox.lastModified(pkg, it.blobRelPath))
+                }
+                sb.append('\n')
+            }
+        }
+        return sha256Hex(sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    fun invalidateBlobIntegrityCache(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                remove(KEY_BLOB_INTEGRITY_FP)
+            }
+        }
+    }
+
+    fun markBlobIntegrityVerified(context: Context) = synchronized(lock) {
+        if (!AllFilesPermission.isGranted()) return@synchronized
+        val fp = computeBlobIntegrityFingerprintLocked(loadDownloads(context))
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putString(KEY_BLOB_INTEGRITY_FP, fp)
+            }
+        }
+    }
+
+    /**
+     * 巡检本地已下载涂装槽位的磁盘完整性，识别因旧版互换增量复用覆写或异常写入导致的
+     * 长度/SHA-256 不符槽位。若上次全量校验指纹与当前磁盘 stat 完全一致则 <1ms 快速跳过。
+     */
+    fun findCorruptedDownloadedSlots(context: Context, forceFullScan: Boolean = false): List<CorruptedBlobSlot> = synchronized(lock) {
+        if (!tools.alamobile.mod.config.GameMirror.isModuleProcess(context)) return emptyList()
+        if (!AllFilesPermission.isGranted()) return emptyList()
+        val downloads = loadDownloads(context)
+        if (downloads.isEmpty()) return emptyList()
+
+        val curFp = computeBlobIntegrityFingerprintLocked(downloads)
+        if (!forceFullScan) {
+            val savedFp = runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(KEY_BLOB_INTEGRITY_FP, "")
+            }.getOrDefault("")
+            if (savedFp == curFp) return emptyList()
+        }
+
+        val shaCache = HashMap<Pair<String, String>, String?>()
+        val corrupted = ArrayList<CorruptedBlobSlot>()
+        val seenRel = HashSet<String>()
+        for (p in downloads) {
+            for (slot in p.items) {
+                val expectedSha = slot.blobSha256.trim().lowercase()
+                if (expectedSha.isBlank() || slot.blobSize <= 0 || slot.blobRelPath.isBlank()) continue
+                if (!seenRel.add("${p.packId}:${slot.itemId}:${slot.blobRelPath}")) continue
+                val allPackagesValid = CrossPkgMailbox.GAME_PACKAGES.all { pkg ->
+                    val len = CrossPkgMailbox.fileLength(pkg, slot.blobRelPath)
+                    if (len != slot.blobSize.toLong()) {
+                        false
+                    } else {
+                        val actual = shaCache.getOrPut(pkg to slot.blobRelPath) {
+                            CrossPkgMailbox.sha256Hex(pkg, slot.blobRelPath)
+                        }
+                        actual.equals(expectedSha, ignoreCase = true)
+                    }
+                }
+                if (!allPackagesValid) {
+                    corrupted.add(CorruptedBlobSlot(p.packId, p.title, slot))
+                }
+            }
+        }
+        if (corrupted.isEmpty()) {
+            runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                    putString(KEY_BLOB_INTEGRITY_FP, curFp)
+                }
+            }
+        }
+        corrupted
+    }
+
+    /** 修复单个已更新远端槽位后同步其本地下载与装配元数据。 */
+    fun applyRepairedRemoteSlot(
+        context: Context,
+        packId: String,
+        remoteItem: LiveryItemDetail,
+        blobRelPath: String,
+        actualSha: String,
+        actualSize: Int,
+    ): Boolean = synchronized(lock) {
+        val downloads = loadDownloads(context).toMutableList()
+        var dlChanged = false
+        for (pi in downloads.indices) {
+            val pack = downloads[pi]
+            if (pack.packId != packId) continue
+            var packChanged = false
+            val updatedItems = pack.items.map { item ->
+                if (item.itemId == remoteItem.id) {
+                    packChanged = true
+                    item.copy(
+                        paintMetallic = remoteItem.paintMetallic,
+                        finishMatte = remoteItem.finishMatte,
+                        blobRelPath = blobRelPath,
+                        blobSha256 = actualSha,
+                        blobSize = actualSize,
+                        itemVersion = remoteItem.itemVersion,
+                        previewUrl = remoteItem.previewUrl.ifBlank { item.previewUrl },
+                        driverId = remoteItem.driverId,
+                        driverName = remoteItem.driverName,
+                        displayTeamId = remoteItem.displayTeamId,
+                        displayTeamName = remoteItem.displayTeamName,
+                    )
+                } else {
+                    item
+                }
+            }
+            if (packChanged) {
+                downloads[pi] = pack.copy(items = updatedItems)
+                dlChanged = true
+            }
+        }
+        if (dlChanged) {
+            saveDownloadsLocked(context, downloads)
+        }
+
+        val equipped = loadEquippedMap(context).toMutableMap()
+        var eqChanged = false
+        for ((k, rec) in equipped.entries.toList()) {
+            if (rec.isLocal || rec.isStockOverride) continue
+            if (rec.itemId == remoteItem.id || (rec.packId == packId && rec.blobRelPath == blobRelPath)) {
+                equipped[k] = rec.copy(
+                    paintMetallic = remoteItem.paintMetallic,
+                    finishMatte = remoteItem.finishMatte,
+                    itemVersion = remoteItem.itemVersion,
+                    blobRelPath = blobRelPath,
+                    previewUrl = remoteItem.previewUrl.ifBlank { rec.previewUrl },
+                    driverId = remoteItem.driverId,
+                    driverName = remoteItem.driverName,
+                    displayTeamId = remoteItem.displayTeamId,
+                    displayTeamName = remoteItem.displayTeamName,
+                )
+                eqChanged = true
+            }
+        }
+        if (eqChanged) {
+            saveEquippedMapLocked(context, equipped)
+        }
+        dlChanged || eqChanged
+    }
+
+    /** 当磁盘上已被装配的 .aliv 密文原位修复完毕后，主动通知游戏进程清理旧纹理并即时刷新场景。 */
+    fun notifyBlobRepairedOnDisk(context: Context, repairedRelPaths: Set<String>) {
+        if (repairedRelPaths.isEmpty()) return
+        val hitsEquipped = synchronized(lock) {
+            loadEquippedMap(context).values.any { !it.isLocal && !it.isStockOverride && it.blobRelPath in repairedRelPaths }
+        }
+        if (hitsEquipped) {
+            notifyLiveriesChanged(context)
+        }
+    }
+
     fun writeProductionBlob(itemId: String, encryptedBytes: ByteArray): String? {
         val relPath = "liveries/blobs/$itemId.aliv"
         var allOk = true
@@ -654,6 +905,7 @@ object LiveryStore {
                 allOk = false
             }
         }
+        if (allOk) tools.alamobile.mod.config.GameMirror.writeBytes(appContext, relPath, encryptedBytes)
         return if (allOk) relPath else null
     }
 
@@ -668,6 +920,7 @@ object LiveryStore {
             for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                 CrossPkgMailbox.clear(pkg, relPath)
             }
+            tools.alamobile.mod.config.GameMirror.delete(context, relPath)
         }
     }
 
@@ -697,7 +950,7 @@ object LiveryStore {
         for (it in record.items) {
             val key = LiveryConstants.slotKey(it.era, it.teamId, it.slotType)
             val cur = equipped[key]
-            if (cur != null && !cur.isLocal && (cur.itemId == it.itemId || (cur.packId == record.packId && cur.slotType == it.slotType && cur.teamId == it.teamId))) {
+            if (cur != null && !cur.isLocal && !cur.isStockOverride && (cur.itemId == it.itemId || (cur.packId == record.packId && cur.slotType == it.slotType && cur.teamId == it.teamId))) {
                 equipped[key] = EquippedSlotRecord(
                     era = it.era,
                     teamId = it.teamId,
@@ -713,6 +966,10 @@ object LiveryStore {
                     previewUrl = it.previewUrl,
                     driverId = it.driverId,
                     driverName = it.driverName,
+                    category = it.category.ifBlank { record.category },
+                    seasonYear = it.seasonYear ?: record.seasonYear,
+                    displayTeamId = it.displayTeamId,
+                    displayTeamName = it.displayTeamName,
                 )
                 eqChanged = true
             }
@@ -757,7 +1014,7 @@ object LiveryStore {
 
         if (alsoUnequip) {
             val equipped = loadEquippedMap(context).toMutableMap()
-            val keysToRemove = equipped.filterValues { !it.isLocal && it.packId == packId }.keys.toList()
+            val keysToRemove = equipped.filterValues { !it.isLocal && !it.isStockOverride && it.packId == packId }.keys.toList()
             if (keysToRemove.isNotEmpty()) {
                 keysToRemove.forEach { equipped.remove(it) }
                 saveEquippedMapLocked(context, equipped)
@@ -798,6 +1055,7 @@ object LiveryStore {
             for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                 CrossPkgMailbox.clear(pkg, rec.blobRelPath)
             }
+            tools.alamobile.mod.config.GameMirror.delete(appContext, rec.blobRelPath)
         }
         if (rec.previewUrl.isNotBlank()) {
             localPreviewCache.remove(rec.previewUrl)
@@ -836,6 +1094,8 @@ object LiveryStore {
 
     /**
      * 为指定槽位直接装配本地图片（不做尺寸/比例/大小/格式门槛校验；非 PNG/JPEG 格式自动转码 PNG 以便游戏 LoadImage）。
+     * @param paintMetallic 色漆层：0=实色，1=金属
+     * @param finishMatte 清漆层：0=亮面，1=哑光
      * @return null 表示成功；非 null 为面向用户的错误提示。
      */
     fun equipLocalSlot(
@@ -844,6 +1104,8 @@ object LiveryStore {
         teamId: Int,
         slotType: String,
         uri: Uri,
+        paintMetallic: Int = 0,
+        finishMatte: Int = 0,
     ): String? {
         val rawBytes = try {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -864,14 +1126,8 @@ object LiveryStore {
         val isJpg = rawBytes.size >= 3 &&
             rawBytes[0] == 0xFF.toByte() && rawBytes[1] == 0xD8.toByte() && rawBytes[2] == 0xFF.toByte()
 
-        val finalBytes: ByteArray
-        val ext: String
-        if (isPng) {
-            finalBytes = rawBytes
-            ext = "png"
-        } else if (isJpg) {
-            finalBytes = rawBytes
-            ext = "jpg"
+        val finalBytes: ByteArray = if (isPng || isJpg) {
+            rawBytes
         } else {
             val decoded = try {
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
@@ -888,7 +1144,7 @@ object LiveryStore {
                 null
             } ?: return "无法解析所选图片"
 
-            finalBytes = try {
+            try {
                 ByteArrayOutputStream().use { baos ->
                     if (!decoded.compress(Bitmap.CompressFormat.PNG, 100, baos)) {
                         return "无法解析所选图片"
@@ -898,7 +1154,6 @@ object LiveryStore {
             } finally {
                 decoded.recycle()
             }
-            ext = "png"
         }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -955,7 +1210,11 @@ object LiveryStore {
             return "保存本地缩略图失败"
         }
 
-        val relPath = "liveries/local/${era}_${teamId}_${slotType}_$stamp.$ext"
+        // 必须使用非媒体扩展名（.aloc）：Android 16+/17 MediaProvider 开启 isOwnedPhotosEnabled 后，
+        // 即使在游戏自有 Android/media/<game_pkg>/ 目录下，由模块进程创建的 .jpg/.png 也会被判定为
+        // MEDIA_TYPE_IMAGE 且 owner_package_name != 游戏包名，游戏无 READ_MEDIA_IMAGES 时 fopen 直接 EACCES。
+        // native 侧 AImageDecoder / ImageConversion.LoadImage 均按内存魔数解码，不依赖后缀，且可避免系统相册扫出副本。
+        val relPath = "liveries/local/${era}_${teamId}_${slotType}_$stamp.aloc"
         var writeOk = true
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             if (!CrossPkgMailbox.writeBytes(pkg, relPath, finalBytes)) {
@@ -970,6 +1229,7 @@ object LiveryStore {
             thumb.recycle()
             return "写入游戏目录失败，请确认所有文件访问权限"
         }
+        tools.alamobile.mod.config.GameMirror.writeBytes(context, relPath, finalBytes)
 
         synchronized(lock) {
             val map = loadEquippedMap(context).toMutableMap()
@@ -980,8 +1240,8 @@ object LiveryStore {
                 teamId = teamId,
                 slotType = slotType,
                 carOrDriverId = LiveryConstants.carOrDriverId(teamId, slotType),
-                paintMetallic = 0,
-                finishMatte = 0,
+                paintMetallic = paintMetallic.coerceIn(0, 1),
+                finishMatte = finishMatte.coerceIn(0, 1),
                 itemId = "local_${era}_${teamId}_${slotType}_$stamp",
                 packId = "",
                 packTitle = "（本地）$fileName",
@@ -995,6 +1255,7 @@ object LiveryStore {
                 for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
                     CrossPkgMailbox.clear(pkg, relPath)
                 }
+                tools.alamobile.mod.config.GameMirror.delete(context, relPath)
                 previewFile.delete()
                 thumb.recycle()
                 return "写入游戏目录失败，请确认所有文件访问权限"
@@ -1005,6 +1266,53 @@ object LiveryStore {
             }
         }
         return null
+    }
+
+    /**
+     * 将旧版已装配的本地图片（`liveries/local/` 下的 `.png` / `.jpg`）原地迁移为非媒体后缀 `.aloc`，
+     * 避免 Android 16+/17 MediaProvider FUSE 照片隔离拦截游戏进程读取导致白模。
+     * 采用“先新建 .aloc 副本 → 落盘并广播 active_equipped.json → 再清理旧媒体后缀”的顺序，
+     * 既防数据丢失，又避免 FUSE rename 沿用旧 MediaStore 记录。
+     */
+    fun migrateLegacyLocalExtensions(context: Context) {
+        if (!AllFilesPermission.isGranted()) return
+        synchronized(lock) {
+            val map = loadEquippedMap(context).toMutableMap()
+            if (map.isEmpty()) return
+            var migrated = 0
+            val oldRelPathsToClean = mutableListOf<String>()
+            for ((key, rec) in map.entries.toList()) {
+                if (!rec.isLocal) continue
+                val oldRel = rec.blobRelPath
+                if (!oldRel.startsWith("liveries/local/")) continue
+                if (!oldRel.endsWith(".png") && !oldRel.endsWith(".jpg")) continue
+                val newRel = oldRel.substring(0, oldRel.length - 4) + ".aloc"
+                var allOk = true
+                for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                    val hasNew = CrossPkgMailbox.fileLength(pkg, newRel) > 0L
+                    if (!hasNew && !CrossPkgMailbox.copyLocal(pkg, oldRel, newRel)) {
+                        allOk = false
+                    }
+                }
+                if (allOk) {
+                    map[key] = rec.copy(blobRelPath = newRel)
+                    oldRelPathsToClean += oldRel
+                    migrated++
+                    for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                        tools.alamobile.mod.config.GameMirror.mirrorFromMailbox(context, pkg, newRel)
+                    }
+                }
+            }
+            if (migrated > 0 && saveEquippedMapLocked(context, map)) {
+                for (oldRel in oldRelPathsToClean) {
+                    for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
+                        CrossPkgMailbox.clear(pkg, oldRel)
+                    }
+                    tools.alamobile.mod.config.GameMirror.delete(context, oldRel)
+                }
+                Logger.i(TAG, "Migrated $migrated legacy local livery file(s) to .aloc")
+            }
+        }
     }
 
     // ── 当前装配槽位（已下载市场涂装或本地图片）──
@@ -1045,6 +1353,10 @@ object LiveryStore {
             previewUrl = slot.previewUrl,
             driverId = slot.driverId,
             driverName = slot.driverName,
+            category = slot.category,
+            seasonYear = slot.seasonYear,
+            displayTeamId = slot.displayTeamId,
+            displayTeamName = slot.displayTeamName,
         )
         val ok = saveEquippedMapLocked(context, map)
         if (ok && prev != null && prev.isLocal) {
@@ -1053,6 +1365,35 @@ object LiveryStore {
         ok
     }
 
+    /** 将指定槽位设为「原厂默认」（强制显示游戏原厂贴图与原厂队名/引擎/国籍/颜色/车手名，不改游戏存盘）。 */
+    fun equipStockDefault(context: Context, era: Int, teamId: Int, slotType: String): Boolean = synchronized(lock) {
+        val map = loadEquippedMap(context).toMutableMap()
+        val key = LiveryConstants.slotKey(era, teamId, slotType)
+        val prev = map[key]
+        map[key] = EquippedSlotRecord(
+            era = era,
+            teamId = teamId,
+            slotType = slotType,
+            carOrDriverId = LiveryConstants.carOrDriverId(teamId, slotType),
+            paintMetallic = 0,
+            finishMatte = 0,
+            itemId = "stock_${era}_${teamId}_$slotType",
+            packId = "",
+            packTitle = "原厂默认",
+            itemVersion = 0L,
+            blobRelPath = "",
+            previewUrl = "",
+            isLocal = false,
+            isStockOverride = true,
+        )
+        val ok = saveEquippedMapLocked(context, map)
+        if (ok && prev != null && prev.isLocal) {
+            deleteLocalSlotArtifacts(prev)
+        }
+        ok
+    }
+
+    /** 将指定槽位切回默认「不修改」（透传并恢复用户在游戏内自带涂装编辑器的全部配置）。 */
     fun clearSlot(context: Context, era: Int, teamId: Int, slotType: String): Boolean = synchronized(lock) {
         val map = loadEquippedMap(context).toMutableMap()
         val prev = map.remove(LiveryConstants.slotKey(era, teamId, slotType))
@@ -1088,6 +1429,10 @@ object LiveryStore {
                 previewUrl = slot.previewUrl,
                 driverId = slot.driverId,
                 driverName = slot.driverName,
+                category = slot.category.ifBlank { pack.category },
+                seasonYear = slot.seasonYear ?: pack.seasonYear,
+                displayTeamId = slot.displayTeamId,
+                displayTeamName = slot.displayTeamName,
             )
             applied++
         }
@@ -1165,6 +1510,7 @@ object LiveryStore {
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             if (!CrossPkgMailbox.writeAtomic(pkg, MAILBOX_TRIAL_JSON, payload)) ok = false
         }
+        if (ok) tools.alamobile.mod.config.GameMirror.writeText(appContext, MAILBOX_TRIAL_JSON, payload)
         pruneUnreferencedTrialBlobs(entries.map { it.blobRelPath }.toSet())
         if (ok) {
             _activeTrialState.value = submissionId to title
@@ -1185,6 +1531,7 @@ object LiveryStore {
         for (pkg in CrossPkgMailbox.GAME_PACKAGES) {
             if (!CrossPkgMailbox.writeBytes(pkg, relPath, encryptedBytes)) ok = false
         }
+        if (ok) tools.alamobile.mod.config.GameMirror.writeBytes(appContext, relPath, encryptedBytes)
         return if (ok) relPath else null
     }
 
@@ -1281,6 +1628,12 @@ object LiveryStore {
                 }
             }
         }
+        for (name in tools.alamobile.mod.config.GameMirror.listSubdirFiles(appContext, "liveries/trial_blobs")) {
+            if (name.endsWith(".tmp")) continue
+            if (name !in keepNames) {
+                tools.alamobile.mod.config.GameMirror.delete(appContext, "liveries/trial_blobs/$name")
+            }
+        }
     }
 
     fun clearTrialOverride() {
@@ -1290,6 +1643,8 @@ object LiveryStore {
             CrossPkgMailbox.clear(pkg, MAILBOX_TRIAL_JSON)
             CrossPkgMailbox.clearSubdir(pkg, "liveries/trial_blobs")
         }
+        tools.alamobile.mod.config.GameMirror.delete(appContext, MAILBOX_TRIAL_JSON)
+        tools.alamobile.mod.config.GameMirror.deleteSubdir(appContext, "liveries/trial_blobs")
         _activeTrialState.value = null
         if (hadActiveTrial) {
             notifyLiveriesChanged(appContext)
@@ -1298,11 +1653,159 @@ object LiveryStore {
 
     // ── 持久化与 JSON 编解码 ──
 
-    /** 将套装详情接口返回的车手姓名元数据补写到本地已下载与已装配缓存（免重下）。 */
+    /**
+     * 仅允许在本地与远端槽位对应同一张贴图时同步槽位级元数据（车手名/历史车队名）。
+     * 防止服务端互换或换图升版后，本地尚未下载新版 .aliv 却提前把车手元数据覆写成新版导致「名图反转」。
+     */
+    internal fun shouldSyncSlotMeta(
+        localBlobSha256: String,
+        remoteBlobSha256: String,
+        localDownloadedVersion: Long,
+        remoteBundleVersion: Long,
+    ): Boolean {
+        val lSha = localBlobSha256.trim().lowercase()
+        val rSha = remoteBlobSha256.trim().lowercase()
+        if (lSha.isNotEmpty() && rSha.isNotEmpty()) {
+            return lSha == rSha
+        }
+        if (remoteBundleVersion > 0L && localDownloadedVersion > 0L) {
+            return localDownloadedVersion >= remoteBundleVersion
+        }
+        return false
+    }
+
+    /**
+     * 将套装详情接口返回的分类、赛季年份、涂装车队与车手元数据补写到本地已下载与已装配缓存（免重下）。
+     * 槽位级元数据（车手/历史车队）严格要求本地与远端 `blobSha256` 一致（或版本不落后），避免跨版本错写。
+     */
+    fun syncPackMeta(context: Context, detail: PackDetailResponse): Boolean = synchronized(lock) {
+        val packId = detail.id
+        if (packId.isBlank()) return false
+        val bySlotKey = detail.items.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
+        val downloads = loadDownloads(context).toMutableList()
+        val downloadedByPackAndSlot = HashMap<Pair<String, String>, Pair<DownloadedPackRecord, DownloadedSlotRecord>>()
+        for (p in downloads) {
+            for (it in p.items) {
+                downloadedByPackAndSlot[p.packId to LiveryConstants.slotKey(it.era, it.teamId, it.slotType)] = p to it
+            }
+        }
+        var dlChanged = false
+        for (pi in downloads.indices) {
+            val pack = downloads[pi]
+            if (pack.packId != packId) continue
+            var packChanged = false
+            val newCat = pack.category.ifBlank { detail.category }
+            val newYear = pack.seasonYear ?: detail.seasonYear
+            if (newCat != pack.category || newYear != pack.seasonYear) {
+                packChanged = true
+            }
+            val updatedItems = pack.items.map { item ->
+                val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)]
+                val itemCat = item.category.ifBlank { newCat }
+                val itemYear = item.seasonYear ?: newYear
+                val allowSlotMeta = d != null && shouldSyncSlotMeta(
+                    localBlobSha256 = item.blobSha256,
+                    remoteBlobSha256 = d.blobSha256,
+                    localDownloadedVersion = pack.downloadedVersion,
+                    remoteBundleVersion = detail.bundleVersion,
+                )
+                val itemDispId = if (allowSlotMeta) d!!.displayTeamId.ifBlank { item.displayTeamId } else item.displayTeamId
+                val itemDispName = if (allowSlotMeta) d!!.displayTeamName.ifBlank { item.displayTeamName } else item.displayTeamName
+                val itemDrvId = if (allowSlotMeta) d!!.driverId.ifBlank { item.driverId } else item.driverId
+                val itemDrvName = if (allowSlotMeta) d!!.driverName.ifBlank { item.driverName } else item.driverName
+                if (item.category != itemCat ||
+                    item.seasonYear != itemYear ||
+                    item.displayTeamId != itemDispId ||
+                    item.displayTeamName != itemDispName ||
+                    item.driverId != itemDrvId ||
+                    item.driverName != itemDrvName
+                ) {
+                    packChanged = true
+                    item.copy(
+                        category = itemCat,
+                        seasonYear = itemYear,
+                        displayTeamId = itemDispId,
+                        displayTeamName = itemDispName,
+                        driverId = itemDrvId,
+                        driverName = itemDrvName,
+                    )
+                } else {
+                    item
+                }
+            }
+            if (packChanged) {
+                downloads[pi] = pack.copy(
+                    category = newCat,
+                    seasonYear = newYear,
+                    items = updatedItems,
+                )
+                dlChanged = true
+            }
+        }
+        if (dlChanged) {
+            saveDownloadsLocked(context, downloads)
+        }
+
+        val equipped = loadEquippedMap(context).toMutableMap()
+        var eqChanged = false
+        for ((k, rec) in equipped.entries.toList()) {
+            if (rec.isLocal || rec.isStockOverride || rec.packId != packId) continue
+            val d = bySlotKey[k]
+            val newCat = rec.category.ifBlank { detail.category }
+            val newYear = rec.seasonYear ?: detail.seasonYear
+            val dlPair = downloadedByPackAndSlot[packId to k]
+            val allowSlotMeta = d != null && (
+                if (dlPair != null) {
+                    shouldSyncSlotMeta(
+                        localBlobSha256 = dlPair.second.blobSha256,
+                        remoteBlobSha256 = d.blobSha256,
+                        localDownloadedVersion = dlPair.first.downloadedVersion,
+                        remoteBundleVersion = detail.bundleVersion,
+                    )
+                } else {
+                    rec.itemVersion > 0L && rec.itemVersion == d.itemVersion
+                }
+            )
+            val newDispId = if (allowSlotMeta) d!!.displayTeamId.ifBlank { rec.displayTeamId } else rec.displayTeamId
+            val newDispName = if (allowSlotMeta) d!!.displayTeamName.ifBlank { rec.displayTeamName } else rec.displayTeamName
+            val newDrvId = if (allowSlotMeta) d!!.driverId.ifBlank { rec.driverId } else rec.driverId
+            val newDrvName = if (allowSlotMeta) d!!.driverName.ifBlank { rec.driverName } else rec.driverName
+            if (rec.category != newCat ||
+                rec.seasonYear != newYear ||
+                rec.displayTeamId != newDispId ||
+                rec.displayTeamName != newDispName ||
+                rec.driverId != newDrvId ||
+                rec.driverName != newDrvName
+            ) {
+                equipped[k] = rec.copy(
+                    category = newCat,
+                    seasonYear = newYear,
+                    displayTeamId = newDispId,
+                    displayTeamName = newDispName,
+                    driverId = newDrvId,
+                    driverName = newDrvName,
+                )
+                eqChanged = true
+            }
+        }
+        if (eqChanged) {
+            saveEquippedMapLocked(context, equipped)
+        }
+        dlChanged || eqChanged
+    }
+
+    /** 兼容旧调用点：仅补写车手/涂装车队元数据（仅限本地与远端 blob 一致时）。 */
     fun syncPackDriverMeta(context: Context, packId: String, details: List<LiveryItemDetail>): Boolean = synchronized(lock) {
         if (packId.isBlank() || details.isEmpty()) return false
         val bySlotKey = details.associateBy { LiveryConstants.slotKey(it.era, it.teamId, it.slotType) }
         val downloads = loadDownloads(context).toMutableList()
+        val dlShaByKey = HashMap<String, String>()
+        for (p in downloads) {
+            if (p.packId != packId) continue
+            for (it in p.items) {
+                dlShaByKey[LiveryConstants.slotKey(it.era, it.teamId, it.slotType)] = it.blobSha256
+            }
+        }
         var dlChanged = false
         for (pi in downloads.indices) {
             val pack = downloads[pi]
@@ -1310,9 +1813,21 @@ object LiveryStore {
             var itemsChanged = false
             val updatedItems = pack.items.map { item ->
                 val d = bySlotKey[LiveryConstants.slotKey(item.era, item.teamId, item.slotType)] ?: return@map item
-                if (item.driverId != d.driverId || item.driverName != d.driverName) {
+                if (!shouldSyncSlotMeta(item.blobSha256, d.blobSha256, item.itemVersion, d.itemVersion)) {
+                    return@map item
+                }
+                if (item.driverId != d.driverId ||
+                    item.driverName != d.driverName ||
+                    item.displayTeamId != d.displayTeamId ||
+                    item.displayTeamName != d.displayTeamName
+                ) {
                     itemsChanged = true
-                    item.copy(driverId = d.driverId, driverName = d.driverName)
+                    item.copy(
+                        driverId = d.driverId,
+                        driverName = d.driverName,
+                        displayTeamId = d.displayTeamId,
+                        displayTeamName = d.displayTeamName,
+                    )
                 } else {
                     item
                 }
@@ -1329,10 +1844,23 @@ object LiveryStore {
         val equipped = loadEquippedMap(context).toMutableMap()
         var eqChanged = false
         for ((k, rec) in equipped.entries.toList()) {
-            if (rec.isLocal || rec.packId != packId) continue
+            if (rec.isLocal || rec.isStockOverride || rec.packId != packId) continue
             val d = bySlotKey[k] ?: continue
-            if (rec.driverId != d.driverId || rec.driverName != d.driverName) {
-                equipped[k] = rec.copy(driverId = d.driverId, driverName = d.driverName)
+            val localSha = dlShaByKey[k].orEmpty()
+            if (!shouldSyncSlotMeta(localSha, d.blobSha256, rec.itemVersion, d.itemVersion)) {
+                continue
+            }
+            if (rec.driverId != d.driverId ||
+                rec.driverName != d.driverName ||
+                rec.displayTeamId != d.displayTeamId ||
+                rec.displayTeamName != d.displayTeamName
+            ) {
+                equipped[k] = rec.copy(
+                    driverId = d.driverId,
+                    driverName = d.driverName,
+                    displayTeamId = d.displayTeamId,
+                    displayTeamName = d.displayTeamName,
+                )
                 eqChanged = true
             }
         }
@@ -1340,6 +1868,107 @@ object LiveryStore {
             saveEquippedMapLocked(context, equipped)
         }
         dlChanged || eqChanged
+    }
+
+    /**
+     * 离线本地回填：从本地已下载套装继承缺失的 `category`/`seasonYear`/`displayTeamId`/`driverId`，
+     * 并在信箱 `active_equipped.json` 版本低于 [MAILBOX_ACTIVE_SCHEMA_VERSION] 时自动重写并广播，
+     * 使已下载的现存 2023/2026 现实涂装无需重新下载即可立即附带车队英文名/国籍/颜色/引擎与车手信息。
+     */
+    fun backfillLocalAndSyncEquippedMeta(context: Context): Boolean {
+        if (!AllFilesPermission.isGranted()) return false
+        return synchronized(lock) {
+            val downloads = loadDownloads(context)
+            val packById = downloads.associateBy { it.packId }
+            val slotByKey = HashMap<Pair<String, String>, DownloadedSlotRecord>()
+            for (p in downloads) {
+                for (it in p.items) {
+                    slotByKey[p.packId to LiveryConstants.slotKey(it.era, it.teamId, it.slotType)] = it
+                }
+            }
+
+            val equipped = loadEquippedMap(context).toMutableMap()
+            var eqChanged = false
+            for ((k, rec) in equipped.entries.toList()) {
+                if (rec.isLocal || rec.isStockOverride || rec.packId.isBlank()) continue
+                val pack = packById[rec.packId]
+                val dlSlot = slotByKey[rec.packId to k]
+                val newCat = rec.category.ifBlank { dlSlot?.category.orEmpty().ifBlank { pack?.category.orEmpty() } }
+                val newYear = rec.seasonYear ?: dlSlot?.seasonYear ?: pack?.seasonYear
+                val newDispId = rec.displayTeamId.ifBlank { dlSlot?.displayTeamId.orEmpty() }
+                val newDispName = rec.displayTeamName.ifBlank { dlSlot?.displayTeamName.orEmpty() }
+                val newDrvId = rec.driverId.ifBlank { dlSlot?.driverId.orEmpty() }
+                val newDrvName = rec.driverName.ifBlank { dlSlot?.driverName.orEmpty() }
+                if (rec.category != newCat ||
+                    rec.seasonYear != newYear ||
+                    rec.displayTeamId != newDispId ||
+                    rec.displayTeamName != newDispName ||
+                    rec.driverId != newDrvId ||
+                    rec.driverName != newDrvName
+                ) {
+                    equipped[k] = rec.copy(
+                        category = newCat,
+                        seasonYear = newYear,
+                        displayTeamId = newDispId,
+                        displayTeamName = newDispName,
+                        driverId = newDrvId,
+                        driverName = newDrvName,
+                    )
+                    eqChanged = true
+                }
+            }
+
+            val needsSchemaUpgrade = equipped.isNotEmpty() && CrossPkgMailbox.GAME_PACKAGES.any { pkg ->
+                val raw = CrossPkgMailbox.read(pkg, MAILBOX_ACTIVE_JSON) ?: return@any true
+                val ver = runCatching { JSONObject(raw).optInt("schema_ver", 0) }.getOrDefault(0)
+                ver < MAILBOX_ACTIVE_SCHEMA_VERSION
+            }
+
+            if (eqChanged || needsSchemaUpgrade) {
+                val ok = saveEquippedMapLocked(context, equipped)
+                if (ok) {
+                    Logger.i(TAG, "Backfilled & synced livery mailbox metadata (eqChanged=$eqChanged, schemaUpgrade=$needsSchemaUpgrade)")
+                }
+                ok
+            } else {
+                false
+            }
+        }
+    }
+
+    /** 列出已下载/已装配但仍缺历史涂装车队 ID 或头盔车手 ID 的现实套装 ID，供静默拉详情补齐（免重下）。 */
+    fun collectPacksNeedingRemoteMeta(context: Context): List<String> = synchronized(lock) {
+        val ids = LinkedHashSet<String>()
+        val downloads = loadDownloads(context)
+        for (p in downloads) {
+            if (p.packId.isBlank()) continue
+            val isReal = LiveryHistoryCatalog.isRealCategory(p.category)
+            if (p.category.isBlank()) {
+                ids.add(p.packId)
+                continue
+            }
+            if (!isReal) continue
+            val needsSplit = LiveryHistoryCatalog.needsDisplayTeamSplit(p.category, p.seasonYear)
+            val missing = p.items.any { it ->
+                (needsSplit && it.slotType == LiveryConstants.SLOT_LIVERY && it.displayTeamId.isBlank()) ||
+                    ((it.slotType == LiveryConstants.SLOT_HELMET_1 || it.slotType == LiveryConstants.SLOT_HELMET_2) && it.driverId.isBlank())
+            }
+            if (missing) ids.add(p.packId)
+        }
+        for (rec in loadEquippedMap(context).values) {
+            if (rec.isLocal || rec.isStockOverride || rec.packId.isBlank()) continue
+            if (rec.category.isBlank()) {
+                ids.add(rec.packId)
+                continue
+            }
+            if (!LiveryHistoryCatalog.isRealCategory(rec.category)) continue
+            val needsSplit = LiveryHistoryCatalog.needsDisplayTeamSplit(rec.category, rec.seasonYear)
+            val missingTeam = needsSplit && rec.slotType == LiveryConstants.SLOT_LIVERY && rec.displayTeamId.isBlank()
+            val missingDriver = (rec.slotType == LiveryConstants.SLOT_HELMET_1 || rec.slotType == LiveryConstants.SLOT_HELMET_2) &&
+                rec.driverId.isBlank()
+            if (missingTeam || missingDriver) ids.add(rec.packId)
+        }
+        ids.toList()
     }
 
     private fun saveDownloadsLocked(context: Context, list: List<DownloadedPackRecord>) {
@@ -1368,6 +1997,12 @@ object LiveryStore {
                         put("preview_url", it.previewUrl)
                         if (it.driverId.isNotBlank()) put("driver_id", it.driverId)
                         if (it.driverName.isNotBlank()) put("driver_name", it.driverName)
+                        val effCat = it.category.ifBlank { p.category }
+                        val effYear = it.seasonYear ?: p.seasonYear
+                        if (effCat.isNotBlank()) put("category", effCat)
+                        if (effYear != null) put("season_year", effYear)
+                        if (it.displayTeamId.isNotBlank()) put("display_team_id", it.displayTeamId)
+                        if (it.displayTeamName.isNotBlank()) put("display_team_name", it.displayTeamName)
                     }
                 )
             }
@@ -1389,6 +2024,7 @@ object LiveryStore {
             )
         }
         writeAtomicLocal(File(context.filesDir, DOWNLOADS_FILE), arr.toString())
+        invalidateBlobIntegrityCache(context)
         _downloadsEpoch.update { it + 1L }
     }
 
@@ -1412,26 +2048,22 @@ object LiveryStore {
                     put("blob_rel_path", rec.blobRelPath)
                     put("preview_url", rec.previewUrl)
                     put("is_local", rec.isLocal)
+                    put("is_stock_override", rec.isStockOverride)
                     put("local_file_name", rec.localFileName)
                     if (rec.driverId.isNotBlank()) put("driver_id", rec.driverId)
                     if (rec.driverName.isNotBlank()) put("driver_name", rec.driverName)
+                    if (rec.category.isNotBlank()) put("category", rec.category)
+                    if (rec.seasonYear != null) put("season_year", rec.seasonYear)
+                    if (rec.displayTeamId.isNotBlank()) put("display_team_id", rec.displayTeamId)
+                    if (rec.displayTeamName.isNotBlank()) put("display_team_name", rec.displayTeamName)
                 }
             )
-            mailboxArr.put(
-                JSONObject().apply {
-                    put("era", rec.era)
-                    put("team_id", rec.teamId)
-                    put("slot_type", rec.slotType)
-                    put("car_or_driver_id", rec.carOrDriverId)
-                    put("paint_metallic", rec.paintMetallic)
-                    put("finish_matte", rec.finishMatte)
-                    put("blob_rel", rec.blobRelPath)
-                }
-            )
+            mailboxArr.put(buildMailboxSlotJson(context, rec))
         }
         writeAtomicLocal(File(context.filesDir, EQUIPPED_FILE), arr.toString())
 
         val mailboxPayload = JSONObject().apply {
+            put("schema_ver", MAILBOX_ACTIVE_SCHEMA_VERSION)
             put("updated_at", System.currentTimeMillis())
             put("items", mailboxArr)
         }.toString()
@@ -1442,10 +2074,58 @@ object LiveryStore {
             }
         }
         if (syncOk) {
+            tools.alamobile.mod.config.GameMirror.writeText(context, MAILBOX_ACTIVE_JSON, mailboxPayload)
             notifyLiveriesChanged(context)
         }
         return syncOk
     }
+
+    internal fun buildMailboxSlotJson(context: Context?, rec: EquippedSlotRecord): JSONObject =
+        JSONObject().apply {
+            put("era", rec.era)
+            put("team_id", rec.teamId)
+            put("slot_type", rec.slotType)
+            put("car_or_driver_id", rec.carOrDriverId)
+            if (rec.isStockOverride) {
+                put("mode", "stock")
+            } else {
+                put("mode", "custom")
+                put("paint_metallic", rec.paintMetallic)
+                put("finish_matte", rec.finishMatte)
+                put("blob_rel", rec.blobRelPath)
+                if (!rec.isLocal) {
+                    if (rec.slotType == LiveryConstants.SLOT_LIVERY) {
+                        val meta = LiveryHistoryCatalog.resolveTeamGameMeta(
+                            context = context,
+                            category = rec.category,
+                            seasonYear = rec.seasonYear,
+                            modelTeamId = rec.teamId,
+                            displayTeamId = rec.displayTeamId,
+                        )
+                        if (meta != null) {
+                            put("team_en_name", meta.enName)
+                            if (meta.engineName.isNotBlank()) put("engine_name", meta.engineName)
+                            if (meta.nationality.isNotBlank()) put("team_nat", meta.nationality)
+                            if (meta.primaryColor.isNotBlank()) put("primary_color", meta.primaryColor)
+                            if (meta.secondaryColor.isNotBlank()) put("secondary_color", meta.secondaryColor)
+                        }
+                    } else if (rec.slotType == LiveryConstants.SLOT_HELMET_1 || rec.slotType == LiveryConstants.SLOT_HELMET_2) {
+                        val meta = LiveryHistoryCatalog.resolveDriverGameMeta(
+                            context = context,
+                            category = rec.category,
+                            driverId = rec.driverId,
+                        )
+                        if (meta != null) {
+                            put("driver_first", meta.firstName)
+                            put("driver_last", meta.lastName)
+                            put("driver_short", meta.shortName)
+                            if (meta.nationality.isNotBlank()) put("driver_nat", meta.nationality)
+                            if (meta.familyFirst) put("driver_family_first", 1)
+                        }
+                    }
+                }
+            }
+        }
 
     private fun writeAtomicLocal(target: File, content: String) {
         target.parentFile?.mkdirs()
@@ -1461,9 +2141,13 @@ object LiveryStore {
         if (obj == null) return null
         val packId = obj.optString("pack_id", "")
         if (packId.isBlank()) return null
+        val packCategory = if (obj.isNull("category")) "" else obj.optString("category", "")
+        val packYear = if (obj.isNull("season_year")) null else obj.optInt("season_year")
         val itemsArr = obj.optJSONArray("items") ?: JSONArray()
         val items = (0 until itemsArr.length()).mapNotNull { i ->
             val it = itemsArr.optJSONObject(i) ?: return@mapNotNull null
+            val itemCat = if (it.isNull("category")) "" else it.optString("category", "")
+            val itemYear = if (it.isNull("season_year")) null else it.optInt("season_year")
             DownloadedSlotRecord(
                 itemId = it.optString("item_id", ""),
                 packId = packId,
@@ -1484,15 +2168,19 @@ object LiveryStore {
                 previewUrl = it.optString("preview_url", ""),
                 driverId = if (it.isNull("driver_id")) "" else it.optString("driver_id", ""),
                 driverName = if (it.isNull("driver_name")) "" else it.optString("driver_name", ""),
+                category = itemCat.ifBlank { packCategory },
+                seasonYear = itemYear ?: packYear,
+                displayTeamId = if (it.isNull("display_team_id")) "" else it.optString("display_team_id", ""),
+                displayTeamName = if (it.isNull("display_team_name")) "" else it.optString("display_team_name", ""),
             )
         }
         return DownloadedPackRecord(
             packId = packId,
             title = obj.optString("title", ""),
-            category = obj.optString("category", ""),
+            category = packCategory,
             packKind = obj.optString("pack_kind", ""),
             era = if (obj.isNull("era")) null else obj.optInt("era"),
-            seasonYear = if (obj.isNull("season_year")) null else obj.optInt("season_year"),
+            seasonYear = packYear,
             coverUrl = obj.optString("cover_url", ""),
             downloadedVersion = obj.optLong("downloaded_version", 1L),
             remoteVersion = obj.optLong("remote_version", obj.optLong("downloaded_version", 1L)),
@@ -1521,9 +2209,14 @@ object LiveryStore {
             blobRelPath = optCleanString("blob_rel_path"),
             previewUrl = optCleanString("preview_url"),
             isLocal = obj.optBoolean("is_local", false),
+            isStockOverride = obj.optBoolean("is_stock_override", false),
             localFileName = optCleanString("local_file_name"),
             driverId = optCleanString("driver_id"),
             driverName = optCleanString("driver_name"),
+            category = optCleanString("category"),
+            seasonYear = if (obj.isNull("season_year") || !obj.has("season_year")) null else obj.optInt("season_year"),
+            displayTeamId = optCleanString("display_team_id"),
+            displayTeamName = optCleanString("display_team_name"),
         )
     }
 }

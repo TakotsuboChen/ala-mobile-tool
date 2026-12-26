@@ -28,6 +28,7 @@ class ConfigProvider : ContentProvider() {
         val AUTHORITY: String = "${tools.alamobile.mod.BuildConfig.APPLICATION_ID}.config"
         const val READ_METHOD = "read_config"
         const val READ_TOKEN_METHOD = "read_token"
+        const val SYNC_MIRROR_METHOD = "sync_mirror"
         const val KEY_JSON = "json"
         const val KEY_TOKEN = "paddock_token"
 
@@ -61,7 +62,19 @@ class ConfigProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         if (method.startsWith(SETTINGS_PROTOCOL)) return cameraSettings.call(method, extras, callingPackage)
+
+        // 游戏启动读配置/登录态时模块进程被 Binder 唤醒：同步拉取游戏侧小文件进镜像，
+        // 并把镜像里缺失的文件（清数据后的涂装密文、位置、待传队列）回填到游戏媒体目录。
+        // 小文件同步执行，大 blob 走异步避免阻塞 Binder 线程。
+        try {
+            GameMirror.syncSmallMailboxToMirror(providerContext)
+            GameMirror.restoreSmallToMailbox(providerContext)
+            GameMirror.scheduleRestoreAll(providerContext)
+        } catch (e: Throwable) {
+            Logger.w("AlaMobileTool", "ConfigProvider game mirror failed: ${e.message}")
+        }
         when (method) {
+            SYNC_MIRROR_METHOD -> return Bundle()
             READ_METHOD -> {
                 // 读模块进程 filesDir 下的配置文件原始 JSON 字符串，交给游戏进程用
                 // ModConfig.fromJson 解析。文件不存在时返回空串，调用方回退默认值。

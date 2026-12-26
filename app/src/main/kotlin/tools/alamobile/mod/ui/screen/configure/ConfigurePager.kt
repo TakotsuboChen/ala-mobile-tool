@@ -34,10 +34,17 @@ fun ConfigurePager(
 // ── 配置二级页 wrapper（同样读 Activity 层共享的 VM）──
 
 @Composable
-fun ConfigureNativeFeaturesPager(bottomInnerPadding: Dp) {
+fun ConfigureGeneralPager(bottomInnerPadding: Dp) {
     val viewModel = LocalConfigViewModel.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    ConfigureNativeFeaturesScreen(uiState, viewModel, bottomInnerPadding)
+    ConfigureGeneralScreen(uiState, viewModel, bottomInnerPadding)
+}
+
+@Composable
+fun ConfigureControlsPager(bottomInnerPadding: Dp) {
+    val viewModel = LocalConfigViewModel.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    ConfigureControlsScreen(uiState, viewModel, bottomInnerPadding)
 }
 
 @Composable

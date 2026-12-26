@@ -556,7 +556,7 @@ fun LiveryDownloadsScreen() {
                             .verticalScroll(rememberScrollState()),
                     ) {
                         Text(
-                            text = "将移除「${target.title}」的本地加密文件，并自动卸下该套装正在使用的车队槽位（恢复原厂默认）。",
+                            text = "将移除「${target.title}」的本地加密文件，并自动卸下该套装正在使用的车队槽位（恢复为不修改）。",
                             fontSize = 13.5.sp,
                             color = colorScheme.onSurfaceVariantSummary,
                         )

@@ -1,4 +1,6 @@
 #include "livery_hook.h"
+#include "res_hook.h"
+#include "aa_hook.h"
 #include "aliv_crypto.h"
 #include "crash_hook.h"
 #include "native_log.h"
@@ -7,6 +9,8 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <link.h>
 #include <math.h>
@@ -18,6 +22,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MAX_TEAMS               32
 #define MAX_DRIVERS             64
@@ -27,11 +32,11 @@
 #define MAX_DECODE_DIM          8192
 #define DECODE_WORKERS          3
 #define DECODE_CACHE_SLOTS      48
-#define DECODE_QUEUE_SLOTS      96
+#define DECODE_QUEUE_SLOTS      128
 #define DECODE_CACHE_MAX_BYTES  (192 * 1024 * 1024)
 #define RACE_CACHE_MAX_BYTES    (160 * 1024 * 1024)
-#define GPU_POOL_SLOTS          64
-#define TEX_CORNER_CACHE_SLOTS  96
+#define GPU_POOL_SLOTS          128
+#define TEX_CORNER_CACHE_SLOTS  192
 
 #define IL2CPP_STRING_LEN_OFF    0x10
 #define IL2CPP_STRING_CHARS_OFF  0x14
@@ -45,13 +50,37 @@ typedef enum {
     SLOT_KIND_SUIT   = 2
 } slot_kind_t;
 
+typedef enum {
+    SLOT_MODE_NONE        = 0,
+    SLOT_MODE_CUSTOM      = 1,
+    SLOT_MODE_FORCE_STOCK = 2
+} slot_mode_t;
+
 typedef struct {
-    bool    active;
-    bool    is_raw;
-    int32_t id;
-    int32_t paint_metallic;
-    int32_t finish_matte;
-    char    blob_rel[256];
+    bool        active;
+    slot_mode_t mode;
+    bool        is_raw;
+    int32_t     id;
+    int32_t     paint_metallic;
+    int32_t     finish_matte;
+    char        blob_rel[256];
+
+    // Real-livery team metadata (for livery slot)
+    bool        has_team_meta;
+    char        team_en_name[64];
+    char        engine_name[64];
+    char        team_nat[8];
+    bool        has_team_colors;
+    uint32_t    primary_rgba;   // Unity Color32 packed RGBA (little-endian: r | g<<8 | b<<16 | a<<24)
+    uint32_t    secondary_rgba;
+
+    // Real-livery driver metadata (for helmet_1 / helmet_2 slots)
+    bool        has_driver_meta;
+    bool        driver_family_first;
+    char        driver_first[64];
+    char        driver_last[64];
+    char        driver_short[8];
+    char        driver_nat[8];
 } livery_slot_t;
 
 typedef struct {
@@ -148,10 +177,55 @@ static void (*g_obj_destroy_1_orig)(void *obj, void *mi) = NULL;
 static void *g_tex2d_apply_2_stub = NULL;
 static void (*g_tex2d_apply_2_orig)(void *self, uint8_t upd_mips, uint8_t non_read, void *mi) = NULL;
 
+static void *g_get_resolved_team_stub = NULL;
+static void *(*g_get_resolved_team_orig)(void *self, int32_t team_id, void *mi) = NULL;
+
+static void *g_set_team_colors_stub = NULL;
+static void (*g_set_team_colors_orig)(int32_t team_id, uint32_t color1, uint32_t color2, void *mi) = NULL;
+
+static void *g_cars_menu_change_car_stub = NULL;
+static void (*g_cars_menu_change_car_orig)(void *self, int32_t direction, void *mi) = NULL;
+
+static void *g_cars_menu_refresh_name_stub = NULL;
+static void (*g_cars_menu_refresh_name_orig)(void *self, void *mi) = NULL;
+
+static void *g_cars_menu_show_drivers_stub = NULL;
+static void (*g_cars_menu_show_drivers_orig)(void *self, void *drv_one, void *drv_two, void *mi) = NULL;
+
+static void *g_name_displayer_show_stub = NULL;
+static void (*g_name_displayer_show_orig)(void *self, void *driver_def, uint8_t left, void *mi) = NULL;
+
+static void *g_prerun_retrieve_names_stub = NULL;
+static void (*g_prerun_retrieve_names_orig)(void *self, void *mi) = NULL;
+
+static void *g_driver_face_init_stub = NULL;
+static void (*g_driver_face_init_orig)(void *self, void *podium_driver, int32_t driver_id, int32_t final_pos, void *mi) = NULL;
+
+static void *g_face_editor_suit_start_stub = NULL;
+static void (*g_face_editor_suit_start_orig)(void *self, void *mi) = NULL;
+
+static void *g_standings_populate_stub = NULL;
+static void (*g_standings_populate_orig)(void *self, int32_t standing_type, void *standing_entries,
+                                         void *back_action, void *next_action, void *session_name,
+                                         void *mi) = NULL;
+
+static void *g_local_mp_select_driver_stub = NULL;
+static void (*g_local_mp_select_driver_orig)(void *self, int32_t driver_index, void *mi) = NULL;
+
+static _Thread_local int g_family_first_swap_depth = 0;
+
+static bool ensure_unity_scene_api(void);
+static void write_obj_field(void *obj, int32_t off, void *val);
+static void *read_obj_field(void *obj, int32_t off);
+static bool invoke_checked(const char *tag, void *mi, void *obj, void **args, void **out_ret);
+static bool unity_is_alive(void *obj);
+static void apply_podium_name_font_style(void *driver_face_mgr, int32_t driver_id, int32_t final_pos);
+static void apply_standings_name_font_styles(void *standings_mgr, int32_t standing_type);
+
 static atomic_bool     g_refresh_pending = false;
 static atomic_bool     g_focus_check_pending = false;
 static atomic_bool     g_in_assign_materials = false;
-static atomic_bool     g_gpu_pool_clear_pending = false;
+static atomic_bool     g_gpu_pool_prune_pending = false;
 
 static atomic_int      g_stat_compress_skipped = 0;
 static atomic_int      g_stat_fast_pixels32 = 0;
@@ -577,8 +651,43 @@ static bool is_safe_local_img_rel(const char *rel) {
     const char *fname = rel + prefix_len;
     if (fname[0] == '\0' || strchr(fname, '/') != NULL) return false;
     size_t flen = strlen(fname);
-    if (flen < 5) return false;
-    return strcmp(fname + flen - 4, ".png") == 0 || strcmp(fname + flen - 4, ".jpg") == 0;
+    if (flen >= 6 && strcmp(fname + flen - 5, ".aloc") == 0) return true;
+    if (flen >= 5 && (strcmp(fname + flen - 4, ".png") == 0 ||
+                      strcmp(fname + flen - 4, ".jpg") == 0)) return true;
+    return false;
+}
+
+static bool parse_hex_rgba(const char *hex, uint32_t *out_rgba) {
+    if (hex == NULL || out_rgba == NULL) return false;
+    if (*hex == '#') hex++;
+    if (strlen(hex) < 6) return false;
+    uint32_t rgb = 0;
+    for (int i = 0; i < 6; i++) {
+        char ch = hex[i];
+        uint32_t v;
+        if (ch >= '0' && ch <= '9') v = (uint32_t) (ch - '0');
+        else if (ch >= 'a' && ch <= 'f') v = (uint32_t) (ch - 'a' + 10);
+        else if (ch >= 'A' && ch <= 'F') v = (uint32_t) (ch - 'A' + 10);
+        else return false;
+        rgb = (rgb << 4) | v;
+    }
+    uint32_t r = (rgb >> 16) & 0xFFU;
+    uint32_t g = (rgb >> 8) & 0xFFU;
+    uint32_t b = rgb & 0xFFU;
+    *out_rgba = r | (g << 8) | (b << 16) | (0xFFU << 24);
+    return true;
+}
+
+static void assign_table_slot(livery_table_t *tbl, const char *slot_type, int32_t id, const livery_slot_t *entry) {
+    if (strcmp(slot_type, "livery") == 0) {
+        if (id >= 0 && id < MAX_TEAMS) tbl->livery[id] = *entry;
+    } else if (strcmp(slot_type, "suit") == 0) {
+        if (id >= 0 && id < MAX_TEAMS) tbl->suit[id] = *entry;
+    } else if (strcmp(slot_type, "helmet_1") == 0 ||
+               strcmp(slot_type, "helmet_2") == 0 ||
+               strcmp(slot_type, "helmet") == 0) {
+        if (id >= 0 && id < MAX_DRIVERS) tbl->helmet[id] = *entry;
+    }
 }
 
 static void parse_table_from_file(const char *path, livery_table_t *tbl, bool allow_raw) {
@@ -634,14 +743,29 @@ static void parse_table_from_file(const char *path, livery_table_t *tbl, bool al
             const char *obj_end = p;
 
             char slot_type[32] = {0};
+            char mode_str[16] = {0};
             char blob_rel[256] = {0};
             int32_t id = -1;
             int32_t paint = 0;
             int32_t finish = 0;
 
-            if (json_extract_string(obj_start, obj_end, "slot_type", slot_type, sizeof(slot_type)) &&
-                json_extract_string(obj_start, obj_end, "blob_rel", blob_rel, sizeof(blob_rel)) &&
-                json_extract_int(obj_start, obj_end, "car_or_driver_id", &id)) {
+            if (!json_extract_string(obj_start, obj_end, "slot_type", slot_type, sizeof(slot_type)) ||
+                !json_extract_int(obj_start, obj_end, "car_or_driver_id", &id)) {
+                continue;
+            }
+
+            bool has_mode = json_extract_string(obj_start, obj_end, "mode", mode_str, sizeof(mode_str));
+            if (allow_raw && has_mode && strcmp(mode_str, "stock") == 0) {
+                livery_slot_t entry;
+                memset(&entry, 0, sizeof(entry));
+                entry.active = false;
+                entry.mode = SLOT_MODE_FORCE_STOCK;
+                entry.id = id;
+                assign_table_slot(tbl, slot_type, id, &entry);
+                continue;
+            }
+
+            if (json_extract_string(obj_start, obj_end, "blob_rel", blob_rel, sizeof(blob_rel))) {
                 bool is_aliv = is_safe_aliv_rel(blob_rel);
                 bool is_raw = allow_raw && is_safe_local_img_rel(blob_rel);
                 if (!is_aliv && !is_raw) {
@@ -655,6 +779,7 @@ static void parse_table_from_file(const char *path, livery_table_t *tbl, bool al
                 livery_slot_t entry;
                 memset(&entry, 0, sizeof(entry));
                 entry.active = true;
+                entry.mode = SLOT_MODE_CUSTOM;
                 entry.is_raw = is_raw;
                 entry.id = id;
                 entry.paint_metallic = paint;
@@ -662,14 +787,40 @@ static void parse_table_from_file(const char *path, livery_table_t *tbl, bool al
                 snprintf(entry.blob_rel, sizeof(entry.blob_rel), "%s", blob_rel);
 
                 if (strcmp(slot_type, "livery") == 0) {
-                    if (id >= 0 && id < MAX_TEAMS) tbl->livery[id] = entry;
-                } else if (strcmp(slot_type, "suit") == 0) {
-                    if (id >= 0 && id < MAX_TEAMS) tbl->suit[id] = entry;
+                    if (json_extract_string(obj_start, obj_end, "team_en_name", entry.team_en_name, sizeof(entry.team_en_name)) &&
+                        entry.team_en_name[0] != '\0') {
+                        entry.has_team_meta = true;
+                    }
+                    json_extract_string(obj_start, obj_end, "engine_name", entry.engine_name, sizeof(entry.engine_name));
+                    json_extract_string(obj_start, obj_end, "team_nat", entry.team_nat, sizeof(entry.team_nat));
+                    char phex[16] = {0}, shex[16] = {0};
+                    if (json_extract_string(obj_start, obj_end, "primary_color", phex, sizeof(phex)) &&
+                        parse_hex_rgba(phex, &entry.primary_rgba)) {
+                        entry.has_team_colors = true;
+                        if (!json_extract_string(obj_start, obj_end, "secondary_color", shex, sizeof(shex)) ||
+                            !parse_hex_rgba(shex, &entry.secondary_rgba)) {
+                            entry.secondary_rgba = entry.primary_rgba;
+                        }
+                    }
                 } else if (strcmp(slot_type, "helmet_1") == 0 ||
                            strcmp(slot_type, "helmet_2") == 0 ||
                            strcmp(slot_type, "helmet") == 0) {
-                    if (id >= 0 && id < MAX_DRIVERS) tbl->helmet[id] = entry;
+                    bool has_f = json_extract_string(obj_start, obj_end, "driver_first", entry.driver_first, sizeof(entry.driver_first)) &&
+                                 entry.driver_first[0] != '\0';
+                    bool has_l = json_extract_string(obj_start, obj_end, "driver_last", entry.driver_last, sizeof(entry.driver_last)) &&
+                                 entry.driver_last[0] != '\0';
+                    json_extract_string(obj_start, obj_end, "driver_short", entry.driver_short, sizeof(entry.driver_short));
+                    json_extract_string(obj_start, obj_end, "driver_nat", entry.driver_nat, sizeof(entry.driver_nat));
+                    int32_t ff = 0;
+                    if (json_extract_int(obj_start, obj_end, "driver_family_first", &ff) && ff != 0) {
+                        entry.driver_family_first = true;
+                    }
+                    if (has_f || has_l) {
+                        entry.has_driver_meta = true;
+                    }
                 }
+
+                assign_table_slot(tbl, slot_type, id, &entry);
             }
             continue;
         }
@@ -749,11 +900,12 @@ static bool sync_configs_locked(void) {
             memset(&g_trial_tbl, 0, sizeof(g_trial_tbl));
         }
         bool tbl_diff = (memcmp(&prev_trial, &g_trial_tbl, sizeof(g_trial_tbl)) != 0);
-        if ((g_trial_sig.last_checked && trial_sig_diff) || tbl_diff) {
+        if (tbl_diff) {
             changed = true;
         }
         g_trial_sig = cur_trial;
-        NLOGI("livery: trial config synced (exists=%d active=%d)", cur_trial.existed ? 1 : 0, count_active_slots(&g_trial_tbl));
+        NLOGI("livery: trial config synced (exists=%d active=%d diff=%d)",
+              cur_trial.existed ? 1 : 0, count_active_slots(&g_trial_tbl), tbl_diff ? 1 : 0);
     }
 
     file_stat_sig_t cur_equip;
@@ -768,19 +920,20 @@ static bool sync_configs_locked(void) {
             memset(&g_equip_tbl, 0, sizeof(g_equip_tbl));
         }
         bool tbl_diff = (memcmp(&prev_equip, &g_equip_tbl, sizeof(g_equip_tbl)) != 0);
-        if ((g_equip_sig.last_checked && equip_sig_diff) || tbl_diff) {
+        if (tbl_diff) {
             changed = true;
         }
         g_equip_sig = cur_equip;
-        NLOGI("livery: equipped config synced (exists=%d active=%d)", cur_equip.existed ? 1 : 0, count_active_slots(&g_equip_tbl));
+        NLOGI("livery: equipped config synced (exists=%d active=%d diff=%d)",
+              cur_equip.existed ? 1 : 0, count_active_slots(&g_equip_tbl), tbl_diff ? 1 : 0);
     }
 
     g_force_reload = false;
     return changed;
 }
 
-static bool find_slot(slot_kind_t kind, int32_t id, livery_slot_t *out, char *media_dir_out, size_t media_dir_cap) {
-    bool found = false;
+static slot_mode_t find_slot_state(slot_kind_t kind, int32_t id, livery_slot_t *out, char *media_dir_out, size_t media_dir_cap) {
+    slot_mode_t mode = SLOT_MODE_NONE;
     pthread_mutex_lock(&g_lock);
     sync_configs_locked();
 
@@ -797,16 +950,22 @@ static bool find_slot(slot_kind_t kind, int32_t id, livery_slot_t *out, char *me
         e = &g_equip_tbl.helmet[id];
     }
 
-    const livery_slot_t *pick = (t != NULL && t->active) ? t : ((e != NULL && e->active) ? e : NULL);
+    const livery_slot_t *pick = (t != NULL && t->mode != SLOT_MODE_NONE)
+        ? t
+        : ((e != NULL && e->mode != SLOT_MODE_NONE) ? e : NULL);
     if (pick != NULL) {
-        found = true;
+        mode = pick->mode;
         if (out != NULL) *out = *pick;
         if (media_dir_out != NULL && media_dir_cap > 0) {
             snprintf(media_dir_out, media_dir_cap, "%s", g_media_dir);
         }
     }
     pthread_mutex_unlock(&g_lock);
-    return found;
+    return mode;
+}
+
+static bool find_slot(slot_kind_t kind, int32_t id, livery_slot_t *out, char *media_dir_out, size_t media_dir_cap) {
+    return find_slot_state(kind, id, out, media_dir_out, media_dir_cap) == SLOT_MODE_CUSTOM;
 }
 
 static bool has_any_protected_slot(void) {
@@ -826,18 +985,20 @@ typedef struct {
     void     *tex;
     uint32_t  corners[4]; // RGBA8888 packed Color32[0..3] (bottom-left row 0)
     bool      valid;
+    bool      non_readable; // true if already uploaded via Apply(false, makeNoLongerReadable=true)
 } tex_corner_entry_t;
 
 static pthread_mutex_t    g_corner_lock = PTHREAD_MUTEX_INITIALIZER;
 static tex_corner_entry_t g_tex_corners[TEX_CORNER_CACHE_SLOTS];
 static uint32_t           g_tex_corner_next = 0;
 
-static void tex_corners_store(void *tex, const uint32_t corners[4]) {
+static void tex_corners_store_ex(void *tex, const uint32_t corners[4], bool non_readable) {
     if (tex == NULL || corners == NULL) return;
     pthread_mutex_lock(&g_corner_lock);
     for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
         if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
             memcpy(g_tex_corners[i].corners, corners, 16);
+            if (non_readable) g_tex_corners[i].non_readable = true;
             pthread_mutex_unlock(&g_corner_lock);
             return;
         }
@@ -846,7 +1007,12 @@ static void tex_corners_store(void *tex, const uint32_t corners[4]) {
     g_tex_corners[idx].tex = tex;
     memcpy(g_tex_corners[idx].corners, corners, 16);
     g_tex_corners[idx].valid = true;
+    g_tex_corners[idx].non_readable = non_readable;
     pthread_mutex_unlock(&g_corner_lock);
+}
+
+static void tex_corners_store(void *tex, const uint32_t corners[4]) {
+    tex_corners_store_ex(tex, corners, false);
 }
 
 static bool tex_corners_lookup(void *tex, uint32_t out_corners[4]) {
@@ -861,6 +1027,33 @@ static bool tex_corners_lookup(void *tex, uint32_t out_corners[4]) {
     }
     pthread_mutex_unlock(&g_corner_lock);
     return false;
+}
+
+static bool tex_is_uploaded_non_readable(void *tex) {
+    if (tex == NULL) return false;
+    pthread_mutex_lock(&g_corner_lock);
+    for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
+        if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
+            bool nr = g_tex_corners[i].non_readable;
+            pthread_mutex_unlock(&g_corner_lock);
+            return nr;
+        }
+    }
+    pthread_mutex_unlock(&g_corner_lock);
+    return false;
+}
+
+static void tex_corners_invalidate(void *tex) {
+    if (tex == NULL) return;
+    pthread_mutex_lock(&g_corner_lock);
+    for (int i = 0; i < TEX_CORNER_CACHE_SLOTS; i++) {
+        if (g_tex_corners[i].valid && g_tex_corners[i].tex == tex) {
+            g_tex_corners[i].valid = false;
+            g_tex_corners[i].non_readable = false;
+            g_tex_corners[i].tex = NULL;
+        }
+    }
+    pthread_mutex_unlock(&g_corner_lock);
 }
 
 // Android 11+ (API 30+) NDK AImageDecoder dynamic bindings (libjnigraphics.so).
@@ -1245,7 +1438,24 @@ typedef struct {
 static gpu_pool_entry_t g_gpu_pool[GPU_POOL_SLOTS];
 static atomic_int       g_gpu_pool_count = 0;
 static int32_t          g_gpu_active_era = -1;
-static int32_t          g_prewarmed_era = -1;
+static uint32_t         g_prewarmed_era_mask = 0;
+
+// Devices with >= 9 GiB total physical RAM (12GB+ phones) safely keep both GE + AA eras
+// resident in the 128-slot GPU pool (~780 MB peak), making Grand Festival match single-era
+// ~10ms race loads without evicting or re-decoding on mode/era switch. Lower-RAM devices
+// (6-8 GB) stay single-era in main menu and rely on dual-era race-load prefetch.
+static bool device_supports_dual_era_gpu_pool(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        long pages = sysconf(_SC_PHYS_PAGES);
+        long page_sz = sysconf(_SC_PAGESIZE);
+        uint64_t total_bytes = (pages > 0 && page_sz > 0)
+            ? ((uint64_t) pages * (uint64_t) page_sz) : 0ULL;
+        const uint64_t threshold = 9ULL * 1024ULL * 1024ULL * 1024ULL;
+        cached = (total_bytes >= threshold) ? 1 : 0;
+    }
+    return cached == 1;
+}
 
 static bool gpu_pool_contains(void *obj) {
     if (obj == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
@@ -1266,28 +1476,114 @@ static void gpu_pool_destroy_slot_on_unity_main(int i) {
     uint32_t gch = e->gch;
     memset(e, 0, sizeof(*e));
     atomic_fetch_sub(&g_gpu_pool_count, 1);
-    if (tex != NULL && g_obj_destroy_1_orig != NULL) {
-        g_obj_destroy_1_orig(tex, NULL);
+    if (tex != NULL) {
+        tex_corners_invalidate(tex);
+        if (g_obj_destroy_1_orig != NULL) {
+            g_obj_destroy_1_orig(tex, NULL);
+        }
     }
     if (gch != 0 && g_gchandle_free != NULL) {
         g_gchandle_free(gch);
     }
 }
 
-static void gpu_pool_clear_all_on_unity_main(void) {
-    int freed = 0;
-    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
-        if (g_gpu_pool[i].valid) {
-            gpu_pool_destroy_slot_on_unity_main(i);
-            freed++;
+// Safe pool detachment: removes slot from pool protection, clears HideFlags.DontUnloadUnusedAsset,
+// and releases GCHandle WITHOUT forcing Object.Destroy on a texture that may still be bound to a
+// live scene material. Subsequent live-scene refresh Destroy() calls (now unblocked) or scene-unload
+// Resources.UnloadUnusedAssets() reclaim VRAM cleanly without ever blackening active vehicles.
+static void gpu_pool_detach_slot_on_unity_main(int i) {
+    gpu_pool_entry_t *e = &g_gpu_pool[i];
+    if (!e->valid) return;
+    void *tex = e->tex;
+    uint32_t gch = e->gch;
+    memset(e, 0, sizeof(*e));
+    atomic_fetch_sub(&g_gpu_pool_count, 1);
+    if (tex != NULL) {
+        tex_corners_invalidate(tex);
+        if (g_obj_set_hideflags_mi != NULL) {
+            int32_t flags = 0; // HideFlags.None
+            void *args[1] = { &flags };
+            void *exc = NULL;
+            g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
         }
     }
-    g_gpu_active_era = -1;
-    g_prewarmed_era = -1;
-    atomic_store(&g_gpu_pool_clear_pending, false);
-    if (freed > 0) {
-        NLOGI("livery: GPU texture pool cleared (%d textures freed)", freed);
+    if (gch != 0 && g_gchandle_free != NULL) {
+        g_gchandle_free(gch);
     }
+}
+
+static bool slot_matches_full_path_locked(const livery_slot_t *s, const char *full_path) {
+    if (s == NULL || !s->active || s->blob_rel[0] == '\0' || full_path == NULL) return false;
+    size_t dir_len = strlen(g_media_dir);
+    if (strncmp(full_path, g_media_dir, dir_len) != 0) return false;
+    if (full_path[dir_len] != '/') return false;
+    return strcmp(full_path + dir_len + 1, s->blob_rel) == 0;
+}
+
+static bool path_is_active_in_tables_locked(const char *full_path) {
+    for (int i = 0; i < MAX_TEAMS; i++) {
+        if (slot_matches_full_path_locked(&g_trial_tbl.livery[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_equip_tbl.livery[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_trial_tbl.suit[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_equip_tbl.suit[i], full_path)) return true;
+    }
+    for (int i = 0; i < MAX_DRIVERS; i++) {
+        if (slot_matches_full_path_locked(&g_trial_tbl.helmet[i], full_path)) return true;
+        if (slot_matches_full_path_locked(&g_equip_tbl.helmet[i], full_path)) return true;
+    }
+    return false;
+}
+
+// Prune only stale/removed/modified entries from GPU pool (detaching safely instead of bulk Destroy).
+// Unchanged textures stay resident (zero blackening, zero redundant decode/upload).
+// Returns number of detached stale entries.
+static int gpu_pool_prune_stale_on_unity_main(void) {
+    atomic_store(&g_gpu_pool_prune_pending, false);
+    if (atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
+        return 0;
+    }
+
+    bool keep[GPU_POOL_SLOTS];
+    memset(keep, 0, sizeof(keep));
+
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        gpu_pool_entry_t *e = &g_gpu_pool[i];
+        if (!e->valid) continue;
+        if (e->is_tga) {
+            keep[i] = true;
+        } else {
+            keep[i] = path_is_active_in_tables_locked(e->full_path);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    int detached = 0;
+    int kept = 0;
+    for (int i = 0; i < GPU_POOL_SLOTS; i++) {
+        gpu_pool_entry_t *e = &g_gpu_pool[i];
+        if (!e->valid) continue;
+        if (keep[i]) {
+            struct stat st;
+            if (stat(e->full_path, &st) != 0 ||
+                st.st_size != e->file_size ||
+                (int64_t) st.st_mtim.tv_sec != e->mtime_sec ||
+                (int64_t) st.st_mtim.tv_nsec != e->mtime_nsec) {
+                keep[i] = false;
+            }
+        }
+        if (keep[i]) {
+            kept++;
+        } else {
+            gpu_pool_detach_slot_on_unity_main(i);
+            detached++;
+        }
+    }
+    if (detached > 0) {
+        g_prewarmed_era_mask = 0;
+        NLOGI("livery: GPU texture pool pruned (detached=%d kept=%d)", detached, kept);
+    }
+    return detached;
 }
 
 static void gpu_pool_evict_other_era_on_unity_main(int32_t keep_era) {
@@ -1306,9 +1602,8 @@ static void gpu_pool_evict_other_era_on_unity_main(int32_t keep_era) {
 }
 
 static void *gpu_pool_lookup_on_unity_main(const char *full_path, const struct stat *st) {
-    if (atomic_load(&g_gpu_pool_clear_pending)) {
-        gpu_pool_clear_all_on_unity_main();
-        return NULL;
+    if (atomic_load(&g_gpu_pool_prune_pending)) {
+        gpu_pool_prune_stale_on_unity_main();
     }
     if (full_path == NULL || st == NULL || atomic_load_explicit(&g_gpu_pool_count, memory_order_relaxed) == 0) {
         return NULL;
@@ -1319,15 +1614,15 @@ static void *gpu_pool_lookup_on_unity_main(const char *full_path, const struct s
             if (e->file_size == st->st_size &&
                 e->mtime_sec == (int64_t) st->st_mtim.tv_sec &&
                 e->mtime_nsec == (int64_t) st->st_mtim.tv_nsec) {
-                tex_corners_store(e->tex, e->corners);
+                tex_corners_store_ex(e->tex, e->corners, true);
                 if (!e->is_raw && !e->is_tga) {
                     atomic_store(&g_any_custom_injected, true);
                 }
                 atomic_fetch_add(&g_stat_gpu_pool_hits, 1);
                 return e->tex;
             }
-            // File modified on disk: evict stale entry
-            gpu_pool_destroy_slot_on_unity_main(i);
+            // File modified on disk: safely detach stale entry so live materials never turn black
+            gpu_pool_detach_slot_on_unity_main(i);
             return NULL;
         }
     }
@@ -1356,18 +1651,10 @@ static void gpu_pool_store_on_unity_main(void *tex, const char *full_path, const
     if (tex == NULL || full_path == NULL || st == NULL || g_gchandle_new == NULL) return;
     if (g_obj_destroy_1_stub == NULL || g_tex2d_apply_2_stub == NULL) return;
 
-    // Protect Texture2D from scene-change Resources.UnloadUnusedAssets()
-    if (g_obj_set_hideflags_mi != NULL) {
-        int32_t flags = 32; // HideFlags.DontUnloadUnusedAsset
-        void *args[1] = { &flags };
-        void *exc = NULL;
-        g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
-    }
-
     int slot = -1;
     for (int i = 0; i < GPU_POOL_SLOTS; i++) {
         if (g_gpu_pool[i].valid && strcmp(g_gpu_pool[i].full_path, full_path) == 0) {
-            gpu_pool_destroy_slot_on_unity_main(i);
+            gpu_pool_detach_slot_on_unity_main(i);
             slot = i;
             break;
         }
@@ -1381,6 +1668,14 @@ static void gpu_pool_store_on_unity_main(void *tex, const char *full_path, const
 
     uint32_t gch = g_gchandle_new(tex, 0);
     if (gch == 0) return;
+
+    // Protect Texture2D from scene-change Resources.UnloadUnusedAssets() only after confirming pool admission.
+    if (g_obj_set_hideflags_mi != NULL) {
+        int32_t flags = 32; // HideFlags.DontUnloadUnusedAsset
+        void *args[1] = { &flags };
+        void *exc = NULL;
+        g_runtime_invoke(g_obj_set_hideflags_mi, tex, args, &exc);
+    }
 
     gpu_pool_entry_t *e = &g_gpu_pool[slot];
     memset(e, 0, sizeof(*e));
@@ -1411,7 +1706,8 @@ static size_t            g_dec_cached_bytes = 0;
 static uint64_t          g_dec_use_seq = 1;
 static bool              g_dec_workers_started = false;
 static atomic_bool       g_race_batch_mode = false;
-static atomic_int        g_race_era_hint = -1; // -1=unknown, 0=teams 0..9, 1=teams 10..19
+static atomic_bool       g_race_is_grand_festival = false;
+static atomic_int        g_race_era_hint = -1; // -1=unknown, 0=teams 0..9, 1=teams 10..20
 
 static void dec_entry_free_buf_locked(dec_cache_entry_t *e) {
     if (e->rgba != NULL) {
@@ -1521,7 +1817,11 @@ static bool decode_file_on_thread(const char *full_path, bool is_raw, bool is_tg
     }
 
     FILE *f = fopen(full_path, "rb");
-    if (f == NULL) return false;
+    if (f == NULL) {
+        int err = errno;
+        NLOGW("livery: decode open failed %s (errno=%d: %s)", full_path, err, strerror(err));
+        return false;
+    }
 
     struct stat st;
     off_t max_bytes = is_raw ? (off_t) MAX_RAW_IMG_BYTES : (off_t) MAX_ALIV_FILE_BYTES;
@@ -1565,9 +1865,11 @@ static bool decode_file_on_thread(const char *full_path, bool is_raw, bool is_tg
 
 static void *decode_worker_main(void *arg) {
     (void) arg;
-    // Run background image decoders at lower scheduling priority so UnityMain and
-    // UnityGfxDeviceWorker always retain big CPU cores and smooth 120fps framing.
-    setpriority(PRIO_PROCESS, 0, 10);
+    // Run background image decoders at lower scheduling priority in main menu so UnityMain
+    // and UnityGfxDeviceWorker retain big CPU cores for smooth 120fps; temporarily promote
+    // to normal priority during race loading screens so Grand Festival dual-era decodes fly.
+    int cur_nice = 10;
+    setpriority(PRIO_PROCESS, 0, cur_nice);
     for (;;) {
         pthread_mutex_lock(&g_dec_lock);
         int slot = -1;
@@ -1618,6 +1920,12 @@ static void *decode_worker_main(void *arg) {
             pthread_cond_wait(&g_dec_job_cv, &g_dec_lock);
         }
         pthread_mutex_unlock(&g_dec_lock);
+
+        int want_nice = atomic_load_explicit(&g_race_batch_mode, memory_order_relaxed) ? 0 : 10;
+        if (want_nice != cur_nice) {
+            setpriority(PRIO_PROCESS, 0, want_nice);
+            cur_nice = want_nice;
+        }
 
         uint8_t *rgba = NULL;
         size_t rgba_len = 0;
@@ -1745,9 +2053,10 @@ static void prefetch_slot_async(slot_kind_t kind, int32_t id, int32_t era, bool 
 
 static int count_era_active_slots(int32_t era) {
     int32_t base = (era == 1) ? 10 : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
     int n = 0;
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < team_count; i++) {
         int32_t t = base + i;
         if (g_trial_tbl.livery[t].active || g_equip_tbl.livery[t].active) n++;
         if (g_trial_tbl.suit[t].active || g_equip_tbl.suit[t].active) n++;
@@ -1768,18 +2077,21 @@ static void boot_predecode_initial_era(void) {
     if (era < 0) return;
 
     int32_t base = (era == 1) ? 10 : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
     // Focus team 0 FIRST so first main-menu frame hits RAM decode cache in ~5ms instead of 220ms
     prefetch_slot_async(SLOT_KIND_LIVERY, base, era, true);
-    for (int step = 1; step <= 5; step++) {
-        prefetch_slot_async(SLOT_KIND_LIVERY, base + (step % 10), era, true);
-        if (step < 5) {
-            prefetch_slot_async(SLOT_KIND_LIVERY, base + (10 - step), era, true);
+    int32_t half = team_count / 2;
+    for (int step = 1; step <= half; step++) {
+        prefetch_slot_async(SLOT_KIND_LIVERY, base + (step % team_count), era, true);
+        int32_t rev = (team_count - step) % team_count;
+        if (rev != (step % team_count)) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, base + rev, era, true);
         }
     }
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < team_count; i++) {
         prefetch_slot_async(SLOT_KIND_SUIT, base + i, era, true);
     }
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < team_count; i++) {
         int32_t t = base + i;
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
@@ -1787,65 +2099,113 @@ static void boot_predecode_initial_era(void) {
     NLOGI("livery: boot pre-decode queued for era=%d on %d low-prio workers", era, DECODE_WORKERS);
 }
 
-// Pre-warm the entire active era into GPU VRAM:
-//   Priority 0: all 10 liveries (0.005ms instant Garage team switching!)
-//   Priority 1/2: all 10 suits (1024x1024) + 20 helmets (0.01ms instant track loading!)
-// Decoded on 3 low-priority background threads and paced gently on UnityMain so main menu stays 120fps.
-static void prewarm_era_all_on_unity_main(int32_t era, int32_t focus_team) {
-    if (!has_aimagedecoder()) return;
-    if (era != 0 && era != 1) era = 0;
-
-    if (g_gpu_active_era >= 0 && g_gpu_active_era != era) {
-        dec_cache_clear_all();
-        gpu_pool_evict_other_era_on_unity_main(era);
-        g_prewarmed_era = -1;
-    }
-    g_gpu_active_era = era;
-    if (g_prewarmed_era == era) return;
-    g_prewarmed_era = era;
-
+static void queue_era_prewarm_jobs(int32_t era, int32_t focus_team) {
     int32_t base = (era == 1) ? 10 : 0;
-    int32_t rel = (focus_team >= base && focus_team < base + 10) ? (focus_team - base) : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
+    int32_t rel = (focus_team >= base && focus_team < base + team_count) ? (focus_team - base) : 0;
 
     // 1. Liveries outward from focus_team (+1, -1, +2, -2, ...)
-    for (int step = 1; step <= 5; step++) {
-        prefetch_slot_async(SLOT_KIND_LIVERY, base + ((rel + step) % 10), era, true);
-        if (step < 5) {
-            prefetch_slot_async(SLOT_KIND_LIVERY, base + ((rel + 10 - step) % 10), era, true);
+    int32_t half = team_count / 2;
+    for (int step = 1; step <= half; step++) {
+        int32_t fwd = (rel + step) % team_count;
+        int32_t bwd = (rel + team_count - step) % team_count;
+        prefetch_slot_async(SLOT_KIND_LIVERY, base + fwd, era, true);
+        if (bwd != fwd) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, base + bwd, era, true);
         }
     }
     prefetch_slot_async(SLOT_KIND_LIVERY, base + rel, era, true);
 
     // 2. Suits (1024x1024)
-    for (int i = 0; i < 10; i++) {
-        prefetch_slot_async(SLOT_KIND_SUIT, base + ((rel + i) % 10), era, true);
+    for (int i = 0; i < team_count; i++) {
+        prefetch_slot_async(SLOT_KIND_SUIT, base + ((rel + i) % team_count), era, true);
     }
 
     // 3. Helmets (1024x1024)
-    for (int i = 0; i < 10; i++) {
-        int32_t t = base + ((rel + i) % 10);
+    for (int i = 0; i < team_count; i++) {
+        int32_t t = base + ((rel + i) % team_count);
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
         prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
     }
+}
 
-    NLOGI("livery: pre-warming full era=%d (focus_team=%d) on %d low-prio workers", era, focus_team, DECODE_WORKERS);
+// Pre-warm the active era into GPU VRAM:
+//   Priority 0: all 10/11 liveries (0.005ms instant Garage team switching!)
+//   Priority 1/2: all 10/11 suits (1024x1024) + 20/22 helmets (0.01ms instant track loading!)
+// On >=9 GiB RAM devices, switching eras retains the previous era in the 128-slot GPU pool
+// and gently pre-warms the secondary era once the active era finishes (Grand Festival parity).
+static void prewarm_era_all_on_unity_main(int32_t era, int32_t focus_team) {
+    if (!has_aimagedecoder()) return;
+    if (era != 0 && era != 1) era = 0;
+
+    bool dual_era = device_supports_dual_era_gpu_pool();
+    if (!dual_era && g_gpu_active_era >= 0 && g_gpu_active_era != era) {
+        dec_cache_clear_all();
+        gpu_pool_evict_other_era_on_unity_main(era);
+        g_prewarmed_era_mask = 0;
+    }
+    g_gpu_active_era = era;
+    uint32_t bit = 1U << (uint32_t) era;
+    if ((g_prewarmed_era_mask & bit) != 0) return;
+    g_prewarmed_era_mask |= bit;
+
+    queue_era_prewarm_jobs(era, focus_team);
+    NLOGI("livery: pre-warming full era=%d (focus_team=%d, dual_era=%d) on %d low-prio workers",
+          era, focus_team, dual_era ? 1 : 0, DECODE_WORKERS);
+}
+
+static void maybe_prewarm_secondary_era_on_unity_main(void) {
+    if (!device_supports_dual_era_gpu_pool()) return;
+    if (atomic_load(&g_race_batch_mode) || atomic_load(&g_in_assign_materials)) return;
+    if (g_gpu_active_era != 0 && g_gpu_active_era != 1) return;
+    int32_t other = (g_gpu_active_era == 1) ? 0 : 1;
+    uint32_t bit = 1U << (uint32_t) other;
+    if ((g_prewarmed_era_mask & bit) != 0) return;
+    if (count_era_active_slots(other) <= 0) {
+        g_prewarmed_era_mask |= bit;
+        return;
+    }
+    g_prewarmed_era_mask |= bit;
+    int32_t base = (other == 1) ? 10 : 0;
+    queue_era_prewarm_jobs(other, base);
+    NLOGI("livery: pre-warming secondary era=%d in background for Grand Festival / instant era switch", other);
+}
+
+static void prefetch_era_race_slots(int32_t era, bool include_helmets, bool include_body) {
+    int32_t t_start = (era == 1) ? 10 : 0;
+    int32_t team_count = (era == 1) ? 11 : 10;
+    if (include_helmets) {
+        for (int32_t t = t_start; t < t_start + team_count; t++) {
+            prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
+            prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+        }
+    }
+    if (include_body) {
+        for (int32_t t = t_start; t < t_start + team_count; t++) {
+            prefetch_slot_async(SLOT_KIND_LIVERY, t, era, true);
+            prefetch_slot_async(SLOT_KIND_SUIT, t, era, true);
+        }
+    }
 }
 
 static void prefetch_race_batch(bool include_helmets) {
     if (!has_aimagedecoder()) return;
     atomic_store(&g_race_batch_mode, true);
     int32_t hint = atomic_load(&g_race_era_hint);
-    int32_t era = (hint == 1) ? 1 : 0;
-    int32_t t_start = (era == 1) ? 10 : 0;
-    if (include_helmets) {
-        for (int32_t t = t_start; t < t_start + 10; t++) {
-            prefetch_slot_async(SLOT_KIND_HELMET, t * 2, era, true);
-            prefetch_slot_async(SLOT_KIND_HELMET, t * 2 + 1, era, true);
+    int32_t primary_era = (hint == 1) ? 1 : 0;
+    bool is_gf = atomic_load(&g_race_is_grand_festival);
+    if (is_gf) {
+        int32_t other_era = 1 - primary_era;
+        // Grand Festival mixes GE + AA cars: prioritize missing-era helmets first (loaded during
+        // carModifier.Awake), then liveries + suits (loaded during AssignCorrectMaterials).
+        if (include_helmets) {
+            prefetch_era_race_slots(other_era, true, false);
+            prefetch_era_race_slots(primary_era, true, false);
         }
-    }
-    for (int32_t t = t_start; t < t_start + 10; t++) {
-        prefetch_slot_async(SLOT_KIND_LIVERY, t, era, true);
-        prefetch_slot_async(SLOT_KIND_SUIT, t, era, true);
+        prefetch_era_race_slots(other_era, false, true);
+        prefetch_era_race_slots(primary_era, false, true);
+    } else {
+        prefetch_era_race_slots(primary_era, include_helmets, true);
     }
 }
 
@@ -1975,7 +2335,7 @@ static void *upload_rgba_to_texture2d(const uint8_t *rgba, size_t rgba_len,
         }
     }
 
-    tex_corners_store(tex, corners);
+    tex_corners_store_ex(tex, corners, !defer_apply && make_non_readable);
     return tex;
 }
 
@@ -1986,7 +2346,7 @@ static void *upload_rgba_to_texture2d(const uint8_t *rgba, size_t rgba_len,
 //   - Space uploads out (>=100ms / 10x cost for 2048px, >=50ms / 8x cost for 1024px) so
 //     Unity's GfxDeviceWorker command ring buffer never saturates or triggers a main-thread flush.
 static void gpu_pool_pump_one_ready_on_unity_main(void) {
-    if (atomic_load(&g_in_assign_materials) || atomic_load(&g_gpu_pool_clear_pending)) return;
+    if (atomic_load(&g_in_assign_materials) || atomic_load(&g_gpu_pool_prune_pending)) return;
     if (!ensure_unity_texture_api() || g_tex2d_ctor_fmt_mi == NULL ||
         g_tex2d_load_raw_ptr_mi == NULL || g_tex2d_apply_2_mi == NULL) {
         return;
@@ -2078,13 +2438,17 @@ static void gpu_pool_pump_one_ready_on_unity_main(void) {
             s_batch_upload_ms = 0;
             s_batch_max_ms = 0;
             s_batch_start_ms = 0;
+            maybe_prewarm_secondary_era_on_unity_main();
+        } else if (!any_remaining) {
+            maybe_prewarm_secondary_era_on_unity_main();
         }
         return;
     }
 
     int64_t up_ms = 0;
+    bool dual_era = device_supports_dual_era_gpu_pool();
     if (!gpu_pool_has_path_stat(path, &fake_st) &&
-        (g_gpu_active_era < 0 || era < 0 || era == g_gpu_active_era)) {
+        (dual_era || g_gpu_active_era < 0 || era < 0 || era == g_gpu_active_era)) {
         int64_t t0 = monotonic_ms();
         void *tex = upload_rgba_to_texture2d(rgba, rgba_len, w, h, corners,
                                              false /*defer_apply*/, true /*non_readable*/);
@@ -2119,6 +2483,7 @@ static void gpu_pool_pump_one_ready_on_unity_main(void) {
         s_batch_upload_ms = 0;
         s_batch_max_ms = 0;
         s_batch_start_ms = 0;
+        maybe_prewarm_secondary_era_on_unity_main();
     }
 }
 
@@ -2180,7 +2545,8 @@ static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *sl
     // Fallback path (Android < 11 or unexpected decoder error): Unity ImageConversion.LoadImage
     FILE *f = fopen(full_path, "rb");
     if (f == NULL) {
-        NLOGW("livery: missing blob file %s", full_path);
+        int err = errno;
+        NLOGW("livery: open blob failed %s (errno=%d: %s)", full_path, err, strerror(err));
         return NULL;
     }
 
@@ -2284,16 +2650,50 @@ static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *sl
 // PlayerPrefs Key Matching ("helmet<id>" / "suit<id>")
 // ═══════════════════════════════════════════════════════════════════════════
 
-static bool match_player_prefs_slot(void *il2cpp_str) {
-    if (il2cpp_str == NULL) return false;
+// Verify that a slot's backing file can actually be opened for reading by the game process
+// (catches FUSE EACCES on legacy .jpg/.png files or missing blobs) before telling Unity to
+// switch to custom livery/suit/helmet mode — prevents blank-white models and SetLivery exceptions.
+static bool slot_blob_is_readable(const char *media_dir, const livery_slot_t *slot) {
+    if (media_dir == NULL || slot == NULL || !slot->active) return false;
+    char full_path[800];
+    snprintf(full_path, sizeof(full_path), "%s/%s", media_dir, slot->blob_rel);
+
+    struct stat st;
+    if (stat(full_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+        gpu_pool_has_path_stat(full_path, &st)) {
+        return true;
+    }
+
+    int fd = open(full_path, O_RDONLY);
+    if (fd >= 0) {
+        close(fd);
+        return true;
+    }
+
+    int err = errno;
+    static char s_last_warn_path[256] = {0};
+    static int64_t s_last_warn_ms = 0;
+    int64_t now = monotonic_ms();
+    if (strcmp(s_last_warn_path, slot->blob_rel) != 0 || now - s_last_warn_ms >= 3000) {
+        snprintf(s_last_warn_path, sizeof(s_last_warn_path), "%s", slot->blob_rel);
+        s_last_warn_ms = now;
+        NLOGW("livery: slot id=%d unreadable (%s, errno=%d: %s), falling back to stock",
+              slot->id, full_path, err, strerror(err));
+    }
+    return false;
+}
+
+// Returns: 0 = pass-through (不修改), 1 = custom override (可读自定义), 2 = force stock (原厂默认)
+static int match_player_prefs_slot(void *il2cpp_str) {
+    if (il2cpp_str == NULL) return 0;
     int32_t len = *(int32_t *) ((uint8_t *) il2cpp_str + IL2CPP_STRING_LEN_OFF);
-    if (len < 5 || len > 12) return false;
+    if (len < 5 || len > 12) return 0;
 
     const uint16_t *chars = (const uint16_t *) ((const uint8_t *) il2cpp_str + IL2CPP_STRING_CHARS_OFF);
     char ascii[16];
     for (int32_t i = 0; i < len; i++) {
         uint16_t ch = chars[i];
-        if (ch > 0x7F) return false;
+        if (ch > 0x7F) return 0;
         ascii[i] = (char) ch;
     }
     ascii[len] = '\0';
@@ -2301,22 +2701,32 @@ static bool match_player_prefs_slot(void *il2cpp_str) {
     if (strncmp(ascii, "helmet", 6) == 0 && ascii[6] != '\0') {
         const char *num = ascii + 6;
         for (const char *p = num; *p; p++) {
-            if (!isdigit((unsigned char) *p)) return false;
+            if (!isdigit((unsigned char) *p)) return 0;
         }
         int32_t driver_id = (int32_t) strtol(num, NULL, 10);
-        return find_slot(SLOT_KIND_HELMET, driver_id, NULL, NULL, 0);
+        livery_slot_t slot;
+        char media_dir[512];
+        slot_mode_t mode = find_slot_state(SLOT_KIND_HELMET, driver_id, &slot, media_dir, sizeof(media_dir));
+        if (mode == SLOT_MODE_FORCE_STOCK) return 2;
+        if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(media_dir, &slot)) return 1;
+        return 0;
     }
 
     if (strncmp(ascii, "suit", 4) == 0 && ascii[4] != '\0') {
         const char *num = ascii + 4;
         for (const char *p = num; *p; p++) {
-            if (!isdigit((unsigned char) *p)) return false;
+            if (!isdigit((unsigned char) *p)) return 0;
         }
         int32_t team_id = (int32_t) strtol(num, NULL, 10);
-        return find_slot(SLOT_KIND_SUIT, team_id, NULL, NULL, 0);
+        livery_slot_t slot;
+        char media_dir[512];
+        slot_mode_t mode = find_slot_state(SLOT_KIND_SUIT, team_id, &slot, media_dir, sizeof(media_dir));
+        if (mode == SLOT_MODE_FORCE_STOCK) return 2;
+        if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(media_dir, &slot)) return 1;
+        return 0;
     }
 
-    return false;
+    return 0;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2325,7 +2735,15 @@ static bool match_player_prefs_slot(void *il2cpp_str) {
 
 static void *proxy_get_livery(void *self, int32_t team_id, void *mi) {
     livery_slot_t slot;
-    if (find_slot(SLOT_KIND_LIVERY, team_id, &slot, NULL, 0) &&
+    char media_dir[512];
+    slot_mode_t mode = find_slot_state(SLOT_KIND_LIVERY, team_id, &slot, media_dir, sizeof(media_dir));
+    if (mode == SLOT_MODE_FORCE_STOCK && ensure_il2cpp_exports() && g_string_new != NULL) {
+        // Exact stock sentinel verified in v8.1.0 CustomizedLiveries.GetLivery / customLiverySetter.SetLivery: "std"
+        void *s = g_string_new("std");
+        if (s != NULL) return s;
+    }
+    if (mode == SLOT_MODE_CUSTOM &&
+        slot_blob_is_readable(media_dir, &slot) &&
         ensure_il2cpp_exports() && g_string_new != NULL) {
         char buf[32];
         snprintf(buf, sizeof(buf), "ala_%d_%d_custom", slot.paint_metallic, slot.finish_matte);
@@ -2494,29 +2912,52 @@ static void *proxy_texture2d_get_pixels32(void *self, void *mi) {
     return g_tex2d_get_pixels32_orig(self, mi);
 }
 
+static void write_color32_pair_to_team_colors(void *custom_livery_setter, uint32_t c1, uint32_t c2) {
+    if (custom_livery_setter == NULL) return;
+    void *team_colors = *(void **) ((uint8_t *) custom_livery_setter + 0x58);
+    if (team_colors == NULL) return;
+    uint32_t len = *(const uint32_t *) ((const uint8_t *) team_colors + 0x18);
+    if (len < 2) return;
+    float *dst = (float *) ((uint8_t *) team_colors + IL2CPP_ARRAY_DATA_OFF);
+    uint32_t pair[2] = { c1, c2 };
+    for (int k = 0; k < 2; k++) {
+        uint32_t px = pair[k];
+        dst[k * 4 + 0] = (float) (px & 0xFFU) / 255.0f;
+        dst[k * 4 + 1] = (float) ((px >> 8) & 0xFFU) / 255.0f;
+        dst[k * 4 + 2] = (float) ((px >> 16) & 0xFFU) / 255.0f;
+        dst[k * 4 + 3] = (float) ((px >> 24) & 0xFFU) / 255.0f;
+    }
+}
+
 // 3. Eliminate 16-64MB managed Color32[] allocation in Garage customLiverySetter.CheckCustomTeamColors
+//    and enforce official F1 team colors for real-livery slots (taking priority over 4px texture tags).
 static void proxy_check_custom_team_colors(void *self, void *tex, void *mi) {
     if (self == NULL || tex == NULL) return;
+
+    // Resolve teamId via customLiverySetter.carDefinition(+0x20).teamReference(+0x30).teamId(+0x18)
+    void *car_def = *(void **) ((uint8_t *) self + 0x20);
+    if (car_def != NULL) {
+        void *team_ref = *(void **) ((uint8_t *) car_def + 0x30);
+        if (team_ref != NULL) {
+            int32_t team_id = *(const int32_t *) ((const uint8_t *) team_ref + 0x18);
+            livery_slot_t slot;
+            char media_dir[512];
+            if (find_slot_state(SLOT_KIND_LIVERY, team_id, &slot, media_dir, sizeof(media_dir)) == SLOT_MODE_CUSTOM &&
+                slot.has_team_colors &&
+                slot_blob_is_readable(media_dir, &slot)) {
+                write_color32_pair_to_team_colors(self, slot.primary_rgba, slot.secondary_rgba);
+                return;
+            }
+        }
+    }
+
     uint32_t c4[4];
     if (read_tex_corners_4px(tex, c4)) {
         // Exact mirror of customLiverySetter.CheckCustomTeamColors (0x18EB1E8):
         // if IsApproximately(px[0], White, 2) && IsApproximately(px[3], Black, 2) -> teamColors[0..1] = px[1..2]
         if (color32_approx(c4[0], 255, 255, 255, 255, 2) &&
             color32_approx(c4[3], 0, 0, 0, 255, 2)) {
-            void *team_colors = *(void **) ((uint8_t *) self + 0x58);
-            if (team_colors != NULL) {
-                uint32_t len = *(const uint32_t *) ((const uint8_t *) team_colors + 0x18);
-                if (len >= 2) {
-                    float *dst = (float *) ((uint8_t *) team_colors + IL2CPP_ARRAY_DATA_OFF);
-                    for (int k = 0; k < 2; k++) {
-                        uint32_t px = c4[k + 1];
-                        dst[k * 4 + 0] = (float) (px & 0xFFU) / 255.0f;
-                        dst[k * 4 + 1] = (float) ((px >> 8) & 0xFFU) / 255.0f;
-                        dst[k * 4 + 2] = (float) ((px >> 16) & 0xFFU) / 255.0f;
-                        dst[k * 4 + 3] = (float) ((px >> 24) & 0xFFU) / 255.0f;
-                    }
-                }
-            }
+            write_color32_pair_to_team_colors(self, c4[1], c4[2]);
         }
         return;
     }
@@ -2538,6 +2979,7 @@ static void proxy_smm_assign_correct_materials(void *self, void *mi) {
     g_smm_assign_orig(self, mi);
     atomic_store(&g_in_assign_materials, false);
     atomic_store(&g_race_batch_mode, false);
+    atomic_store(&g_race_is_grand_festival, false);
 
     int64_t elapsed = monotonic_ms() - t0;
     NLOGI("livery: AssignCorrectMaterials done in %" PRId64 "ms (gpu_hits=%d dec_hits=%d compress_skip=%d fast_px32=%d fast_resize=%d fast_tga=%d pool=%d)",
@@ -2672,30 +3114,211 @@ static void proxy_object_destroy_1(void *obj, void *mi) {
     if (gpu_pool_contains(obj)) {
         return;
     }
+    tex_corners_invalidate(obj);
     g_obj_destroy_1_orig(obj, mi);
 }
 
-// 8. Suppress redundant Apply(true, true) on already-uploaded non-readable pooled GPU textures
+// 8. Suppress redundant Apply(true, true) on already-uploaded non-readable textures (pooled or overflowed)
+//    so Unity never throws UnityException("Texture is not readable") mid-AssignCorrectMaterials.
 static void proxy_tex2d_apply_2(void *self, uint8_t upd_mips, uint8_t non_read, void *mi) {
-    if (gpu_pool_contains(self)) {
+    if (gpu_pool_contains(self) || tex_is_uploaded_non_readable(self)) {
         return;
     }
     g_tex2d_apply_2_orig(self, upd_mips, non_read, mi);
 }
 
 static uint8_t proxy_player_prefs_has_key(void *key_str, void *mi) {
-    if (match_player_prefs_slot(key_str)) return 1;
+    int m = match_player_prefs_slot(key_str);
+    if (m == 1) return 1;
+    if (m == 2) return 0;
     return g_pp_has_key_orig(key_str, mi);
 }
 
 static int32_t proxy_player_prefs_get_int1(void *key_str, void *mi) {
-    if (match_player_prefs_slot(key_str)) return 2;
+    int m = match_player_prefs_slot(key_str);
+    if (m == 1) return 2;
+    if (m == 2) return 0;
     return g_pp_get_int1_orig(key_str, mi);
 }
 
 static int32_t proxy_player_prefs_get_int2(void *key_str, int32_t def_val, void *mi) {
-    if (match_player_prefs_slot(key_str)) return 2;
+    int m = match_player_prefs_slot(key_str);
+    if (m == 1) return 2;
+    if (m == 2) return def_val;
     return g_pp_get_int2_orig(key_str, def_val, mi);
+}
+
+static void proxy_set_team_colors(int32_t team_id, uint32_t color1, uint32_t color2, void *mi) {
+    livery_slot_t slot;
+    char media_dir[512];
+    if (find_slot_state(SLOT_KIND_LIVERY, team_id, &slot, media_dir, sizeof(media_dir)) == SLOT_MODE_CUSTOM &&
+        slot.has_team_colors &&
+        slot_blob_is_readable(media_dir, &slot)) {
+        color1 = slot.primary_rgba;
+        color2 = slot.secondary_rgba;
+    }
+    g_set_team_colors_orig(team_id, color1, color2, mi);
+}
+
+static bool is_matching_family_first_pair(void *fn_str, void *ln_str) {
+    if (fn_str == NULL || ln_str == NULL) return false;
+    char fn[64], ln[64];
+    if (!il2cpp_string_to_utf8(fn_str, fn, sizeof(fn)) ||
+        !il2cpp_string_to_utf8(ln_str, ln, sizeof(ln))) {
+        return false;
+    }
+    bool match = false;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_DRIVERS; i++) {
+        const livery_slot_t *s = (g_trial_tbl.helmet[i].mode != SLOT_MODE_NONE)
+            ? &g_trial_tbl.helmet[i] : &g_equip_tbl.helmet[i];
+        if (s->mode == SLOT_MODE_CUSTOM && s->has_driver_meta && s->driver_family_first) {
+            if (strcmp(s->driver_first, fn) == 0 && strcmp(s->driver_last, ln) == 0) {
+                match = true;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return match;
+}
+
+static bool has_matching_family_first_driver(void *rdd) {
+    if (rdd == NULL) return false;
+    return is_matching_family_first_pair(read_obj_field(rdd, 0x10), read_obj_field(rdd, 0x18));
+}
+
+static void proxy_cars_menu_change_car(void *self, int32_t direction, void *mi) {
+    g_family_first_swap_depth++;
+    g_cars_menu_change_car_orig(self, direction, mi);
+    g_family_first_swap_depth--;
+}
+
+static void proxy_cars_menu_refresh_name(void *self, void *mi) {
+    g_family_first_swap_depth++;
+    g_cars_menu_refresh_name_orig(self, mi);
+    g_family_first_swap_depth--;
+}
+
+// CarsMenuHandler.ChangeCar / RefreshCarName passes swapped driver.lastName (e.g. "Guanyu")
+// into ShowTheDriversInSelection(drvOne, drvTwo); map it back to family surname (e.g. "Zhou").
+static void *remap_family_first_selection_label(void *il2cpp_str) {
+    if (il2cpp_str == NULL || !ensure_il2cpp_exports() || g_string_new == NULL) return il2cpp_str;
+    char cur[64];
+    if (!il2cpp_string_to_utf8(il2cpp_str, cur, sizeof(cur))) return il2cpp_str;
+    char replacement[64] = {0};
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_DRIVERS; i++) {
+        const livery_slot_t *s = (g_trial_tbl.helmet[i].mode != SLOT_MODE_NONE)
+            ? &g_trial_tbl.helmet[i] : &g_equip_tbl.helmet[i];
+        if (s->mode == SLOT_MODE_CUSTOM && s->has_driver_meta && s->driver_family_first &&
+            s->driver_first[0] != '\0' && s->driver_last[0] != '\0' &&
+            strcmp(s->driver_first, cur) == 0) {
+            snprintf(replacement, sizeof(replacement), "%s", s->driver_last);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (replacement[0] != '\0') {
+        void *s = g_string_new(replacement);
+        if (s != NULL) return s;
+    }
+    return il2cpp_str;
+}
+
+static void proxy_cars_menu_show_drivers(void *self, void *drv_one, void *drv_two, void *mi) {
+    drv_one = remap_family_first_selection_label(drv_one);
+    drv_two = remap_family_first_selection_label(drv_two);
+    g_cars_menu_show_drivers_orig(self, drv_one, drv_two, mi);
+}
+
+static void proxy_prerun_retrieve_names(void *self, void *mi) {
+    g_family_first_swap_depth++;
+    g_prerun_retrieve_names_orig(self, mi);
+    g_family_first_swap_depth--;
+}
+
+static void proxy_driver_face_init(void *self, void *podium_driver, int32_t driver_id, int32_t final_pos, void *mi) {
+    g_family_first_swap_depth++;
+    g_driver_face_init_orig(self, podium_driver, driver_id, final_pos, mi);
+    g_family_first_swap_depth--;
+    apply_podium_name_font_style(self, driver_id, final_pos);
+}
+
+static void proxy_face_editor_suit_start(void *self, void *mi) {
+    g_family_first_swap_depth++;
+    g_face_editor_suit_start_orig(self, mi);
+    g_family_first_swap_depth--;
+}
+
+static void proxy_local_mp_select_driver(void *self, int32_t driver_index, void *mi) {
+    g_family_first_swap_depth++;
+    g_local_mp_select_driver_orig(self, driver_index, mi);
+    g_family_first_swap_depth--;
+}
+
+// StandingsManager.PopulateStandings is the single UI entry point for all 5 standings/results screens
+// (raceResults=0, qualiResults=1, driversStandings=2, exhibitionResults=4). Temporarily swap
+// StandingEntry.firstName (+0x20) / lastName (+0x28) for family-first drivers, then restore for idempotency.
+static void proxy_standings_populate(void *self, int32_t standing_type, void *standing_entries,
+                                     void *back_action, void *next_action, void *session_name,
+                                     void *mi) {
+    typedef struct {
+        void *entry;
+        void *orig_first;
+        void *orig_last;
+    } swapped_entry_t;
+
+    swapped_entry_t swapped[64];
+    size_t swapped_cnt = 0;
+
+    if (standing_entries != NULL &&
+        (standing_type == 0 || standing_type == 1 || standing_type == 2 || standing_type == 4) &&
+        ensure_il2cpp_exports() && g_array_length != NULL) {
+        uintptr_t len = g_array_length(standing_entries);
+        if (len > 0 && len <= 256) {
+            void **items = (void **) ((uint8_t *) standing_entries + IL2CPP_ARRAY_DATA_OFF);
+            for (uintptr_t i = 0; i < len && swapped_cnt < 64; i++) {
+                void *entry = items[i];
+                if (entry == NULL) continue;
+                void *fn = read_obj_field(entry, 0x20);
+                void *ln = read_obj_field(entry, 0x28);
+                if (is_matching_family_first_pair(fn, ln)) {
+                    write_obj_field(entry, 0x20, ln);
+                    write_obj_field(entry, 0x28, fn);
+                    swapped[swapped_cnt].entry = entry;
+                    swapped[swapped_cnt].orig_first = fn;
+                    swapped[swapped_cnt].orig_last = ln;
+                    swapped_cnt++;
+                }
+            }
+        }
+    }
+
+    g_standings_populate_orig(self, standing_type, standing_entries, back_action, next_action, session_name, mi);
+
+    for (size_t i = 0; i < swapped_cnt; i++) {
+        write_obj_field(swapped[i].entry, 0x20, swapped[i].orig_first);
+        write_obj_field(swapped[i].entry, 0x28, swapped[i].orig_last);
+    }
+
+    if (standing_type == 0 || standing_type == 1 || standing_type == 2 || standing_type == 4) {
+        apply_standings_name_font_styles(self, standing_type);
+    }
+}
+
+static void proxy_name_displayer_show(void *self, void *driver_def, uint8_t left, void *mi) {
+    if (driver_def != NULL && has_matching_family_first_driver(driver_def)) {
+        void *orig_first = *(void **) ((uint8_t *) driver_def + 0x10);
+        void *orig_last  = *(void **) ((uint8_t *) driver_def + 0x18);
+        write_obj_field(driver_def, 0x10, orig_last);
+        write_obj_field(driver_def, 0x18, orig_first);
+        g_name_displayer_show_orig(self, driver_def, left, mi);
+        write_obj_field(driver_def, 0x10, orig_first);
+        write_obj_field(driver_def, 0x18, orig_last);
+        return;
+    }
+    g_name_displayer_show_orig(self, driver_def, left, mi);
 }
 
 static void proxy_export_livery(void *self, void *mi) {
@@ -2752,6 +3375,12 @@ static struct {
     void    *global_vars_cls;
     void    *champ_data_cls;
     void    *save_load_cls;
+    void    *game_db_cls;
+    void    *cars_menu_cls;
+    void    *tmp_text_cls;
+    void    *standing_ui_entry_cls;
+    void    *standings_mgr_cls;
+    void    *driver_face_mgr_cls;
 
     void    *obj_find_objects_mi;
     void    *obj_destroy_mi;
@@ -2764,6 +3393,11 @@ static struct {
     void    *comp_get_in_parent_mi;
     void    *tr_get_euler_mi;
     void    *tr_set_euler_mi;
+    void    *tr_get_child_count_mi;
+    void    *tr_get_child_mi;
+    void    *tmp_get_font_style_mi;
+    void    *tmp_set_font_style_mi;
+    void    *tmp_get_text_mi;
     void    *ren_get_shared_mat_mi;
     void    *ren_set_shared_mat_mi;
     void    *ren_get_mat_mi;
@@ -2780,6 +3414,8 @@ static struct {
     void    *smm_assign_mats_mi;
     void    *sch_set_proper_mi;
     void    *slm_load_helmet_mi;
+    void    *gd_get_team_by_id_mi;
+    void    *cmh_refresh_name_mi;
 
     void    *list_cls_cached;
     void    *list_get_count_mi;
@@ -2810,10 +3446,16 @@ static struct {
     int32_t  off_cm_cust_tex;
     int32_t  off_cm_switch_helmet;
     int32_t  off_cd_current_driver;
+    int32_t  off_sue_first_txt;
+    int32_t  off_sue_last_txt;
+    int32_t  off_sm_scroll_content;
+    int32_t  off_dfm_first_names;
+    int32_t  off_dfm_last_names;
 
     void    *fld_gv_race_mode;
     void    *fld_gv_current_driver;
     void    *fld_gv_champ_data;
+    void    *fld_gd_instance;
 
     uint32_t str_main_tex1_gch;
     uint32_t str_bump_map1_gch;
@@ -2831,6 +3473,8 @@ static struct {
     uint32_t type_smm_gch;
     uint32_t type_rlc_gch;
     uint32_t type_sch_gch;
+    uint32_t type_cmh_gch;
+    uint32_t type_sue_gch;
 } g_u = { .off_cls_car_def = -1, .off_du_current_team = -1, .off_du_drivers_bodies = -1,
           .off_ec_driver_num = -1, .off_ec_helmets = -1, .off_ec_custom_suit = -1, .off_ec_custom_helmet = -1,
           .off_da_custom_suit = -1, .off_da_custom_helmet = -1,
@@ -2839,7 +3483,8 @@ static struct {
           .off_sch_std_helmet = -1, .off_sch_cust_helmet = -1, .off_sch_switch_helmet = -1, .off_sch_cust_tex = -1,
           .off_cm_safety_car = -1, .off_cm_car_number = -1, .off_cm_playercar = -1,
           .off_cm_helmet_go = -1, .off_cm_cust_tex = -1, .off_cm_switch_helmet = -1,
-          .off_cd_current_driver = -1 };
+          .off_cd_current_driver = -1, .off_sue_first_txt = -1, .off_sue_last_txt = -1,
+          .off_sm_scroll_content = -1, .off_dfm_first_names = -1, .off_dfm_last_names = -1 };
 
 static void *find_method_exact(void *klass, const char *name, int argc,
                                void *param0_cls, void *param1_cls) {
@@ -2952,13 +3597,22 @@ static bool ensure_unity_scene_api(void) {
         if (!g_u.drivers_updater_cls) g_u.drivers_updater_cls = g_class_from_name(img, "", "DriversUpdater");
         if (!g_u.enable_car_cls)    g_u.enable_car_cls    = g_class_from_name(img, "", "EnableCar");
         if (!g_u.driver_app_cls)    g_u.driver_app_cls    = g_class_from_name(img, "", "DriverAppearance");
-        if (!g_u.smm_cls)           g_u.smm_cls           = g_class_from_name(img, "", "sharedMaterialsManager");
+        if (!g_u.smm_cls) {
+            g_u.smm_cls = g_class_from_name(img, "IRDS.UI", "sharedMaterialsManager");
+            if (!g_u.smm_cls) g_u.smm_cls = g_class_from_name(img, "", "sharedMaterialsManager");
+        }
         if (!g_u.rlc_cls)           g_u.rlc_cls           = g_class_from_name(img, "", "raceLiveryCustomizer");
         if (!g_u.set_helmet_cls)    g_u.set_helmet_cls    = g_class_from_name(img, "", "SetCustomHelmet");
         if (!g_u.car_mod_cls)       g_u.car_mod_cls       = g_class_from_name(img, "", "carModifier");
         if (!g_u.global_vars_cls)   g_u.global_vars_cls   = g_class_from_name(img, "", "GlobalVariables");
         if (!g_u.champ_data_cls)    g_u.champ_data_cls    = g_class_from_name(img, "", "ChampionshipData");
         if (!g_u.save_load_cls)     g_u.save_load_cls     = g_class_from_name(img, "", "SaveLoadManager");
+        if (!g_u.game_db_cls)       g_u.game_db_cls       = g_class_from_name(img, "", "GameDatabase");
+        if (!g_u.cars_menu_cls)     g_u.cars_menu_cls     = g_class_from_name(img, "", "CarsMenuHandler");
+        if (!g_u.tmp_text_cls)      g_u.tmp_text_cls      = g_class_from_name(img, "TMPro", "TMP_Text");
+        if (!g_u.standing_ui_entry_cls) g_u.standing_ui_entry_cls = g_class_from_name(img, "", "StandingUIEntry");
+        if (!g_u.standings_mgr_cls) g_u.standings_mgr_cls = g_class_from_name(img, "", "StandingsManager");
+        if (!g_u.driver_face_mgr_cls) g_u.driver_face_mgr_cls = g_class_from_name(img, "", "DriverFaceCustomizationManager");
     }
 
     if (!g_u.type_cls || !g_u.string_cls || !g_u.obj_cls || !g_u.go_cls || !g_u.comp_cls ||
@@ -2979,6 +3633,8 @@ static bool ensure_unity_scene_api(void) {
     g_u.comp_get_in_parent_mi = find_method_exact(g_u.comp_cls, "GetComponentInParent", 2, g_u.type_cls, NULL);
     g_u.tr_get_euler_mi       = find_method_exact(g_u.tr_cls, "get_localEulerAngles", 0, NULL, NULL);
     g_u.tr_set_euler_mi       = find_method_exact(g_u.tr_cls, "set_localEulerAngles", 1, NULL, NULL);
+    g_u.tr_get_child_count_mi = find_method_exact(g_u.tr_cls, "get_childCount", 0, NULL, NULL);
+    g_u.tr_get_child_mi       = find_method_exact(g_u.tr_cls, "GetChild", 1, NULL, NULL);
     g_u.ren_get_shared_mat_mi = find_method_exact(g_u.ren_cls, "get_sharedMaterial", 0, NULL, NULL);
     g_u.ren_set_shared_mat_mi = find_method_exact(g_u.ren_cls, "set_sharedMaterial", 1, g_u.mat_cls, NULL);
     g_u.ren_get_mat_mi        = find_method_exact(g_u.ren_cls, "get_material", 0, NULL, NULL);
@@ -3044,6 +3700,29 @@ static bool ensure_unity_scene_api(void) {
     if (g_u.save_load_cls) {
         g_u.slm_load_helmet_mi = find_method_exact(g_u.save_load_cls, "loadCustomHelmet", 1, NULL, NULL);
     }
+    if (g_u.game_db_cls) {
+        g_u.fld_gd_instance     = g_class_get_field(g_u.game_db_cls, "Instance");
+        g_u.gd_get_team_by_id_mi = find_method_exact(g_u.game_db_cls, "GetTeamById", 1, NULL, NULL);
+    }
+    if (g_u.cars_menu_cls) {
+        g_u.cmh_refresh_name_mi = find_method_exact(g_u.cars_menu_cls, "RefreshCarName", 0, NULL, NULL);
+    }
+    if (g_u.tmp_text_cls) {
+        g_u.tmp_get_font_style_mi = find_method_exact(g_u.tmp_text_cls, "get_fontStyle", 0, NULL, NULL);
+        g_u.tmp_set_font_style_mi = find_method_exact(g_u.tmp_text_cls, "set_fontStyle", 1, NULL, NULL);
+        g_u.tmp_get_text_mi       = find_method_exact(g_u.tmp_text_cls, "get_text", 0, NULL, NULL);
+    }
+    if (g_u.standing_ui_entry_cls) {
+        g_u.off_sue_first_txt = find_field_offset(g_u.standing_ui_entry_cls, "firstNameTxt");
+        g_u.off_sue_last_txt  = find_field_offset(g_u.standing_ui_entry_cls, "lastNameTxt");
+    }
+    if (g_u.standings_mgr_cls) {
+        g_u.off_sm_scroll_content = find_field_offset(g_u.standings_mgr_cls, "scrollContent");
+    }
+    if (g_u.driver_face_mgr_cls) {
+        g_u.off_dfm_first_names = find_field_offset(g_u.driver_face_mgr_cls, "driversFirstNames");
+        g_u.off_dfm_last_names  = find_field_offset(g_u.driver_face_mgr_cls, "driversLastNames");
+    }
 
     g_u.str_main_tex1_gch   = pin_string_literal("_MainTex1");
     g_u.str_bump_map1_gch   = pin_string_literal("_BumpMap1");
@@ -3061,14 +3740,18 @@ static bool ensure_unity_scene_api(void) {
     g_u.type_smm_gch        = pin_type_object(g_u.smm_cls);
     g_u.type_rlc_gch        = pin_type_object(g_u.rlc_cls);
     g_u.type_sch_gch        = pin_type_object(g_u.set_helmet_cls);
+    g_u.type_cmh_gch        = pin_type_object(g_u.cars_menu_cls);
+    g_u.type_sue_gch        = pin_type_object(g_u.standing_ui_entry_cls);
 
     g_u.attempted = true;
     g_u.ready = g_u.obj_find_objects_mi && g_u.obj_destroy_mi && g_u.obj_op_implicit_mi &&
                 g_u.go_set_active_mi && g_u.go_active_hier_mi && g_u.go_get_component_mi &&
                 g_u.comp_get_go_mi && g_u.comp_get_tr_mi && g_u.mat_set_texture_mi;
 
-    NLOGI("livery: scene API resolved (ready=%d, cm_off=%d/%d/%d)",
-          g_u.ready ? 1 : 0, g_u.off_cm_car_number, g_u.off_cm_helmet_go, g_u.off_cm_switch_helmet);
+    NLOGI("livery: scene API resolved (ready=%d, smm=%d, cm_off=%d/%d/%d)",
+          g_u.ready ? 1 : 0,
+          (g_u.smm_assign_mats_mi != NULL && g_u.type_smm_gch != 0) ? 1 : 0,
+          g_u.off_cm_car_number, g_u.off_cm_helmet_go, g_u.off_cm_switch_helmet);
     return g_u.ready;
 }
 
@@ -3163,6 +3846,123 @@ static void *go_get_component(void *go, uint32_t type_gch) {
     return ret;
 }
 
+// Keep surname emphasis (UpperCase=0x10 on Podium, Bold=0x01 on Standings) paired with the surname slot:
+// family_first=true puts emphasis on first_tmp (e.g. "ZHOU" / "Guanyu", bold "Zhou" / normal "Guanyu"),
+// family_first=false keeps emphasis on last_tmp (e.g. "Charles" / "LECLERC"). Strictly idempotent.
+static bool apply_tmp_name_font_style(void *first_tmp, void *last_tmp, bool family_first) {
+    if (first_tmp == NULL || last_tmp == NULL) return false;
+    if (!ensure_unity_scene_api() ||
+        g_u.tmp_get_font_style_mi == NULL || g_u.tmp_set_font_style_mi == NULL) {
+        return false;
+    }
+    void *r1 = NULL, *r2 = NULL;
+    if (!invoke_checked("TMP.get_fontStyle(1)", g_u.tmp_get_font_style_mi, first_tmp, NULL, &r1) || r1 == NULL) {
+        return false;
+    }
+    if (!invoke_checked("TMP.get_fontStyle(2)", g_u.tmp_get_font_style_mi, last_tmp, NULL, &r2) || r2 == NULL) {
+        return false;
+    }
+    int32_t s1 = *(const int32_t *) g_object_unbox(r1);
+    int32_t s2 = *(const int32_t *) g_object_unbox(r2);
+    // TMPro.FontStyles: Bold=0x01, UpperCase=0x10, SmallCaps=0x20
+    const int32_t EMPHASIS_MASK = 0x01 | 0x10 | 0x20;
+    bool need_swap = family_first
+        ? ((s2 & EMPHASIS_MASK) != 0 && (s1 & EMPHASIS_MASK) == 0)
+        : ((s1 & EMPHASIS_MASK) != 0 && (s2 & EMPHASIS_MASK) == 0);
+    if (!need_swap) return false;
+
+    void *a1[1] = { &s2 };
+    void *a2[1] = { &s1 };
+    invoke_checked("TMP.set_fontStyle(1)", g_u.tmp_set_font_style_mi, first_tmp, a1, NULL);
+    invoke_checked("TMP.set_fontStyle(2)", g_u.tmp_set_font_style_mi, last_tmp,  a2, NULL);
+    return true;
+}
+
+static void apply_podium_name_font_style(void *driver_face_mgr, int32_t driver_id, int32_t final_pos) {
+    if (driver_face_mgr == NULL || final_pos < 0) return;
+    if (!ensure_unity_scene_api() || g_array_length == NULL) return;
+
+    livery_slot_t hslot;
+    char hdir[512];
+    slot_mode_t hmode = find_slot_state(SLOT_KIND_HELMET, driver_id, &hslot, hdir, sizeof(hdir));
+    bool ff = (hmode == SLOT_MODE_CUSTOM && hslot.has_driver_meta &&
+               hslot.driver_family_first && slot_blob_is_readable(hdir, &hslot));
+
+    int32_t off_first = (g_u.off_dfm_first_names >= 0) ? g_u.off_dfm_first_names : 0x38;
+    int32_t off_last  = (g_u.off_dfm_last_names  >= 0) ? g_u.off_dfm_last_names  : 0x40;
+    void *arr_first = read_obj_field(driver_face_mgr, off_first);
+    void *arr_last  = read_obj_field(driver_face_mgr, off_last);
+    if (arr_first == NULL || arr_last == NULL) return;
+
+    uintptr_t n1 = g_array_length(arr_first);
+    uintptr_t n2 = g_array_length(arr_last);
+    if ((uintptr_t) final_pos >= n1 || (uintptr_t) final_pos >= n2) return;
+
+    void *first_tmp = ((void **) ((uint8_t *) arr_first + IL2CPP_ARRAY_DATA_OFF))[final_pos];
+    void *last_tmp  = ((void **) ((uint8_t *) arr_last  + IL2CPP_ARRAY_DATA_OFF))[final_pos];
+    if (apply_tmp_name_font_style(first_tmp, last_tmp, ff)) {
+        NLOGI("livery: podium fontStyle swapped (pos=%d driver=%d family_first=%d)",
+              final_pos, driver_id, ff ? 1 : 0);
+    }
+}
+
+static void apply_standings_name_font_styles(void *standings_mgr, int32_t standing_type) {
+    if (standings_mgr == NULL) return;
+    if (!ensure_unity_scene_api() ||
+        g_u.tr_get_child_count_mi == NULL || g_u.tr_get_child_mi == NULL ||
+        g_u.tmp_get_text_mi == NULL || g_u.type_sue_gch == 0) {
+        return;
+    }
+
+    int32_t off_scroll = (g_u.off_sm_scroll_content >= 0) ? g_u.off_sm_scroll_content : 0x28;
+    int32_t off_first  = (g_u.off_sue_first_txt >= 0) ? g_u.off_sue_first_txt : 0x28;
+    int32_t off_last   = (g_u.off_sue_last_txt  >= 0) ? g_u.off_sue_last_txt  : 0x38;
+
+    void *scroll_tr = read_obj_field(standings_mgr, off_scroll);
+    if (!unity_is_alive(scroll_tr)) return;
+
+    void *cnt_boxed = NULL;
+    if (!invoke_checked("Transform.get_childCount", g_u.tr_get_child_count_mi, scroll_tr, NULL, &cnt_boxed) ||
+        cnt_boxed == NULL) {
+        return;
+    }
+    int32_t child_cnt = *(const int32_t *) g_object_unbox(cnt_boxed);
+    if (child_cnt <= 0 || child_cnt > 256) return;
+
+    int32_t styled_cnt = 0;
+    for (int32_t i = 0; i < child_cnt; i++) {
+        void *idx_args[1] = { &i };
+        void *child_tr = NULL;
+        if (!invoke_checked("Transform.GetChild", g_u.tr_get_child_mi, scroll_tr, idx_args, &child_tr) ||
+            child_tr == NULL) {
+            continue;
+        }
+        void *child_go = comp_get_gameobject(child_tr);
+        if (child_go == NULL) continue;
+        void *sue = go_get_component(child_go, g_u.type_sue_gch);
+        if (sue == NULL) continue;
+
+        void *first_tmp = read_obj_field(sue, off_first);
+        void *last_tmp  = read_obj_field(sue, off_last);
+        if (first_tmp == NULL || last_tmp == NULL) continue;
+
+        void *first_str = NULL, *last_str = NULL;
+        if (!invoke_checked("TMP.get_text(1)", g_u.tmp_get_text_mi, first_tmp, NULL, &first_str) ||
+            !invoke_checked("TMP.get_text(2)", g_u.tmp_get_text_mi, last_tmp,  NULL, &last_str)) {
+            continue;
+        }
+        // Swapped family-first entries hold surname in firstNameTxt and given name in lastNameTxt
+        bool is_ff = is_matching_family_first_pair(last_str, first_str);
+        if (apply_tmp_name_font_style(first_tmp, last_tmp, is_ff)) {
+            styled_cnt++;
+        }
+    }
+    if (styled_cnt > 0) {
+        NLOGI("livery: standings fontStyle updated (type=%d children=%d styled=%d)",
+              standing_type, child_cnt, styled_cnt);
+    }
+}
+
 static void go_set_active(void *go, bool active) {
     if (!unity_is_alive(go) || g_u.go_set_active_mi == NULL) return;
     uint8_t val = active ? 1 : 0;
@@ -3186,8 +3986,139 @@ static void mat_set_texture(void *mat, uint32_t prop_str_gch, void *tex) {
     invoke_checked("Material.SetTexture", g_u.mat_set_texture_mi, mat, args, NULL);
 }
 
+static void *lookup_stock_team_def(int32_t team_id) {
+    if (!ensure_unity_scene_api() || g_u.fld_gd_instance == NULL || g_u.gd_get_team_by_id_mi == NULL) {
+        return NULL;
+    }
+    void *gd_inst = NULL;
+    g_field_static_get(g_u.fld_gd_instance, &gd_inst);
+    if (!unity_is_alive(gd_inst)) return NULL;
+    void *args[1] = { &team_id };
+    void *td = NULL;
+    if (!invoke_checked("GameDatabase.GetTeamById", g_u.gd_get_team_by_id_mi, gd_inst, args, &td) ||
+        !unity_is_alive(td)) {
+        return NULL;
+    }
+    return td;
+}
+
+static void *proxy_get_resolved_team(void *self, int32_t team_id, void *mi) {
+    void *rtd = g_get_resolved_team_orig(self, team_id, mi);
+    if (rtd == NULL || !ensure_il2cpp_exports() || g_string_new == NULL) return rtd;
+
+    void *stock_td = NULL;
+    bool stock_td_loaded = false;
+
+    // 1. Apply team metadata (teamName +0x18, engineName +0x20, nationality +0x28) from livery slot
+    livery_slot_t lslot;
+    char ldir[512];
+    slot_mode_t lmode = find_slot_state(SLOT_KIND_LIVERY, team_id, &lslot, ldir, sizeof(ldir));
+    if (lmode == SLOT_MODE_FORCE_STOCK) {
+        stock_td = lookup_stock_team_def(team_id);
+        stock_td_loaded = true;
+        if (stock_td != NULL) {
+            void *s_name = read_obj_field(stock_td, 0x20);
+            void *s_eng  = read_obj_field(stock_td, 0x48);
+            void *s_nat  = read_obj_field(stock_td, 0x50);
+            if (s_name != NULL) write_obj_field(rtd, 0x18, s_name);
+            if (s_eng  != NULL) write_obj_field(rtd, 0x20, s_eng);
+            if (s_nat  != NULL) write_obj_field(rtd, 0x28, s_nat);
+        }
+    } else if (lmode == SLOT_MODE_CUSTOM && lslot.has_team_meta && slot_blob_is_readable(ldir, &lslot)) {
+        if (lslot.team_en_name[0] != '\0') {
+            void *s = g_string_new(lslot.team_en_name);
+            if (s != NULL) write_obj_field(rtd, 0x18, s);
+        }
+        if (lslot.engine_name[0] != '\0') {
+            void *s = g_string_new(lslot.engine_name);
+            if (s != NULL) write_obj_field(rtd, 0x20, s);
+        }
+        if (lslot.team_nat[0] != '\0') {
+            void *s = g_string_new(lslot.team_nat);
+            if (s != NULL) write_obj_field(rtd, 0x28, s);
+        }
+    }
+
+    // 2. Apply driver metadata (firstName +0x10, lastName +0x18, shortName +0x20, nationality +0x28) from helmet slots
+    void *drv_list = read_obj_field(rtd, 0x30);
+    if (drv_list != NULL) {
+        void *items_arr = read_obj_field(drv_list, 0x10);
+        int32_t list_sz = read_i32_field(drv_list, 0x18, 0);
+        if (items_arr != NULL && list_sz > 0) {
+            void **rdds = (void **) ((uint8_t *) items_arr + IL2CPP_ARRAY_DATA_OFF);
+            int32_t count = (list_sz < 2) ? list_sz : 2;
+            for (int32_t di = 0; di < count; di++) {
+                void *rdd = rdds[di];
+                if (rdd == NULL) continue;
+                int32_t driver_id = team_id * 2 + di;
+                livery_slot_t hslot;
+                char hdir[512];
+                slot_mode_t hmode = find_slot_state(SLOT_KIND_HELMET, driver_id, &hslot, hdir, sizeof(hdir));
+                if (hmode == SLOT_MODE_FORCE_STOCK) {
+                    if (!stock_td_loaded) {
+                        stock_td = lookup_stock_team_def(team_id);
+                        stock_td_loaded = true;
+                    }
+                    if (stock_td != NULL) {
+                        void *base_drvs = read_obj_field(stock_td, 0x60);
+                        if (base_drvs != NULL) {
+                            void *base_arr = read_obj_field(base_drvs, 0x10);
+                            int32_t base_sz = read_i32_field(base_drvs, 0x18, 0);
+                            if (base_arr != NULL && di < base_sz) {
+                                void *dd = ((void **) ((uint8_t *) base_arr + IL2CPP_ARRAY_DATA_OFF))[di];
+                                if (dd != NULL) {
+                                    void *bf = read_obj_field(dd, 0x18);
+                                    void *bl = read_obj_field(dd, 0x20);
+                                    void *bs = read_obj_field(dd, 0x28);
+                                    void *bn = read_obj_field(dd, 0x30);
+                                    if (bf != NULL) write_obj_field(rdd, 0x10, bf);
+                                    if (bl != NULL) write_obj_field(rdd, 0x18, bl);
+                                    if (bs != NULL) write_obj_field(rdd, 0x20, bs);
+                                    if (bn != NULL) write_obj_field(rdd, 0x28, bn);
+                                }
+                            }
+                        }
+                    }
+                } else if (hmode == SLOT_MODE_CUSTOM && hslot.has_driver_meta && slot_blob_is_readable(hdir, &hslot)) {
+                    const char *first_out = hslot.driver_first;
+                    const char *last_out  = hslot.driver_last;
+                    if (hslot.driver_family_first && g_family_first_swap_depth > 0 &&
+                        hslot.driver_first[0] != '\0' && hslot.driver_last[0] != '\0') {
+                        first_out = hslot.driver_last;
+                        last_out  = hslot.driver_first;
+                    }
+                    if (first_out[0] != '\0') {
+                        void *s = g_string_new(first_out);
+                        if (s != NULL) write_obj_field(rdd, 0x10, s);
+                    }
+                    if (last_out[0] != '\0') {
+                        void *s = g_string_new(last_out);
+                        if (s != NULL) write_obj_field(rdd, 0x18, s);
+                    }
+                    if (hslot.driver_short[0] != '\0') {
+                        void *s = g_string_new(hslot.driver_short);
+                        if (s != NULL) write_obj_field(rdd, 0x20, s);
+                    }
+                    if (hslot.driver_nat[0] != '\0') {
+                        void *s = g_string_new(hslot.driver_nat);
+                        if (s != NULL) write_obj_field(rdd, 0x28, s);
+                    }
+                }
+            }
+        }
+    }
+
+    return rtd;
+}
+
 static bool is_driver_helmet_custom(int32_t driver_id) {
-    if (find_slot(SLOT_KIND_HELMET, driver_id, NULL, NULL, 0)) {
+    livery_slot_t slot;
+    char media_dir[512];
+    slot_mode_t mode = find_slot_state(SLOT_KIND_HELMET, driver_id, &slot, media_dir, sizeof(media_dir));
+    if (mode == SLOT_MODE_FORCE_STOCK) {
+        return false;
+    }
+    if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(media_dir, &slot)) {
         return true;
     }
     if (g_pp_has_key_orig == NULL || g_pp_get_int1_orig == NULL || g_string_new == NULL) {
@@ -3589,8 +4520,24 @@ static int refresh_car_modifiers(void) {
     return updated;
 }
 
+static int refresh_cars_menu_handlers(void) {
+    if (g_u.cmh_refresh_name_mi == NULL || g_u.type_cmh_gch == 0) return 0;
+    size_t len = 0;
+    void **arr = find_objects_array(g_u.type_cmh_gch, false, &len);
+    int updated = 0;
+    for (size_t i = 0; i < len; i++) {
+        void *obj = arr[i];
+        if (!unity_is_alive(obj)) continue;
+        if (!go_active_in_hierarchy(comp_get_gameobject(obj))) continue;
+        if (invoke_checked("CarsMenuHandler.RefreshCarName", g_u.cmh_refresh_name_mi, obj, NULL, NULL)) {
+            updated++;
+        }
+    }
+    return updated;
+}
+
 static void refresh_live_scene_liveries_on_unity_main(void) {
-    gpu_pool_clear_all_on_unity_main();
+    gpu_pool_prune_stale_on_unity_main();
     if (!ensure_unity_scene_api()) return;
     int n_cls = refresh_custom_livery_setters();
     int n_du  = refresh_drivers_updaters();
@@ -3599,18 +4546,35 @@ static void refresh_live_scene_liveries_on_unity_main(void) {
     int n_smm = refresh_shared_materials_managers();
     int n_sch = refresh_set_custom_helmets();
     int n_cm  = refresh_car_modifiers();
-    NLOGI("livery: live scene refreshed (cls=%d du=%d ec=%d da=%d smm=%d sch=%d cm=%d)",
-          n_cls, n_du, n_ec, n_da, n_smm, n_sch, n_cm);
+    int n_cmh = refresh_cars_menu_handlers();
+    NLOGI("livery: live scene refreshed (cls=%d du=%d ec=%d da=%d smm=%d sch=%d cm=%d cmh=%d)",
+          n_cls, n_du, n_ec, n_da, n_smm, n_sch, n_cm, n_cmh);
 }
 
 static void proxy_event_system_update(void *self, void *mi) {
+    // EventSystem.Update and AssignCorrectMaterials both execute serially on UnityMain;
+    // reset stuck flags if AssignCorrectMaterials ever unwound via a managed exception.
+    if (atomic_load_explicit(&g_in_assign_materials, memory_order_relaxed)) {
+        atomic_store(&g_in_assign_materials, false);
+        atomic_store(&g_race_batch_mode, false);
+        atomic_store(&g_race_is_grand_festival, false);
+    }
+
     g_event_sys_update_orig(self, mi);
+
+    // 渲染分辨率覆盖与抗锯齿覆盖主线程同步点（先同步分辨率/超采 RT，再同步 AA 与独立赛道 DirectTAA）
+    res_on_unity_main_tick();
+    aa_on_unity_main_tick();
 
     static bool s_in_refresh = false;
     if (s_in_refresh) return;
 
-    if (atomic_load(&g_gpu_pool_clear_pending)) {
-        gpu_pool_clear_all_on_unity_main();
+    if (atomic_load(&g_gpu_pool_prune_pending)) {
+        int detached = gpu_pool_prune_stale_on_unity_main();
+        if (detached > 0) {
+            dec_cache_clear_all();
+            atomic_store(&g_refresh_pending, true);
+        }
     }
 
     if (atomic_exchange(&g_focus_check_pending, false)) {
@@ -3619,8 +4583,15 @@ static void proxy_event_system_update(void *self, void *mi) {
         pthread_mutex_unlock(&g_lock);
         if (changed) {
             dec_cache_clear_all();
-            atomic_store(&g_gpu_pool_clear_pending, true);
+            atomic_store(&g_gpu_pool_prune_pending, true);
             atomic_store(&g_refresh_pending, true);
+        } else {
+            // Check for in-place disk file replacement (e.g. overwritten .aloc) without full refresh
+            int detached = gpu_pool_prune_stale_on_unity_main();
+            if (detached > 0) {
+                dec_cache_clear_all();
+                atomic_store(&g_refresh_pending, true);
+            }
         }
     }
 
@@ -3693,24 +4664,33 @@ void livery_reload_configs(void) {
     pthread_mutex_unlock(&g_lock);
     if (changed) {
         dec_cache_clear_all();
-        atomic_store(&g_gpu_pool_clear_pending, true);
+        atomic_store(&g_gpu_pool_prune_pending, true);
         atomic_store(&g_refresh_pending, true);
+    } else {
+        atomic_store(&g_gpu_pool_prune_pending, true);
     }
 }
 
 void livery_notify_live_update(void) {
     pthread_mutex_lock(&g_lock);
     g_force_reload = true;
-    sync_configs_locked();
+    bool changed = sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
-    dec_cache_clear_all();
-    atomic_store(&g_gpu_pool_clear_pending, true);
-    atomic_store(&g_refresh_pending, true);
+    if (changed) {
+        dec_cache_clear_all();
+        atomic_store(&g_gpu_pool_prune_pending, true);
+        atomic_store(&g_refresh_pending, true);
+    } else {
+        // Table unchanged: still prune on UnityMain in case an in-place local file was overwritten;
+        // if any slot detaches, EventSystem.Update automatically triggers live scene refresh.
+        atomic_store(&g_gpu_pool_prune_pending, true);
+    }
 }
 
-void livery_notify_race_scene_loading(void) {
+void livery_notify_race_scene_loading(bool is_grand_festival) {
     if (!g_hooks_installed) return;
-    // Queue any not-yet-resident textures for the active era (already-pooled ones are skipped in O(1))
+    atomic_store(&g_race_is_grand_festival, is_grand_festival);
+    // Queue any not-yet-resident textures (both eras when Grand Festival mixes GE + AA)
     prefetch_race_batch(true /*helmets first, then liveries+suits*/);
 }
 
@@ -3728,7 +4708,7 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
         pthread_mutex_unlock(&g_lock);
         if (changed) {
             dec_cache_clear_all();
-            atomic_store(&g_gpu_pool_clear_pending, true);
+            atomic_store(&g_gpu_pool_prune_pending, true);
             atomic_store(&g_refresh_pending, true);
         }
         return true;
@@ -3804,17 +4784,54 @@ bool livery_install_hooks(const livery_hook_config_t *cfg) {
                 (void *) proxy_tex2d_apply_2, (void **) &g_tex2d_apply_2_orig,
                 &g_tex2d_apply_2_stub, "livery.Tex2DApply2");
 
+    // Team/driver metadata, official F1 team colors & family-first full-name hooks
+    install_one(base, cfg->anagraphic_get_resolved_team_offset,
+                (void *) proxy_get_resolved_team, (void **) &g_get_resolved_team_orig,
+                &g_get_resolved_team_stub, "livery.GetResolvedTeam");
+    install_one(base, cfg->livery_color_mgr_set_team_colors_offset,
+                (void *) proxy_set_team_colors, (void **) &g_set_team_colors_orig,
+                &g_set_team_colors_stub, "livery.SetTeamColors");
+    install_one(base, cfg->cars_menu_change_car_offset,
+                (void *) proxy_cars_menu_change_car, (void **) &g_cars_menu_change_car_orig,
+                &g_cars_menu_change_car_stub, "livery.CarsMenuChangeCar");
+    install_one(base, cfg->cars_menu_refresh_car_name_offset,
+                (void *) proxy_cars_menu_refresh_name, (void **) &g_cars_menu_refresh_name_orig,
+                &g_cars_menu_refresh_name_stub, "livery.CarsMenuRefreshName");
+    install_one(base, cfg->cars_menu_show_drivers_offset,
+                (void *) proxy_cars_menu_show_drivers, (void **) &g_cars_menu_show_drivers_orig,
+                &g_cars_menu_show_drivers_stub, "livery.CarsMenuShowDrivers");
+    install_one(base, cfg->name_displayer_show_name_now_offset,
+                (void *) proxy_name_displayer_show, (void **) &g_name_displayer_show_orig,
+                &g_name_displayer_show_stub, "livery.NameDisplayerShow");
+    install_one(base, cfg->prerun_retrieve_names_offset,
+                (void *) proxy_prerun_retrieve_names, (void **) &g_prerun_retrieve_names_orig,
+                &g_prerun_retrieve_names_stub, "livery.PrerunRetrieveNames");
+    install_one(base, cfg->driver_face_init_driver_offset,
+                (void *) proxy_driver_face_init, (void **) &g_driver_face_init_orig,
+                &g_driver_face_init_stub, "livery.DriverFaceInit");
+    install_one(base, cfg->face_editor_suit_start_offset,
+                (void *) proxy_face_editor_suit_start, (void **) &g_face_editor_suit_start_orig,
+                &g_face_editor_suit_start_stub, "livery.FaceEditorSuitStart");
+    install_one(base, cfg->standings_populate_offset,
+                (void *) proxy_standings_populate, (void **) &g_standings_populate_orig,
+                &g_standings_populate_stub, "livery.StandingsPopulate");
+    install_one(base, cfg->local_mp_select_driver_offset,
+                (void *) proxy_local_mp_select_driver, (void **) &g_local_mp_select_driver_orig,
+                &g_local_mp_select_driver_stub, "livery.LocalMpSelectDriver");
+
     g_hooks_installed = true;
     g_force_reload = true;
     sync_configs_locked();
     pthread_mutex_unlock(&g_lock);
 
-    NLOGI("livery: hooks installed (base=0x%" PRIxPTR ", mediaDir=%s, live=%d, accel=%d, gpupool=%d, imgdec=%d)",
+    NLOGI("livery: hooks installed (base=0x%" PRIxPTR ", mediaDir=%s, live=%d, accel=%d, gpupool=%d, dual_era=%d, imgdec=%d, meta=%d)",
           base, g_media_dir,
           g_event_sys_update_stub != NULL ? 1 : 0,
           (g_tex2d_compress_stub != NULL && g_smm_assign_stub != NULL && g_gv_load_tga_stub != NULL) ? 1 : 0,
           (g_obj_destroy_1_stub != NULL && g_tex2d_apply_2_stub != NULL) ? 1 : 0,
-          has_aimagedecoder() ? 1 : 0);
+          device_supports_dual_era_gpu_pool() ? 1 : 0,
+          has_aimagedecoder() ? 1 : 0,
+          (g_get_resolved_team_stub != NULL && g_set_team_colors_stub != NULL) ? 1 : 0);
 
     // Kick off low-priority CPU pre-decoding during splash/intro animation (idle window before main menu)
     boot_predecode_initial_era();

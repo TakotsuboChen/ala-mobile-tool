@@ -71,11 +71,20 @@ object Logger {
         logDir = if (isModuleProcess) {
             context.filesDir
         } else {
-            // 游戏进程：优先 /sdcard/Android/media/<游戏包>/（模块 App 持 AFA 可跨包直读）。
-            // 目录创建失败（罕见）回落 externalFilesDir，日志仍在本进程可读区，
-            // 仅丧失跨包直读能力。
+            // 游戏进程：优先 /sdcard/Android/media/<游戏包>/（模块 App 持存储权限后可跨包直读）。
+            // Android 10 (API 29) 上直接对 Environment.getExternalStorageDirectory() 调 mkdirs()
+            // 在未授存储权限时会失败；先触发一次 context.externalMediaDirs 让系统以本包 UID 自动
+            // 创建 /sdcard/Android/media/<pkg>/，再兜底回落 externalFilesDir。
+            @Suppress("DEPRECATION")
+            val systemMediaDir = try {
+                context.externalMediaDirs?.firstOrNull()
+            } catch (_: Throwable) {
+                null
+            }
             val mediaDir = gameMediaDir(context)
-            if (mediaDir.mkdirs() || mediaDir.isDirectory) {
+            if (systemMediaDir != null && (systemMediaDir.isDirectory || systemMediaDir.mkdirs())) {
+                systemMediaDir
+            } else if (mediaDir.mkdirs() || mediaDir.isDirectory) {
                 mediaDir
             } else {
                 context.getExternalFilesDir(null) ?: context.filesDir

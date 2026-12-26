@@ -3,6 +3,7 @@ package tools.alamobile.mod.config
 import android.os.Environment
 import tools.alamobile.mod.util.Logger
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * 跨包"信箱"通道（2026-09-12 定案）：`/sdcard/Android/media/<游戏包>/`。
@@ -101,6 +102,86 @@ object CrossPkgMailbox {
         -1L
     }
 
+    /** 返回信箱子路径文件最后修改时间戳；不存在/非普通文件返回 -1。 */
+    fun lastModified(pkg: String, name: String): Long = try {
+        val f = file(pkg, name)
+        if (f.isFile) f.lastModified() else -1L
+    } catch (_: Throwable) {
+        -1L
+    }
+
+    /** 流式计算信箱子路径文件的真实 SHA-256（小写 64 hex）；不存在或读取失败返回 null。 */
+    fun sha256Hex(pkg: String, name: String): String? = try {
+        val f = file(pkg, name)
+        if (!f.isFile) {
+            null
+        } else {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            f.inputStream().use { inp ->
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox sha256Hex failed $pkg/$name: ${e.message}")
+        null
+    }
+
+    /**
+     * 两阶段安全复制的第 1 步：把 `srcName` 流式复制到独立暂存路径 `stageName`，
+     * 并在复制过程中实时计算写入字节的真实 SHA-256 返回；失败时自动清理暂存文件。
+     */
+    fun copyLocalToStageAndSha256(pkg: String, srcName: String, stageName: String): String? = try {
+        val src = file(pkg, srcName)
+        if (!src.isFile || src.length() == 0L) {
+            null
+        } else {
+            val stage = file(pkg, stageName)
+            stage.parentFile?.mkdirs()
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            src.inputStream().use { inp ->
+                stage.outputStream().use { out ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox copyLocalToStage failed $pkg $srcName -> $stageName: ${e.message}")
+        runCatching { file(pkg, stageName).delete() }
+        null
+    }
+
+    /** 两阶段安全复制的第 2 步：将已校验的暂存文件原子提交到目标路径 `dstName`。 */
+    fun commitStagedFile(pkg: String, stageName: String, dstName: String): Boolean = try {
+        val stage = file(pkg, stageName)
+        if (!stage.isFile || stage.length() == 0L) {
+            false
+        } else {
+            val dst = file(pkg, dstName)
+            dst.parentFile?.mkdirs()
+            if (!stage.renameTo(dst)) {
+                stage.copyTo(dst, overwrite = true)
+                stage.delete()
+            }
+            true
+        }
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox commitStagedFile failed $pkg $stageName -> $dstName: ${e.message}")
+        false
+    }
+
     /** 列出指定子目录下的直接文件名（非递归）。 */
     fun listSubdirFiles(pkg: String, subdir: String): List<String> = try {
         val dir = file(pkg, subdir)
@@ -134,6 +215,28 @@ object CrossPkgMailbox {
         }
     } catch (e: Throwable) {
         Logger.w(TAG, "Mailbox copyLocal failed $pkg $srcName -> $dstName: ${e.message}")
+        false
+    }
+
+    /** 把任意本地文件原子复制到信箱（供 GameMirror 回填镜像文件）。 */
+    fun copyFromFile(pkg: String, name: String, src: File): Boolean = try {
+        if (!src.isFile || src.length() == 0L) {
+            false
+        } else {
+            val dst = file(pkg, name)
+            dst.parentFile?.mkdirs()
+            val tmp = File(dst.parentFile, dst.name + ".tmp")
+            src.inputStream().use { inp ->
+                tmp.outputStream().use { out -> inp.copyTo(out) }
+            }
+            if (!tmp.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }
+    } catch (e: Throwable) {
+        Logger.w(TAG, "Mailbox copyFromFile failed $pkg $name: ${e.message}")
         false
     }
 

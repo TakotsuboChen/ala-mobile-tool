@@ -1,8 +1,8 @@
 # NPatch 缓存问题导致的启动闪退 — 调查记录
 
-> 状态：**活跃** · 最后编纂：2026-12-20
-> 一句话结论：NPatch 五个症状各异、根因不同的启动问题（Bug A 缓存损坏 / B 缓存可写 / C 服务未就绪 / D R8 折叠 / **E 作用域未勾选**），外加 **§16 内置开屏 `:npatch_splash` 子进程两处踩坑**（`SPLASH_PROCESS` 崩溃与 `.npatch_patch_stamp` 缺失致双倍解压黑屏）。
-> ⚠️ **架构变更注记（2026-12-02，`1.0.6 Alpha 1` / `8.1.0 Fix 1` 起）**：自全面单轨化切换到游戏内置免管理器 `NPatch 875`（`useManager=false, builtinExternalModule=true`）后，**Bug C（外置管理器未保活）与 Bug E（作用域未勾选）已从结构上淘汰**（见 [`BUILTIN_NPATCH_DESIGN.md`](../design/BUILTIN_NPATCH_DESIGN.md)）；但 `code_cache/<hash>.apk` 解包路径仍存在，Bug A/B 的诊断指纹作为长期资产保留。
+> 状态：**活跃** · 最后编纂：2026-12-26
+> 一句话结论：NPatch 历代启动与缓存问题全集（Bug A 缓存损坏 / B 缓存可写 / C 服务未就绪 / D R8 折叠 / E 作用域未勾选 / §16 `:npatch_splash` 双解压 / §17 Bug F 零清单直载 / §18 Bug G `__openat` 竞态 `SIGILL` / **§19 Bug H Android 9/10 `__NR_statx` `SIGSYS` 修复 `#179` + `8.1.0 Fix 7` 切至 Lv0 `--injectdex` 零 `origin.apk` 直启**）。
+> ⚠️ **架构变更注记（2026-12-02 `Fix 1` / 2026-12-26 `Fix 7`）**：`Fix 1` 起全面单轨化内置免管理器 `NPatch 875`，淘汰 Bug C/E；**`Fix 7` 起进一步切至 `sigBypassLevel=0`（Lv0 None）+ `--injectdex` 且不嵌 `origin.apk`、移除 `:npatch_splash`**，从结构上同时淘汰 `code_cache/<hash>.apk` 解压（`cache/` 仅 `863 KB`）、Bug A/B、Bug G/H 与全部 native 去签 hook 风险（历史诊断指纹作为长期资产保留）。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 
@@ -864,3 +864,93 @@ NPatch 850（`NPatchVersionGate.kt:62`）。版本维度全部满足 ⇒ 不是�
 ### 17.5 待验证 [?]
 
 - **[?]** 外置 LSPosed `7954` 共存设备（如反馈用户 Xiaomi `M2105K81AC` / Android 17）安装 `1.0.6 Beta 2` + `8.1.0 Fix 3` 后确认管理器列表已消失、无误弹窗及无双注入（依赖用户反馈）。
+
+---
+
+## 18. Bug G：`NPatch-LogFlusher` 与 `libc.__openat` inline hook 启动竞态 SIGILL（2026-12-23，`8.1.0 Fix 6`）
+
+### 18.1 结论（发现）
+
+- 在定制内置 `NPatch 875`（`Ala Mobile Pro 8.1.0 Fix 5` 及更早）中，`LSPApplication.createLoadedApkWithContext()` 在配置加载阶段即启动了 `NPatch-LogFlusher` 后台文件写盘线程，而此时 `SigBypass.doSigBypass()` 尚未安装完 `libc.__openat` inline hook；当 `NPatch-LogFlusher` 打开 `/sdcard/Android/media/<pkg>/npatch/log/YYYYMMDD.log`（`FileOutputStream.<init>` → `libc.__openat`）恰好撞上主线程 `bypass_sig.cpp` 对 `__openat` 执行 `HookInline` 指令覆写窗口时，ARM64 执行流踩到半写/已改写的指令字直接触发 **`Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)` 于 `libc.so (__openat+12)`**，表现为「冷启动偶发闪退（首次重装后进主菜单前闪退，再次启动恢复正常）」`[V]`。
+- 在 `XposedLogPrinter.java` 引入 `FLUSHER_ALLOWED` 门闩（默认 `false`，早期日志暂存内存 `LOG_QUEUE` 不启写盘线程）并在 `LSPApplication.java` `SigBypass.doSigBypass()` 返回后调用 `XposedLogPrinter.allowFlusherStart()` 放行，可彻底消除该竞态（`Ala Mobile Pro 8.1.0 Fix 6` 实机连续 4 次冷启动 0 崩溃，且 `npatch/log/20261223.log` 正常落盘）`[V]`。
+
+### 18.2 依据（研究与实测证据）
+
+- **实机崩溃现场（`MEIZU_20` / Android 16，`8.1.0 Fix 5`，2026-12-23）** `[V]`：
+  - `tombstone` / `logcat -b crash`：`pid=18925, tid=18951 (NPatch-LogFlush)`，`Fatal signal 4 (SIGILL), code 1 (ILL_ILLOPC)`，fault addr 落于 `/apex/com.android.runtime/lib64/bionic/libc.so (__openat+12)`；
+  - Java/Native 栈：`XposedLogPrinter.drainLogLoop` → `java.io.FileOutputStream.<init>` → `libcore.io.Linux.open` → `libc.__openat+12`。
+- **源码竞态链对照（`references/NPatch` `builtin-alamobile`）** `[V]`：
+  - `LSPApplication.java:476-477` 在 `createLoadedApkWithContext()` 中先调 `configureOutputLogging()` + `logInfo("Loaded patch config ...")`，`XposedLogPrinter.log()` 立刻 `ensureWorkerStarted()` 拉起后台线程 `NPatch-LogFlusher` 并触发首次 `FileOutputStream` → `__openat`；
+  - 主线程直到 `LSPApplication.java:349` 才执行 `SigBypass.doSigBypass(context, config.lspConfig.sigBypassLevel, config.hideLibs)` → `bypass_sig.cpp:1694` 对 `libc.__openat` 执行 `HookInline`；
+  - 两者跨线程无任何同步屏障，首次安装或冷启时序下极易在 `__openat+12` 发生指令修补竞态。
+- **修复后压测（`MEIZU_20`，`Ala Mobile Pro 8.1.0 Fix 6` + `Ala Mobile Tool 1.0.7 Alpha 1`）** `[V]`：
+  - 连续 4 次冷启动（第 1 次含完整 `:npatch_splash` 缓存重建 `28s`，第 2/3/4 次热缓存冷启分别为 `8s` / `8s` / `7s`），4/4 次 `crashes=0`、`splash_alive=none`，`npatch/log/20261223.log`（`58 KB`）完整落盘含早期 `Loaded patch config` 缓冲日志。
+
+### 18.3 实现（固化）
+
+- `references/NPatch/patch-loader/src/main/java/top/nkbe/npatch/loader/XposedLogPrinter.java`：
+  - 新增 `private static final AtomicBoolean FLUSHER_ALLOWED = new AtomicBoolean(false);`；
+  - `ensureWorkerStarted()` 首行检查 `if (!FLUSHER_ALLOWED.get()) return;`（放行前的日志照常写入 `MAX_QUEUE_CAPACITY = 2048` 的 `LOG_QUEUE` 不丢失）；
+  - 新增 `public static void allowFlusherStart()` 置位 `FLUSHER_ALLOWED` 并调用 `ensureWorkerStarted()`。
+- `references/NPatch/patch-loader/src/main/java/top/nkbe/npatch/loader/LSPApplication.java`：
+  - 在 `SigBypass.doSigBypass(context, config.lspConfig.sigBypassLevel, config.hideLibs);` 之后紧接调用 `XposedLogPrinter.allowFlusherStart();`（L351）。
+- 产物与门控同步：
+  - 重编 `references/NPatch/out/release/jar-v1.1.0-875-release.jar`，离线验证 `loader.bin` 命中 `allowFlusherStart`；
+  - 打包并直签 `安装包/游戏/Ala Mobile Pro 8.1.0 Fix 6.apk`（同步顶层 `安装包/Ala Mobile Pro 8.1.0 Fix 6.apk`，`versionName = "8.1.0 Fix 6"` / `versionCode = 200155`，SHA-256 `fc53cf6f...a44b1ce`，证书 SHA-256 `b3720382...3a57`）；
+  - 模块同步更新 `VersionGate.SUPPORTED_COEX_FIX = 6`。
+
+### 18.4 已否决的方案 [X]
+
+- **[X] 启动期直接允许 `NPatch-LogFlusher` 在 `SigBypass.doSigBypass()` 之前执行 `FileOutputStream` 写盘**：与 `bypass_sig.cpp` `HookInline(__openat)` 并发修改同一 `libc` 函数序言，触发 `SIGILL (ILL_ILLOPC)` 于 `__openat+12`。不要再试。
+- **[X] 直接关闭 `config.outputLog` 规避竞态**：会丧失启动期框架诊断日志（`LogExporter` 依赖 `npatch/log/` 排查未注入与冷启崩溃现场），不如门闩延迟启动既零丢日志又彻底消竞态。
+
+### 18.5 待验证 [?]
+
+- **[?]** `NPatch-Sweep`（`LSPApplication.java:482`）在 `SigBypass.doSigBypass()` 前同样会并发访问缓存目录文件系统；本次实测 4/4 次冷启未见 `NPatch-Sweep` 触发 `SIGILL`，且自 `8.1.0 Fix 7` 切至 Lv0（无 `libc.__openat` inline hook）起本游戏不再受该竞态影响（仅保留给仍启用 Lv1–Lv3 的场景参考）。
+
+---
+
+## 19. Bug H：Android 9/10 `syscall(__NR_statx)` 触发 `SIGSYS (SYS_SECCOMP)` 与 `8.1.0 Fix 7` 切换 Lv0 零缓存直启（2026-12-26）
+
+### 19.1 结论（发现）
+
+- **Android 9/10（API 28/29）开屏秒崩根因 `[V]`**：`references/NPatch/patch-loader/src/main/jni/src/jni/bypass_sig.cpp` 中的 `query_redirected_statx()` 无条件执行原始系统调用 `syscall(__NR_statx, AT_FDCWD, actual_path, 0, STATX_BASIC_STATS, &stx)`（x86_64 = `332`，ARM64 = `291`）。而 Android 9/10 的 app SECCOMP 白名单**尚未放行 `__NR_statx`**（Android 11 / API 30 才加入）。因此只要开启 Lv1–Lv3 去签（含 Lv4 回退），主进程在 `SigBypass.doSigBypass()` 后第一次调用 `stat`/`lstat` 访问 `base.apk` 即遭内核发送 **`Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP)`** 强杀——早于 `XposedLogPrinter.allowFlusherStart()`、`AlaMobileModule` 与 Unity 启动，故现场表现为「点图标秒闪退，且 `Android/media/<游戏包>/` 为空或压根未创建」（已反馈上游 [`7723mod/NPatch#179`](https://github.com/7723mod/NPatch/issues/179)）。
+- **两层修复全部落地 `[V]`**：
+  1. **通用修复（修 `bypass_sig.cpp`）**：将 `query_redirected_statx()` 改为 `query_redirected_stat()`，使用全版本 Android（API 21–37）SECCOMP 均放行的 `syscall(__NR_newfstatat, AT_FDCWD, actual_path, out_st, 0)`（32 位兜底 `__NR_fstatat64`），`Android10_API29` 模拟器实测 Lv3 启动 0 崩溃。
+  2. **本游戏架构定案（`8.1.0 Fix 7` 切至 Lv0 None + `--injectdex` 零 `origin.apk` 直启）**：实机（`MEIZU_20` 覆盖安装 + 清数据全冷启）证实 Ala Mobile 8.1.0 本体（PairIP `checkLicense` 已被共存版 smali patch 切断）**无运行期签名校验**；改为 `--builtin-external -l 0 --injectdex` 且不嵌 `origin.apk`、移除 `:npatch_splash` 中转后，彻底消除 ~780 MB `origin.apk` 缓存解压、进度条、坏缓存/W^X 及全部 native 去签 hook 风险。
+- **Android 10 模块侧并发缺口一并闭合 `[V]`**：`targetSdk=35` 缺少 `requestLegacyExternalStorage="true"` 且 `AllFilesPermission.isGranted()` 对 `SDK_INT < 30` 恒返 `true` 未申请 `READ/WRITE_EXTERNAL_STORAGE`，导致 Android 10 跨包写信箱与导出游戏日志静默失效；同步补齐动态存储权限门控、`Logger.init()` 先调 `externalMediaDirs` 自建媒体目录及 `LogExporter` 日志缺失诊断段。
+
+### 19.2 依据（研究与实测证据）
+
+- **远端双用户实报现场（2026-12-25）** `[V]`：
+  - 用户 1：`vivo V2020A`（Android 10 / API 29，骁龙），`8.1.0 Fix 5/6` 开屏秒退，`Android/media/` 下无游戏目录；
+  - 用户 2：`HONOR KKG-AN00`（Android 10 / API 29，天玑），`:npatch_splash` 橙色进度条刚走完切主进程即秒退，游戏数据目录仅 `8.19 KB`（无任何模块/NPatch 日志）。
+- **本地 `Android10_API29`（API 29 `x86_64`）模拟器精准复现** `[V]`：
+  - `logcat -b crash`：`Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP)`，`Cause: seccomp prevented call to disallowed x86_64 system call 332`（`__NR_statx`），落点 `libnpatch.so`；同期 logcat 甚至有 `SigBypass: Symbol statx not found`。
+  - 改用 `__NR_newfstatat` 重编 `jar-v1.1.0-875-release.jar` 后复测：`logcat -b crash` 为空，全链路进入 `UnityPlayerActivity`。
+- **Lv0 + `--injectdex` 模拟器与 `MEIZU_20` 实机双验证** `[V]`：
+  - `Android10_API29` 模拟器：`Signature bypass level: 0`、`createLoadedApkWithContext cost: 36ms`、`Displayed UnityPlayerActivity: +1s531ms`，0 崩溃，自动生成 `/sdcard/Android/media/com.Takotsubo.AlamobileFormula/ala_tool.log`（1886 B）与 `npatch/`；
+  - `MEIZU_20`（Android 16）覆盖安装 + 清数据全新冷启 + 终版优化包（`783 MB`，SHA-256 `3e775519...558bd`，无 `origin.apk`，入口直达 `UnityPlayerActivity`）：`cache/` 仅 **`863 KB`**（`code_cache/` 仅 `516 KB`），`NPatch bootstrap` 耗时 **`150 ms`**，解锁、默认设置、涂装 84 槽双时代预热、音视频、悬浮窗、围场上传全绿，0 崩溃。
+
+### 19.3 实现（固化）
+
+- `references/NPatch/patch-loader/src/main/jni/src/jni/bypass_sig.cpp`：`query_redirected_statx()` → `query_redirected_stat()`（`__NR_newfstatat`）。
+- `references/NPatch/patch/src/main/java/top/nkbe/patch/NPatch.java`：
+  - `embedOriginal = !isSplit && (sigbypassLevel > Constants.SIGBYPASS_NONE || !injectDex)`（`-l 0 --injectdex` 跳过嵌入 `assets/npatch/origin.apk`）；
+  - `copyEntry()` 仅对 `resources.arsc` 强制 `STORED`，`.so` 保留源包压缩方式（防 `extractNativeLibs="true"` 源包体积膨胀 53 MB）。
+- 共存底包 `build/v8.1.0-release-coex-dec/AndroidManifest.xml`：移除 `NPatchSplashActivity`（`:npatch_splash`），将 `MAIN/LAUNCHER/LEANBACK_LAUNCHER` 恢复至 `com.unity3d.player.UnityPlayerActivity`；`apktool.yml` 设 `versionName: 8.1.0 Fix 7`；命令行改为 `--builtin-external -l 0 --injectdex -f`。
+- 模块侧：
+  - `VersionGate.kt`：`SUPPORTED_COEX_FIX = 7`；
+  - `AndroidManifest.xml` + `AllFilesPermission.kt` + `App.kt` + `ConfigActivity.kt` + `PermissionGateScreen.kt`：Android 10 `requestLegacyExternalStorage="true"` + 运行时 `READ/WRITE_EXTERNAL_STORAGE` 门控；
+  - `Logger.kt` + `LogExporter.kt`：游戏进程先触发 `externalMediaDirs` 自建媒体目录 + 导出日志缺失诊断提示。
+
+### 19.4 已否决的方案 [X]
+
+- **[X] 单传 `-l 0` 而不传 `--injectdex`**：`NPatch.java:557` 在 `!injectDex` 时跳过复制原版 `classes*.dex`，而 Lv0 运行时又跳过 `prepareOriginApk()`，导致外层 APK 无游戏主 dex 直接 `ClassNotFoundException`。**Lv0 必须配 `--injectdex`**。不要再试。
+- **[X] `-l 0 --injectdex` 下保留 `copyEntry` 对 `.so` 强制 `STORED`**：对 `extractNativeLibs="true"` 的源 APK 会把 `libil2cpp.so`（60 MB→17 MB）与 `libunity.so`（20 MB→8.8 MB）强行解压，令成品白胖 53 MB（834 MB vs 783 MB）。不要再试。
+- **[X] 继续保留 `:npatch_splash` 进度条中转进程**：Lv0 彻底不再解压 `origin.apk`，保留中转只白耗 ~150 ms 与额外子进程。已移除。
+
+### 19.5 待验证 [?]
+
+- **[?]** Android 10 真机远端用户（`vivo V2020A` / `HONOR KKG-AN00`）安装正式分发版 `Ala Mobile Pro 8.1.0 Fix 7.apk` + 新版 `Ala Mobile Tool` 后的真机长跑复测（当前已完成 `Android10_API29` 模拟器与 `MEIZU_20` Android 16 真机双验证，待群内实机反馈闭合）。
+- **[?]** 上游 `7723mod/NPatch#179` 是否合入 `__NR_newfstatat` 修复（待上游维护者跟进）。

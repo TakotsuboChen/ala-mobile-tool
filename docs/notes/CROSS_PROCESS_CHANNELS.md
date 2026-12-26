@@ -1,7 +1,7 @@
 # 跨进程数据通道调研（模块进程 → 游戏进程）
 
-> 状态：**活跃** · 最后编纂：2026-12-02
-> 一句话结论：模块进程 → 游戏进程的跨进程通道裁决：`Android/media` 跨包文件是唯一在三重约束下仍可达的通道，Remote Preferences 的 `remove()` 在 LSPosed 与 NPatch 两侧都不生效。**`saved_at` 只代表「最后一次全量配置写入」——局部写（position）刷新它会让陈旧配置赢得仲裁（§10a）。**
+> 状态：**活跃** · 最后编纂：2026-12-22
+> 一句话结论：模块进程 → 游戏进程的跨进程通道裁决：`Android/media` 跨包文件是唯一在三重约束下仍可达的通道，**但文件严禁使用 `.jpg`/`.png`/`.mp4` 等媒体后缀（Android 16+/17 `MediaProvider` `isOwnedPhotosEnabled` 会拦截跨包创建的媒体文件返回 `EACCES`，必须使用 `.json`/`.aliv`/`.aloc` 等非媒体后缀，见 §10b）**；Remote Preferences 的 `remove()` 在 LSPosed 与 NPatch 两侧都不生效。**`saved_at` 只代表「最后一次全量配置写入」——局部写（position）刷新它会让陈旧配置赢得仲裁（§10a）。**
 > ⚠️ **单轨演化注记（2026-12-02，`1.0.6 Alpha 1` / `8.1.0 Fix 1` 起）**：游戏内置免管理器 NPatch 淘汰了 `top.nkbe.npatch` 与 LSPosed 后，下文 §4–§6 中的 Remote Preferences / `XposedService` 写入通道已从模块代码移除；游戏端通过 `<queries>` 直通 `${applicationId}.config`（`ConfigProvider`）+ `Android/media` 信箱与定向广播，无需再经过外部管理器中转（详见 [`BUILTIN_NPATCH_DESIGN.md`](../design/BUILTIN_NPATCH_DESIGN.md)）。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
@@ -256,6 +256,15 @@ key 的写入路径都不得刷新它——用整份文件的新鲜度信号表�
 **验证判据**（三项，装机实测全中）：`position saved: … (not refreshed)` 的 `saved_at`
 恒为旧值；`Config arbitration: local saved_at=… 超过上游 …` 在污染的设备上出现；
 `winner=` 与 `initSteerLimit` 与配置页一致。
+
+---
+
+## 10b. Android 16+/17 `MediaProvider` FUSE 照片隔离对 `Android/media/<pkg>/` 媒体后缀的拦截（2026-12-22 实证）
+
+- **实证环境 `[V]`**：OnePlus PKG110（`OP5D2BL1`），Android 17 (API 37) / ColorOS V17.0.0，模块 `1.0.6` + 游戏 `8.1.0 Fix 5`。
+- **现象 `[V]`**：同一分钟、同一目录 `/storage/emulated/0/Android/media/com.Takotsubo.AlamobileFormula/liveries/` 下，游戏进程直读 `active_equipped.json` 与 `blobs/*.aliv` 均 100% 正常，唯独 `fopen(".../liveries/local/1_11_livery_*.jpg", "rb")` 返回 `NULL`（尽管模块进程写入成功且随后 `delete()` 返回 `true`），导致车模变纯白。
+- **AOSP 源码根因 `[V]`**：Android 16+ `MediaProvider.java` 的 `shouldBypassFuseRestrictions()` 引入 `isOwnedPhotosEnabled` 检查——即使路径命中游戏自有 `Android/media/<calling_pkg>/`，若 `getFileMediaType(filePath)` 按后缀判定为 `MEDIA_TYPE_IMAGE`（`.jpg`/`.png` 等）或 `MEDIA_TYPE_VIDEO`，将**不再绕过 FUSE**，转而要求调用方持 `READ_MEDIA_IMAGES` 或 `owner_package_name == calling_pkg`。模块进程（`tools.alamobile.mod`）持 AFA 写出的 `.jpg`/`.png` 归属包名非游戏，且游戏无 `READ_MEDIA_IMAGES`，故 FUSE 直接返回 `-EACCES`。非媒体后缀（`.json`/`.aliv`/`.aloc`）对应 `MEDIA_TYPE_NONE`，直接走旁路放行。
+- **硬约定 `[V]`**：所有经 `CrossPkgMailbox` 写入 `Android/media/<game_pkg>/` 的跨包文件**一律禁止使用图片/音视频等媒体扩展名**；本地自选涂装已统一改用 `.aloc`（存量通过 `copyLocal` 新建 `.aloc` + 清理旧文件迁移，避免 FUSE `rename` 沿用旧 MediaStore 行）。
 
 ---
 

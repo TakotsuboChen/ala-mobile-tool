@@ -214,6 +214,7 @@ internal class LiveryMainViewModel : ViewModel() {
             if (checkDownloadUpdates) {
                 launch {
                     delay(180)
+                    withContext(Dispatchers.IO) { LiveryStore.reconcileMissingBlobs(appContext) }
                     withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
                     withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(appContext) }
                     withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
@@ -305,29 +306,34 @@ internal class LiveryMainViewModel : ViewModel() {
         val eraSnap = ERA_VALUES[eraIdx.coerceIn(0, ERA_VALUES.lastIndex)]
 
         firstPageJob = viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                LiveryClient.fetchMarket(
-                    query = querySnap,
-                    sort = sortSnap,
-                    type = typeSnap,
-                    era = eraSnap,
-                    year = yearSnap,
-                    offset = 0,
-                    limit = 20,
-                    forceRefresh = forceRefresh,
-                    context = appContext,
-                )
-            }
-            if (epoch != marketEpoch) return@launch
-            loading = false
-            isRefreshing = false
-            everLoaded = true
-            when (res) {
-                is LiveryClient.Result.Ok -> {
-                    items = res.data.items
-                    total = res.data.total
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    LiveryClient.fetchMarket(
+                        query = querySnap,
+                        sort = sortSnap,
+                        type = typeSnap,
+                        era = eraSnap,
+                        year = yearSnap,
+                        offset = 0,
+                        limit = 20,
+                        forceRefresh = forceRefresh,
+                        context = appContext,
+                    )
                 }
-                is LiveryClient.Result.Err -> errorMsg = res.message
+                if (epoch != marketEpoch) return@launch
+                everLoaded = true
+                when (res) {
+                    is LiveryClient.Result.Ok -> {
+                        items = res.data.items
+                        total = res.data.total
+                    }
+                    is LiveryClient.Result.Err -> errorMsg = res.message
+                }
+            } finally {
+                if (epoch == marketEpoch) {
+                    loading = false
+                    isRefreshing = false
+                }
             }
         }
     }
@@ -348,6 +354,7 @@ internal class LiveryMainViewModel : ViewModel() {
                         withContext(Dispatchers.IO) { LiveryClient.fetchQuota() }
                     }
                     launch {
+                        withContext(Dispatchers.IO) { LiveryStore.reconcileMissingBlobs(appContext) }
                         withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }
                         withContext(Dispatchers.IO) { LiveryClient.checkDownloadedUpdates(appContext) }
                         withContext(Dispatchers.IO) { LiveryStore.refreshDownloadBadgeFromLocal(appContext) }

@@ -911,6 +911,68 @@ object NativeBridge {
         try { setPauseMenuActive(active) } catch (e: Throwable) { Logger.w(TAG, "setPauseMenuActive failed", e) }
     }
 
+    /** 游戏内「设置 → 玩法 → 比赛长度」注入 "1 laps" 选项（默认开启）。 */
+    @JvmStatic
+    external fun initRaceLength(
+        settingsAwake: Long,
+        settingsLoadMenu: Long,
+        settingsAcceptValues: Long,
+        getRaceLengthSetting: Long,
+        standingsLogicAwake: Long,
+        prerunSetCorrectLabel: Long,
+        prerunCheckChangedLaps: Long,
+        ddGetOptions: Long,
+        ddSetValue: Long,
+        ddRefreshShown: Long
+    ): Boolean
+
+    @JvmStatic
+    fun initRaceLengthSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initRaceLength(
+                settingsAwake = OffsetTable.SETTINGS_HANDLER_AWAKE,
+                settingsLoadMenu = OffsetTable.SETTINGS_HANDLER_LOAD_SETTINGS_TO_MENU,
+                settingsAcceptValues = OffsetTable.SETTINGS_HANDLER_ACCEPT_NEW_VALUES,
+                getRaceLengthSetting = OffsetTable.GLOBAL_VARIABLES_GET_RACE_LENGTH_SETTING,
+                standingsLogicAwake = OffsetTable.STANDINGS_LOGIC_AWAKE,
+                prerunSetCorrectLabel = OffsetTable.PRERUN_HANDLER_SET_CORRECT_LABEL,
+                prerunCheckChangedLaps = OffsetTable.PRERUN_HANDLER_CHECK_FOR_CHANGED_LAPS,
+                ddGetOptions = OffsetTable.TMP_DROPDOWN_GET_OPTIONS,
+                ddSetValue = OffsetTable.TMP_DROPDOWN_SET_VALUE,
+                ddRefreshShown = OffsetTable.TMP_DROPDOWN_REFRESH_SHOWN_VALUE
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initRaceLength failed", e)
+            false
+        }
+    }
+
+    /** 游戏「新安装默认设置」覆写 + 去除主界面首次 Sign in 弹窗。 */
+    @JvmStatic
+    external fun initSettingsDefaults(
+        initGl: Long,
+        initVk: Long,
+        processAuth: Long,
+        firstConnNo: Long
+    ): Boolean
+
+    @JvmStatic
+    fun initSettingsDefaultsSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initSettingsDefaults(
+                initGl = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_OPENGL,
+                initVk = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN,
+                processAuth = OffsetTable.MENU_UI_ANIMATOR_PROCESS_AUTHENTICATION,
+                firstConnNo = OffsetTable.MENU_UI_ANIMATOR_FIRST_CONN_NO
+            )
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initSettingsDefaults failed", e)
+            false
+        }
+    }
+
     /**
      * 解除最大转向角度限制 hooks 安装安全包装。native 不可用 / 加载失败时静默降级 ——
      * 等价于功能不生效（游戏照常按车速限角），不影响游戏。
@@ -963,6 +1025,200 @@ object NativeBridge {
         try { setForce120Fps(active) } catch (e: Throwable) { Logger.w(TAG, "setForce120Fps failed", e) }
     }
 
+    /** 抗锯齿覆盖 native JNI 入口（DirectTAA / SMAA / MSAA；渲染分辨率与 superResRT 由 res_hook 独占管理）。 */
+    @JvmStatic
+    external fun initHardwareAa(
+        initialMode: Int,
+        taaBundlePath: String,
+        offsets: LongArray
+    ): Boolean
+
+    @JvmStatic
+    external fun setHardwareAaMode(mode: Int)
+
+    @JvmStatic
+    external fun getAaDiagStatus(): String
+
+    /**
+     * 将模块 APK 内 assets/ala_taa_modern.bundle 解压至游戏进程 cacheDir，
+     * 供 Unity AssetBundle.LoadFromFileAsync 直接载入。
+     */
+    @JvmStatic
+    fun extractModernTaaBundle(context: Context?): String {
+        return try {
+            val apkPath = resolveModuleApkPath(context) ?: return ""
+            val cacheBase = context?.cacheDir
+                ?: File(System.getProperty("java.io.tmpdir", "/data/local/tmp") ?: "/data/local/tmp")
+            val outFile = File(cacheBase, "ala_taa_direct_v1.bundle")
+            ZipFile(apkPath).use { zip ->
+                val entry = zip.getEntry("assets/ala_taa_modern.bundle") ?: return ""
+                if (outFile.exists() && outFile.length() == entry.size && entry.size > 0L) {
+                    return outFile.absolutePath
+                }
+                val tmp = File(cacheBase, "ala_taa_direct_v1.bundle.tmp")
+                zip.getInputStream(entry).use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (!tmp.renameTo(outFile)) {
+                    tmp.copyTo(outFile, overwrite = true)
+                    tmp.delete()
+                }
+                outFile.absolutePath
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "extractModernTaaBundle failed: ${e.message}")
+            ""
+        }
+    }
+
+    @JvmStatic
+    fun initHardwareAaSafe(
+        context: Context?,
+        mode: tools.alamobile.mod.config.ModConfig.HardwareAaMode
+    ): Boolean {
+        if (!isAvailable) return false
+        return try {
+            val bundlePath = extractModernTaaBundle(context)
+            val offsets = longArrayOf(
+                OffsetTable.QUALITY_SETTINGS_SET_QUALITY_LEVEL_1,         // 0
+                OffsetTable.QUALITY_SETTINGS_SET_QUALITY_LEVEL_2,         // 1
+                OffsetTable.QUALITY_SETTINGS_GET_ANTI_ALIASING,           // 2
+                OffsetTable.QUALITY_SETTINGS_SET_ANTI_ALIASING,           // 3
+                OffsetTable.BEAUTIFY_ON_RENDER_IMAGE,                     // 4
+                OffsetTable.BEAUTIFY_UPDATE_MATERIAL_PROPS,               // 5
+                OffsetTable.BEAUTIFY_UPDATE_SHARPEN_PARAMS,               // 6
+                OffsetTable.UNITY_GRAPHICS_BLIT_2,                        // 7
+                OffsetTable.UNITY_GRAPHICS_BLIT_MAT,                      // 8
+                OffsetTable.UNITY_CAMERA_GET_MAIN,                        // 9
+                OffsetTable.UNITY_CAMERA_GET_TARGET_TEXTURE,              // 10
+                OffsetTable.UNITY_CAMERA_SET_TARGET_TEXTURE,              // 11
+                OffsetTable.UNITY_CAMERA_GET_DEPTH,                       // 12
+                OffsetTable.UNITY_CAMERA_SET_DEPTH,                       // 13
+                OffsetTable.UNITY_CAMERA_SET_CULLING_MASK,                // 14
+                OffsetTable.UNITY_CAMERA_SET_CLEAR_FLAGS,                 // 15
+                OffsetTable.UNITY_CAMERA_SET_BACKGROUND_COLOR,            // 16
+                OffsetTable.UNITY_CAMERA_SET_OCCLUSION_CULLING,           // 17
+                OffsetTable.UNITY_CAMERA_GET_ALLOW_HDR,                   // 18
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_HDR,                   // 19
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_MSAA,                  // 20
+                OffsetTable.UNITY_CAMERA_GET_DEPTH_TEXTURE_MODE,          // 21
+                OffsetTable.UNITY_CAMERA_SET_DEPTH_TEXTURE_MODE,          // 22
+                OffsetTable.UNITY_CAMERA_ADD_COMMAND_BUFFER,              // 23
+                OffsetTable.UNITY_CAMERA_REMOVE_COMMAND_BUFFER,           // 24
+                OffsetTable.UNITY_COMPONENT_GET_GAME_OBJECT,              // 25
+                OffsetTable.UNITY_GAME_OBJECT_CTOR_NAME,                  // 26
+                OffsetTable.UNITY_GAME_OBJECT_GET_COMPONENT_TYPE,         // 27
+                OffsetTable.UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE,         // 28
+                OffsetTable.UNITY_BEHAVIOUR_GET_ENABLED,                  // 29
+                OffsetTable.UNITY_BEHAVIOUR_SET_ENABLED,                  // 30
+                OffsetTable.UNITY_OBJECT_DESTROY_1,                       // 31
+                OffsetTable.UNITY_OBJECT_DONT_DESTROY_ON_LOAD,            // 32
+                OffsetTable.UNITY_RT_CTOR_5,                              // 33
+                OffsetTable.UNITY_RT_CREATE,                              // 34
+                OffsetTable.UNITY_RT_IS_CREATED,                          // 35
+                OffsetTable.UNITY_RT_RELEASE,                             // 36
+                OffsetTable.UNITY_RT_SET_AA,                              // 37
+                OffsetTable.UNITY_RT_SET_USE_MIPMAP,                      // 38
+                OffsetTable.UNITY_RT_SET_AUTO_GENERATE_MIPS,              // 39
+                OffsetTable.UNITY_CMDBUF_CTOR,                            // 40
+                OffsetTable.UNITY_CMDBUF_BLIT_RTI,                        // 41
+                OffsetTable.UNITY_CMDBUF_RELEASE,                         // 42
+                OffsetTable.UNITY_RTI_CTOR_BUILTIN,                       // 43
+                OffsetTable.UNITY_RTI_CTOR_TEX,                           // 44
+                OffsetTable.UNITY_SCREEN_GET_WIDTH,                       // 45
+                OffsetTable.UNITY_SCREEN_GET_HEIGHT,                      // 46
+                OffsetTable.UNITY_SYSINFO_MAX_TEX_SIZE,                   // 47
+                OffsetTable.UNITY_SYSINFO_GFX_TYPE,                       // 48
+                OffsetTable.UNITY_SYSINFO_SUPPORTS_RT_FMT,                // 49
+                OffsetTable.PPV2_LAYER_INIT,                              // 50
+                OffsetTable.PPV2_LAYER_RESET_HISTORY,                     // 51
+                OffsetTable.UNITY_RESOURCES_FIND_OBJECTS_OF_TYPE_ALL,     // 52
+                OffsetTable.UNITY_RESOURCES_LOAD_TYPE,                    // 53
+                OffsetTable.UNITY_TEXTURE_GET_MIPMAP_COUNT,               // 54
+                OffsetTable.UNITY_TEXTURE_GET_FILTER_MODE,                // 55
+                OffsetTable.UNITY_TEXTURE_SET_FILTER_MODE,                // 56
+                OffsetTable.UNITY_TEXTURE_SET_WRAP_MODE,                  // 57
+                OffsetTable.UNITY_TEXTURE_GET_ANISO_LEVEL,                // 58
+                OffsetTable.UNITY_TEXTURE_SET_ANISO_LEVEL,                // 59
+                OffsetTable.UNITY_RENDERER_GET_MV_MODE,                   // 60
+                OffsetTable.UNITY_RENDERER_SET_MV_MODE,                   // 61
+                OffsetTable.UNITY_BEHAVIOUR_GET_IS_ACTIVE_AND_ENABLED,    // 62
+                OffsetTable.UNITY_DISPLAY_GET_MAIN,                       // 63
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_WIDTH,               // 64
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_HEIGHT,              // 65
+                OffsetTable.UNITY_SCREEN_SET_RESOLUTION,                  // 66
+                OffsetTable.GLOBAL_VARIABLES_APPLY_CHOSEN_RESOLUTION,     // 67
+                OffsetTable.UNITY_ASSET_BUNDLE_LOAD_FROM_FILE_ASYNC,      // 68
+                OffsetTable.UNITY_AB_CREATE_REQ_GET_ASSET_BUNDLE,         // 69
+                OffsetTable.UNITY_ASSET_BUNDLE_LOAD_ASSET_ASYNC,          // 70
+                OffsetTable.UNITY_AB_REQ_GET_ASSET,                       // 71
+                OffsetTable.UNITY_CAMERA_GET_CLEAR_FLAGS,                 // 72
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS_COUNT,           // 73
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS,                 // 74
+                OffsetTable.UNITY_CAMERA_GET_ALLOW_MSAA,                  // 75
+                OffsetTable.UNITY_CAMERA_SET_USE_JITTERED_TRANSPARENT,    // 76
+                OffsetTable.UNITY_SHADER_GET_IS_SUPPORTED,                // 77
+                OffsetTable.UNITY_COMPONENT_GET_TRANSFORM,                // 78
+                OffsetTable.UNITY_TRANSFORM_GET_ROOT,                     // 79
+                OffsetTable.UNITY_OBJECT_GET_NAME,                        // 80
+                OffsetTable.UNITY_MATERIAL_HAS_PROPERTY_STR,              // 81
+                OffsetTable.UNITY_MATERIAL_GET_FLOAT_STR,                 // 82
+                OffsetTable.UNITY_MATERIAL_SET_FLOAT_STR,                 // 83
+                OffsetTable.BEAUTIFY_ON_PRE_CULL,                         // 84
+                OffsetTable.BEAUTIFY_ON_POST_RENDER,                      // 85
+                OffsetTable.UNITY_CAMERA_GET_PROJECTION_MATRIX,           // 86
+                OffsetTable.UNITY_CAMERA_SET_PROJECTION_MATRIX,           // 87
+                OffsetTable.UNITY_CAMERA_SET_NON_JITTERED_PROJ,           // 88
+                OffsetTable.UNITY_CAMERA_RESET_PROJECTION_MATRIX,         // 89
+                OffsetTable.UNITY_CAMERA_GET_PIXEL_WIDTH,                 // 90
+                OffsetTable.UNITY_CAMERA_GET_PIXEL_HEIGHT,                // 91
+                OffsetTable.UNITY_CAMERA_GET_ORTHOGRAPHIC,                // 92
+                OffsetTable.UNITY_RT_GET_WIDTH,                           // 93
+                OffsetTable.UNITY_RT_GET_HEIGHT,                          // 94
+                OffsetTable.UNITY_RT_GET_FORMAT,                          // 95
+                OffsetTable.UNITY_MATERIAL_CTOR_SHADER,                   // 96
+                OffsetTable.UNITY_MATERIAL_SET_VECTOR_STR,                // 97
+                OffsetTable.UNITY_SHADER_SET_GLOBAL_TEXTURE_STR,          // 98
+                OffsetTable.UNITY_MATERIAL_SET_TEXTURE_STR,               // 99
+                OffsetTable.UNITY_GRAPHICS_BLIT_MAT_PASS,                 // 100
+                OffsetTable.UNITY_OBJECT_SET_HIDE_FLAGS,                  // 101
+                OffsetTable.UNITY_GRAPHICS_COPY_TEXTURE,                  // 102
+                OffsetTable.PLANAR_REFLECTIONS_UPDATE_PROBE_SETTINGS,     // 103
+                OffsetTable.UNITY_SHADER_PROPERTY_TO_ID,                  // 104
+                OffsetTable.UNITY_MATERIAL_SET_TEXTURE_ID,                // 105
+                OffsetTable.UNITY_MATERIAL_SET_FLOAT_ID,                  // 106
+                OffsetTable.UNITY_MATERIAL_SET_VECTOR_ID,                 // 107
+                OffsetTable.UNITY_SHADER_SET_GLOBAL_TEX_ID,               // 108
+                OffsetTable.UNITY_CAMERA_FIRE_ON_PRE_CULL,                // 109
+                OffsetTable.UNITY_CAMERA_FIRE_ON_POST_RENDER,             // 110
+                OffsetTable.UNITY_CMDBUF_CLEAR,                           // 111
+                OffsetTable.UNITY_CMDBUF_BLIT_RTI_MAT_PASS,               // 112
+                OffsetTable.UNITY_CMDBUF_SET_GLOBAL_TEX_ID,               // 113
+                OffsetTable.UNITY_CAMERA_GET_WORLD_TO_CAMERA_MATRIX,      // 114
+                OffsetTable.UNITY_GL_GET_GPU_PROJECTION_MATRIX,           // 115
+                OffsetTable.UNITY_CMDBUF_SET_GLOBAL_TEX_SUB_ID            // 116
+            )
+            initHardwareAa(mode.nativeCode, bundlePath, offsets)
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initHardwareAa failed", e)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun setHardwareAaModeSafe(mode: tools.alamobile.mod.config.ModConfig.HardwareAaMode) {
+        if (!isAvailable) return
+        try { setHardwareAaMode(mode.nativeCode) } catch (e: Throwable) { Logger.w(TAG, "setHardwareAaMode failed", e) }
+    }
+
+    @JvmStatic
+    fun getAaDiagStatusSafe(): String {
+        if (!isAvailable) return "unavailable"
+        return try { getAaDiagStatus() } catch (e: Throwable) { "err:${e.message}" }
+    }
+
     /** 涂装注入、导出防护与加载加速 native JNI 入口。 */
     @JvmStatic
     external fun initLiveries(
@@ -986,6 +1242,17 @@ object NativeBridge {
         gvLoadTgaPath: Long,
         objDestroy1: Long,
         tex2dApply2: Long,
+        getResolvedTeam: Long,
+        setTeamColors: Long,
+        carsMenuChangeCar: Long,
+        carsMenuRefreshCarName: Long,
+        carsMenuShowDrivers: Long,
+        nameDisplayerShowNameNow: Long,
+        prerunRetrieveNames: Long,
+        driverFaceInitDriver: Long,
+        faceEditorSuitStart: Long,
+        standingsPopulate: Long,
+        localMpSelectDriver: Long,
         mediaDir: String
     ): Boolean
 
@@ -1024,6 +1291,17 @@ object NativeBridge {
                 gvLoadTgaPath = OffsetTable.GLOBAL_VARIABLES_LOAD_TGA_PATH,
                 objDestroy1 = OffsetTable.UNITY_OBJECT_DESTROY_1,
                 tex2dApply2 = OffsetTable.UNITY_TEXTURE2D_APPLY_2,
+                getResolvedTeam = OffsetTable.ANAGRAPHIC_GET_RESOLVED_TEAM,
+                setTeamColors = OffsetTable.LIVERY_COLOR_MANAGER_SET_TEAM_COLORS,
+                carsMenuChangeCar = OffsetTable.CARS_MENU_HANDLER_CHANGE_CAR,
+                carsMenuRefreshCarName = OffsetTable.CARS_MENU_HANDLER_REFRESH_CAR_NAME,
+                carsMenuShowDrivers = OffsetTable.CARS_MENU_HANDLER_SHOW_DRIVERS_IN_SELECTION,
+                nameDisplayerShowNameNow = OffsetTable.NAME_DISPLAYER_SHOW_NAME_NOW,
+                prerunRetrieveNames = OffsetTable.PRERUN_HANDLER_RETRIEVE_CAR_AND_DRIVER_NAME,
+                driverFaceInitDriver = OffsetTable.DRIVER_FACE_CUSTOMIZATION_INITIALIZE_DRIVER,
+                faceEditorSuitStart = OffsetTable.FACE_EDITOR_SUIT_LOADER_START,
+                standingsPopulate = OffsetTable.STANDINGS_MANAGER_POPULATE_STANDINGS,
+                localMpSelectDriver = OffsetTable.LOCAL_MULTIPLAYER_SELECT_DRIVER,
                 mediaDir = mediaDir
             )
         } catch (e: Throwable) {
@@ -1142,5 +1420,155 @@ object NativeBridge {
             introLogoManagerStart,
             audioSourceSetVolumeReal
         )
+    }
+
+    /** 渲染分辨率覆盖（50%..200%，0=不修改）+ 照相模式输出分辨率对齐与去 Logo。 */
+    @JvmStatic
+    external fun initRenderResolution(
+        offsets: LongArray,
+        initialResPct: Int,
+        initialHidePhotoLogo: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun setRenderResolutionOverride(resPct: Int)
+
+    @JvmStatic
+    external fun setHidePhotoModeLogo(hide: Boolean)
+
+    @JvmStatic
+    external fun getRenderResolutionDiagStatus(): String
+
+    fun initRenderResolutionSafe(
+        initialResPct: Int,
+        initialHidePhotoLogo: Boolean = false
+    ): Boolean {
+        if (!isAvailable) return false
+        return try {
+            val offsets = longArrayOf(
+                OffsetTable.GLOBAL_VARIABLES_APPLY_CHOSEN_RESOLUTION,
+                OffsetTable.UNITY_SCREEN_GET_WIDTH,
+                OffsetTable.UNITY_SCREEN_GET_HEIGHT,
+                OffsetTable.UNITY_SCREEN_SET_RESOLUTION,
+                OffsetTable.UNITY_DISPLAY_GET_MAIN,
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_WIDTH,
+                OffsetTable.UNITY_DISPLAY_GET_SYSTEM_HEIGHT,
+                OffsetTable.UNITY_SYSINFO_MAX_TEX_SIZE,
+                OffsetTable.UNITY_SYSINFO_SUPPORTS_RT_FMT,
+                OffsetTable.UNITY_CAMERA_GET_MAIN,
+                OffsetTable.UNITY_CAMERA_GET_TARGET_TEXTURE,
+                OffsetTable.UNITY_CAMERA_SET_TARGET_TEXTURE,
+                OffsetTable.UNITY_CAMERA_GET_DEPTH,
+                OffsetTable.UNITY_CAMERA_SET_DEPTH,
+                OffsetTable.UNITY_CAMERA_SET_CULLING_MASK,
+                OffsetTable.UNITY_CAMERA_GET_CLEAR_FLAGS,
+                OffsetTable.UNITY_CAMERA_SET_CLEAR_FLAGS,
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS_COUNT,
+                OffsetTable.UNITY_CAMERA_GET_ALL_CAMERAS,
+                OffsetTable.UNITY_CAMERA_SET_BACKGROUND_COLOR,
+                OffsetTable.UNITY_CAMERA_SET_OCCLUSION_CULLING,
+                OffsetTable.UNITY_CAMERA_GET_ALLOW_HDR,
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_HDR,
+                OffsetTable.UNITY_CAMERA_SET_ALLOW_MSAA,
+                OffsetTable.UNITY_CAMERA_ADD_COMMAND_BUFFER,
+                OffsetTable.UNITY_CAMERA_REMOVE_COMMAND_BUFFER,
+                OffsetTable.UNITY_GAME_OBJECT_CTOR_NAME,
+                OffsetTable.UNITY_GAME_OBJECT_ADD_COMPONENT_TYPE,
+                OffsetTable.UNITY_BEHAVIOUR_SET_ENABLED,
+                OffsetTable.UNITY_BEHAVIOUR_GET_IS_ACTIVE_AND_ENABLED,
+                OffsetTable.UNITY_OBJECT_DESTROY_1,
+                OffsetTable.UNITY_OBJECT_DONT_DESTROY_ON_LOAD,
+                OffsetTable.UNITY_RT_CTOR_5,
+                OffsetTable.UNITY_RT_CREATE,
+                OffsetTable.UNITY_RT_IS_CREATED,
+                OffsetTable.UNITY_RT_RELEASE,
+                OffsetTable.UNITY_RT_SET_AA,
+                OffsetTable.UNITY_RT_SET_USE_MIPMAP,
+                OffsetTable.UNITY_RT_SET_AUTO_GENERATE_MIPS,
+                OffsetTable.UNITY_TEXTURE_SET_FILTER_MODE,
+                OffsetTable.UNITY_TEXTURE_SET_WRAP_MODE,
+                OffsetTable.UNITY_CMDBUF_CTOR,
+                OffsetTable.UNITY_CMDBUF_BLIT_RTI,
+                OffsetTable.UNITY_CMDBUF_RELEASE,
+                OffsetTable.UNITY_RTI_CTOR_BUILTIN,
+                OffsetTable.UNITY_RTI_CTOR_TEX,
+                OffsetTable.REPLAY_UI_HANDLING_START,
+                OffsetTable.REPLAY_UI_HANDLING_TAKE_PICTURE,
+                OffsetTable.REPLAY_UI_HANDLING_MB_MOVENEXT,
+                OffsetTable.UNITY_SCREEN_CAPTURE_AS_TEXTURE,
+                OffsetTable.UNITY_SCREEN_CAPTURE_INTO_RT,
+                OffsetTable.NATIVE_GALLERY_SAVE_IMAGE_TEX,
+                OffsetTable.UNITY_GRAPHICS_BLIT_2,
+                OffsetTable.UNITY_GRAPHICS_EXECUTE_CMDBUF,
+                OffsetTable.UNITY_CMDBUF_CLEAR,
+                OffsetTable.UNITY_CMDBUF_BLIT_TEX_INJECTED,
+                OffsetTable.UNITY_RT_GET_ACTIVE,
+                OffsetTable.UNITY_RT_SET_ACTIVE,
+                OffsetTable.UNITY_RT_GET_TEMPORARY_5,
+                OffsetTable.UNITY_RT_RELEASE_TEMPORARY,
+                OffsetTable.UNITY_TEXTURE2D_CTOR_4,
+                OffsetTable.UNITY_TEXTURE2D_READ_PIXELS_4,
+                OffsetTable.UNITY_TEXTURE2D_APPLY_2,
+                OffsetTable.UNITY_TEXTURE2D_GET_WRITABLE_DATA,
+                OffsetTable.UNITY_TEXTURE2D_GET_RAW_DATA_SIZE,
+                OffsetTable.UNITY_GAME_OBJECT_SET_ACTIVE,
+                OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_SELF,
+                OffsetTable.UNITY_GAME_OBJECT_GET_ACTIVE_IN_HIERARCHY,
+                OffsetTable.UNITY_GAME_OBJECT_GET_TRANSFORM,
+                OffsetTable.UNITY_GAME_OBJECT_GET_COMPONENT_TYPE,
+                OffsetTable.UNITY_RECT_TRANSFORM_GET_WORLD_CORNERS,
+                OffsetTable.UNITY_UI_IMAGE_GET_SPRITE,
+                OffsetTable.UNITY_SPRITE_GET_TEXTURE,
+            )
+            initRenderResolution(offsets, initialResPct, initialHidePhotoLogo)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun setRenderResolutionOverrideSafe(resPct: Int) {
+        if (!isAvailable) return
+        try {
+            setRenderResolutionOverride(resPct)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
+
+    fun setHidePhotoModeLogoSafe(hide: Boolean) {
+        if (!isAvailable) return
+        try {
+            setHidePhotoModeLogo(hide)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
+
+    fun getRenderResolutionDiagStatusSafe(): String {
+        if (!isAvailable) return "native_unavailable"
+        return try {
+            getRenderResolutionDiagStatus()
+        } catch (_: UnsatisfiedLinkError) {
+            "symbol_missing"
+        }
+    }
+
+    /** 安装 Unity C# 异常/错误只读捕手（落盘 ala_tool_native.log，不改变游戏行为）。 */
+    @JvmStatic
+    external fun initUnityLogHook(
+        hasLogCallback: Long,
+        callLogCallback: Long,
+    ): Boolean
+
+    fun initUnityLogHookSafe(): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initUnityLogHook(
+                OffsetTable.UNITY_APPLICATION_HAS_LOG_CALLBACK,
+                OffsetTable.UNITY_APPLICATION_CALL_LOG_CALLBACK,
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
     }
 }

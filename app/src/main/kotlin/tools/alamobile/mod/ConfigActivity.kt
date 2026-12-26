@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
@@ -41,6 +42,7 @@ import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.theme.LocalDisplayCutoutFixEnabled
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
@@ -66,6 +68,7 @@ class ConfigActivity : ComponentActivity() {
     @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AllFilesPermission.bindAppContext(applicationContext)
         tools.alamobile.mod.livery.LiveryStore.bindAppContext(applicationContext)
 
         setContent {
@@ -78,18 +81,30 @@ class ConfigActivity : ComponentActivity() {
             // ON_RESUME 自增，作为下面 remember 的 key 触发重查（LifecycleResumeEffect
             // 在 Compose 里对同一 composable 只在首次进入时跑，无法感知外部设置页归来，
             // 故用 Activity 生命周期回调驱动 key）。
-            var allFilesGranted by remember { mutableStateOf(AllFilesPermission.isGranted()) }
+            var allFilesGranted by remember { mutableStateOf(AllFilesPermission.isGranted(applicationContext)) }
             var resumeTick by remember { mutableIntStateOf(0) }
             DisposableEffect(Unit) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeTick++
+                    when (event) {
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                            resumeTick++
+                            tools.alamobile.mod.net.ResilientHttp.onAppResumed()
+                        }
+                        androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                            tools.alamobile.mod.net.ResilientHttp.onAppBackgrounded()
+                        }
+                        else -> Unit
+                    }
                 }
                 val owner = this@ConfigActivity
                 owner.lifecycle.addObserver(observer)
                 onDispose { owner.lifecycle.removeObserver(observer) }
             }
             LaunchedEffect(resumeTick) {
-                allFilesGranted = AllFilesPermission.isGranted()
+                allFilesGranted = AllFilesPermission.isGranted(applicationContext)
+                if (allFilesGranted) {
+                    App.syncMailboxAsync(applicationContext)
+                }
             }
 
             val darkMode = when (uiState.colorMode) {
@@ -118,9 +133,20 @@ class ConfigActivity : ComponentActivity() {
                     LocalEnableFloatingBottomBar provides uiState.enableFloatingBottomBar,
                     LocalEnableFloatingBottomBarBlur provides uiState.enableFloatingBottomBarBlur,
                     LocalEnableNavigationBadge provides uiState.enableNavigationBadge,
+                    // 禁用 miuix 0.9.5 新增的 ProvideDisplayCutoutFix：其在横屏小窗下会从
+                    // WindowManager.currentWindowMetrics 捞出物理横屏挖孔并强行注入小窗 View 树，
+                    // 导致顶栏/内容/底栏整体右移（Flyme 实证 +42dp）。恢复系统原生 WindowInsets。
+                    LocalDisplayCutoutFixEnabled provides false,
                 ) {
                     MiuixTheme(colors = if (darkMode) darkColorScheme() else lightColorScheme()) {
-                        PermissionGateScreen()
+                        PermissionGateScreen(
+                            onGranted = {
+                                allFilesGranted = AllFilesPermission.isGranted(applicationContext)
+                                if (allFilesGranted) {
+                                    App.syncMailboxAsync(applicationContext)
+                                }
+                            },
+                        )
                     }
                 }
                 return@setContent
@@ -147,6 +173,8 @@ class ConfigActivity : ComponentActivity() {
                 LocalEnableFloatingBottomBar provides uiState.enableFloatingBottomBar,
                 LocalEnableFloatingBottomBarBlur provides uiState.enableFloatingBottomBarBlur,
                 LocalEnableNavigationBadge provides uiState.enableNavigationBadge,
+                // 同上：全局禁用 ProvideDisplayCutoutFix，恢复与 v1.0.5 (miuix 0.9.3) 一致的系统原生挖孔派发。
+                LocalDisplayCutoutFixEnabled provides false,
                 tools.alamobile.mod.ui.LocalUiMode provides uiState.uiMode,
                 // 业务配置 VM 提到 Activity 层共享（2026-10-06）：NavEntry 粒度的
                 // ViewModelStoreOwner 会让各页面各拿一份实例，导致跨页状态覆盖 +
@@ -170,10 +198,19 @@ class ConfigActivity : ComponentActivity() {
                         NavSwipeDirection.LeftToRight
                     }
 
+                    // 对齐 miuix 示例（commit 08376108）：多窗/小窗模式不使用物理屏幕大圆角裁切转场。
+                    // 读取 LocalConfiguration.current 确保模式切换时能触发重组。
+                    LocalConfiguration.current
+                    val navCornerRadius = if (this@ConfigActivity.isInMultiWindowMode) {
+                        0.dp
+                    } else {
+                        rememberNavSystemCornerRadius()
+                    }
+
                     val navDisplay = @Composable {
                         NavDisplay(
                             backStack = navigator.backStack,
-                            effects = NavDisplayEffects(cornerClipRadius = rememberNavSystemCornerRadius()),
+                            effects = NavDisplayEffects(cornerClipRadius = navCornerRadius),
                             onBack = { navigator.pop() },
                         ) {
                             entry<Route.Main>(swipeDismiss = swipeDismiss) { mainScreenEntry() }
@@ -208,8 +245,11 @@ class ConfigActivity : ComponentActivity() {
                             // 配置 Hub 的四个二级页（2026-10-06）。push 进来后
                             // NavDisplay 只渲染栈顶，MainScreen（含底栏）整页让位，
                             // 故不需要底栏内边距 → bottomInnerPadding = 0.dp。
-                            entry<Route.ConfigureNativeFeatures>(swipeDismiss = swipeDismiss) {
-                                tools.alamobile.mod.ui.screen.configure.ConfigureNativeFeaturesPager(0.dp)
+                            entry<Route.ConfigureGeneral>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureGeneralPager(0.dp)
+                            }
+                            entry<Route.ConfigureControls>(swipeDismiss = swipeDismiss) {
+                                tools.alamobile.mod.ui.screen.configure.ConfigureControlsPager(0.dp)
                             }
                             entry<Route.ConfigureOverlay>(swipeDismiss = swipeDismiss) {
                                 tools.alamobile.mod.ui.screen.configure.ConfigureOverlayPager(0.dp)

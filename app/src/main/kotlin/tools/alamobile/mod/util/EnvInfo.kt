@@ -161,7 +161,7 @@ object EnvInfo {
      * |---|---|---|
      * | 小米 HyperOS/MIUI | `ro.mi.os.version.name` / `ro.miui.ui.version.name` | `OS2.0` / `V14` |
      * | OPPO/一加 ColorOS | `ro.build.version.oplusrom` | `V15.0.1` |
-     * | vivo OriginOS | `ro.vivo.os.version` | `15.0` |
+     * | vivo OriginOS/Funtouch | `ro.vivo.os.build.display.id` / `ro.vivo.os.version` | `OriginOS 4` / `Funtouch OS_10` / `13.0` |
      * | 魅族 Flyme | `ro.build.display.id` | `Flyme 12.0.1` |
      * | 华为 HarmonyOS | `ro.build.version.harmony` | `4.2` |
      *
@@ -175,29 +175,40 @@ object EnvInfo {
      * 万一被拦截（`NoSuchMethodException` / `InvocationTargetException`），
      * 静默回落到 `Build.DISPLAY`，不影响其余字段。
      */
-    private fun romName(): String {
-        // 属性名 → 该属性值**本身是否已含 ROM 名**。
-        //
-        // 为什么需要映射而不是直接输出值：各家属性的值形态差异极大——
-        // `ro.mi.os.version.name` 的值是 `OS2.0`（看不出是小米）、
-        // `ro.vivo.os.version` 是 `15.0`（看不出是 vivo），直接输出等于
-        // 丢掉了 ROM 身份。只有 Flyme 的 `ro.build.display.id` 值自带
-        // 名字（`Flyme 12.6.0.0A`），故它的 label 留空。
+    private fun romName(): String = resolveRomName(Build.DISPLAY) { key -> systemProperty(key) }
+
+    /**
+     * 纯函数 ROM 名称解析（便于单元测试）：
+     * - vivo：`ro.vivo.os.version` 在老机型/部分 Funtouch/OriginOS 上是底层版本号（如 `13.0`），
+     *   直接拼 `"OriginOS "` 会把 Funtouch OS 10 / OriginOS 3 误报成 `OriginOS 13.0`。
+     *   改为优先读自带真实名称的 `ro.vivo.os.build.display.id`（如 `OriginOS 4`、`Funtouch OS_10`），
+     *   仅在缺失时才回落 `ro.vivo.os.version` 并标注中性的 `vivo OS`。
+     */
+    internal fun resolveRomName(
+        fallbackDisplay: String,
+        propReader: (String) -> String?
+    ): String {
         val props = listOf(
             "ro.mi.os.version.name" to "HyperOS",
             "ro.miui.ui.version.name" to "MIUI",
             "ro.build.version.oplusrom" to "ColorOS",
-            "ro.vivo.os.version" to "OriginOS",
+            "ro.vivo.os.build.display.id" to "", // 自带真实 ROM 名（如 OriginOS 4 / Funtouch OS_10）
+            "ro.vivo.os.version" to "vivo OS",
             "ro.build.version.harmony" to "HarmonyOS",
-            "ro.build.display.id" to "",      // Flyme 等：值本身含 ROM 名
+            "ro.build.display.id" to "",         // Flyme 等：值本身含 ROM 名
         )
         for ((key, label) in props) {
-            val v = systemProperty(key)
-            if (!v.isNullOrBlank()) {
-                return if (label.isEmpty()) v else "$label $v"
+            val raw = propReader(key)?.trim()
+            if (!raw.isNullOrEmpty()) {
+                val normalized = if (key == "ro.vivo.os.build.display.id") {
+                    raw.replace('_', ' ').replace(Regex("""\s+"""), " ")
+                } else {
+                    raw
+                }
+                return if (label.isEmpty()) normalized else "$label $normalized"
             }
         }
-        return Build.DISPLAY
+        return fallbackDisplay
     }
 
     /**

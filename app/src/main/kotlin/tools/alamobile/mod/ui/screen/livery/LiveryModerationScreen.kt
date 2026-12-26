@@ -89,6 +89,7 @@ import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
 import tools.alamobile.mod.ui.util.GlassBackIconButton
 import tools.alamobile.mod.ui.util.StandardGlassBottomBar
+import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -1923,15 +1924,34 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                         )
                                     }
                                 }
-                                val descChanged = isUpdate && s.oldDescription.isNotBlank() && s.description.isNotBlank() && s.oldDescription != s.description
-                                if (descChanged) {
+                                val titleChanged = isUpdate && (
+                                    s.titleChanged ||
+                                        (s.oldTitle.isNotBlank() && s.title.isNotBlank() && s.oldTitle != s.title)
+                                    )
+                                if (titleChanged) {
                                     Text(
-                                        text = "原简介：${s.oldDescription}",
+                                        text = "原标题：${s.oldTitle.ifBlank { "（无）" }}",
                                         fontSize = 12.5.sp,
                                         color = colorScheme.onSurfaceVariantSummary,
                                     )
                                     Text(
-                                        text = "新简介：${s.description}",
+                                        text = "新标题：${s.title.ifBlank { "（无）" }}",
+                                        fontSize = 13.sp,
+                                        color = colorScheme.primary,
+                                    )
+                                }
+                                val descChanged = isUpdate && (
+                                    s.descriptionChanged == true ||
+                                        (s.descriptionChanged == null && s.oldDescription.isNotBlank() && s.description.isNotBlank() && s.oldDescription != s.description)
+                                    )
+                                if (descChanged) {
+                                    Text(
+                                        text = "原简介：${s.oldDescription.ifBlank { "（无）" }}",
+                                        fontSize = 12.5.sp,
+                                        color = colorScheme.onSurfaceVariantSummary,
+                                    )
+                                    Text(
+                                        text = "新简介：${s.description.ifBlank { "（无）" }}",
                                         fontSize = 13.sp,
                                         color = colorScheme.primary,
                                     )
@@ -2036,11 +2056,24 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                         }
                     } else {
                         items(previewTeams, key = { "${it.era}_${it.teamId}" }) { team ->
-                            val teamDisplayName = remember(team, slotByKey, deletedByKey) {
-                                LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
-                                    val k = LiveryConstants.slotKey(team.era, team.teamId, st)
-                                    slotByKey[k]?.displayTeamName?.takeIf { it.isNotBlank() }
-                                        ?: deletedByKey[k]?.displayTeamName?.takeIf { it.isNotBlank() }
+                            val teamSurvivingSlots = remember(team, slotByKey) {
+                                LIVERY_SLOT_ORDER.mapNotNull { st ->
+                                    slotByKey[LiveryConstants.slotKey(team.era, team.teamId, st)]
+                                }
+                            }
+                            val teamDeletedSlots = remember(team, deletedByKey) {
+                                LIVERY_SLOT_ORDER.mapNotNull { st ->
+                                    deletedByKey[LiveryConstants.slotKey(team.era, team.teamId, st)]
+                                }
+                            }
+                            val teamDisplayName = remember(teamSurvivingSlots) {
+                                teamSurvivingSlots.firstNotNullOfOrNull { slot ->
+                                    slot.displayTeamName.takeIf { it.isNotBlank() }
+                                }.orEmpty()
+                            }
+                            val deletedTeamDisplayName = remember(teamDeletedSlots) {
+                                teamDeletedSlots.firstNotNullOfOrNull { del ->
+                                    del.displayTeamName.takeIf { it.isNotBlank() }
                                 }.orEmpty()
                             }
                             val formattedTeamName = remember(teamDisplayName, team.teamName) {
@@ -2060,21 +2093,26 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     LIVERY_SLOT_ORDER.filter { LiveryConstants.slotKey(team.era, team.teamId, it) in changedSlotKeys }
                                 }
                             }
-                            val headerSubtitle = remember(isUpdate, team, slotByKey) {
+                            val headerSubtitle = remember(isUpdate, team, teamSurvivingSlots, deletedTeamDisplayName) {
                                 if (!isUpdate) {
                                     null
                                 } else {
-                                    val changedSlot = LIVERY_SLOT_ORDER.firstNotNullOfOrNull { st ->
-                                        val k = LiveryConstants.slotKey(team.era, team.teamId, st)
-                                        slotByKey[k]?.takeIf { it.displayTeamChanged }
-                                    }
-                                    changedSlot?.let { cs ->
-                                        val oldLabel = cs.oldDisplayTeamName.ifBlank { "未设置" }
-                                        val newLabel = cs.displayTeamName.ifBlank { team.teamName }
-                                        "$oldLabel → $newLabel"
+                                    val changedSlot = teamSurvivingSlots.firstOrNull { it.displayTeamChanged }
+                                    when {
+                                        changedSlot != null -> {
+                                            val oldLabel = changedSlot.oldDisplayTeamName.ifBlank { "未设置" }
+                                            val newLabel = changedSlot.displayTeamName.ifBlank { team.teamName }
+                                            "$oldLabel → $newLabel"
+                                        }
+                                        teamSurvivingSlots.isEmpty() && deletedTeamDisplayName.isNotBlank() && deletedTeamDisplayName != team.teamName -> {
+                                            "$deletedTeamDisplayName → 已移除"
+                                        }
+                                        else -> null
                                     }
                                 }
                             }
+                            val modSlotColumns = if (isTabletContainer()) 4 else 2
+                            val modSlotRows = remember(visibleSlots, modSlotColumns) { visibleSlots.chunked(modSlotColumns) }
                             LiveryTeamSectionHeader(title = headerTitle, subtitle = headerSubtitle)
                             LiveryDynamicSlotGridCard(slotTypes = visibleSlots) { slotType, cellModifier ->
                                 val sKey = LiveryConstants.slotKey(team.era, team.teamId, slotType)
@@ -2109,7 +2147,11 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                         }
                                         "replaced" -> {
                                             val hasOld = slot.oldPreviewUrl.isNotBlank()
-                                            cBadge = if (hasOld) "替换 | 长按进行对比" else "替换"
+                                            val hasFinishDiff = hasOld &&
+                                                slotType == LiveryConstants.SLOT_LIVERY &&
+                                                (slot.oldPaintMetallic != slot.paintMetallic || slot.oldFinishMatte != slot.finishMatte)
+                                            val baseLabel = if (hasFinishDiff) "替换+改材质" else "替换"
+                                            cBadge = if (hasOld) "$baseLabel | 长按进行对比" else baseLabel
                                             cColor = Color(0xFF1E88E5)
                                             cmpUrl = slot.oldPreviewUrl.takeIf { hasOld }
                                             cmpMetallic = slot.oldPaintMetallic
@@ -2128,7 +2170,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                             enableCompare = cmp.isNotBlank()
                                         }
                                         "updated_meta" -> {
-                                            // Metadata-only changes (team/driver name) appear on the header/slot title, never on the image itself.
+                                            // Metadata-only changes (team/driver name) appear on the header/slot details, never on the image itself.
                                             cBadge = null
                                             cColor = Color.Transparent
                                             cmpUrl = null
@@ -2155,6 +2197,27 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     enableCompare = false
                                 }
 
+                                val isHelmetSlot = slotType == LiveryConstants.SLOT_HELMET_1 || slotType == LiveryConstants.SLOT_HELMET_2
+                                val cellChangeDetails = buildList {
+                                    if (isUpdate && del != null) {
+                                        if (isHelmetSlot && del.driverName.isNotBlank()) {
+                                            add("${LiveryConstants.driverShortName(del.driverName)} → 已移除")
+                                        }
+                                    } else if (isUpdate && slot != null && slot.changeStatus != "added" && slot.driverChanged) {
+                                        val oldDrv = LiveryConstants.driverShortName(slot.oldDriverName).ifBlank { "无" }
+                                        val newDrv = LiveryConstants.driverShortName(slot.driverName).ifBlank { "无" }
+                                        add("$oldDrv → $newDrv")
+                                    }
+                                }
+
+                                val tCamSubtitle = LiveryConstants.activeAeroHelmetTCamLabel(team.era, slotType)
+                                val reserveTCamSpace = team.era == LiveryConstants.ERA_ACTIVE_AERO &&
+                                    modSlotRows.any { row ->
+                                        slotType in row && row.any {
+                                            it == LiveryConstants.SLOT_HELMET_1 || it == LiveryConstants.SLOT_HELMET_2
+                                        }
+                                    }
+
                                 LiveryPreviewSlotGridCell(
                                     modifier = cellModifier,
                                     slotType = slotType,
@@ -2173,14 +2236,15 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     comparePaintMetallic = cmpMetallic,
                                     compareFinishMatte = cmpMatte,
                                     enableLongPressCompare = enableCompare,
-                                    driverName = slot?.driverName ?: del?.driverName.orEmpty(),
-                                    subtitle = if (isUpdate && slot != null && slot.driverChanged) {
-                                        val oldDrv = slot.oldDriverName.ifBlank { "未选择" }
-                                        val newDrv = slot.driverName.ifBlank { "未选择" }
-                                        "$oldDrv → $newDrv"
-                                    } else {
-                                        null
+                                    driverName = slot?.driverName.orEmpty(),
+                                    compareDriverName = when {
+                                        isUpdate && del != null -> del.driverName
+                                        isUpdate && slot != null && slot.driverChanged -> slot.oldDriverName
+                                        else -> null
                                     },
+                                    titleSubtitle = tCamSubtitle,
+                                    reserveTitleSubtitleSpace = reserveTCamSpace,
+                                    changeDetails = cellChangeDetails,
                                 )
                             }
                             Spacer(Modifier.height(12.dp))

@@ -76,6 +76,17 @@ object ModConfig {
     const val DEFAULT_ENABLE_V10_SOUND = true
     /** 线性踏板模式默认值（2026-10-31 起默认双踏板）。 */
     val DEFAULT_PEDAL_MODE = PedalMode.DUAL
+    /** 渲染分辨率覆盖默认值：默认不修改；自定义默认 100% 原生分辨率。 */
+    val DEFAULT_RENDER_RESOLUTION_MODE = RenderResolutionMode.UNCHANGED
+    const val DEFAULT_RENDER_RESOLUTION_PERCENT = 100
+    const val RENDER_RESOLUTION_MIN_PERCENT = 50
+    const val RENDER_RESOLUTION_MAX_PERCENT = 200
+    /** 硬件抗锯齿覆盖默认值：默认不修改（完全透传游戏原生行为）。 */
+    val DEFAULT_HARDWARE_AA_MODE = HardwareAaMode.UNCHANGED
+    /** 去除照相模式的 Logo 默认值：默认关闭。 */
+    const val DEFAULT_HIDE_PHOTO_MODE_LOGO = false
+    /** 解锁付费内容默认值（2026-12-26 起默认开启，用户仍可在「配置 → 常规」手动关闭）。 */
+    const val DEFAULT_ENABLE_UNLOCK = true
 
     const val KEY_DISABLE_AUTO_GEAR = "disable_auto_gear"
     const val KEY_ENABLE_MANUAL_SHIFT = "enable_manual_shift"
@@ -110,6 +121,15 @@ object ModConfig {
 
     // V10 引擎声浪开关：替换开场动画的引擎声为 V10 声浪
     const val KEY_ENABLE_V10_SOUND = "enable_v10_sound"
+
+    // 覆盖渲染分辨率：覆写游戏原生 80% 渲染分辨率上限，支持 50% ~ 200% 整数百分比。
+    const val KEY_RENDER_RESOLUTION_MODE = "render_resolution_mode"
+    const val KEY_RENDER_RESOLUTION_PERCENT = "render_resolution_percent"
+    // 硬件抗锯齿覆盖：替换游戏原生软件抗锯齿（FXAA3 + Beautify 深度 AA）并覆写
+    // Unity QualitySettings.antiAliasing（0 / 2 / 4 / 8）。默认不修改。
+    const val KEY_HARDWARE_AA_MODE = "hardware_aa_mode"
+    // 去除照相模式的 Logo：隐藏右上角 ALA MOBILE 标志（SafePanelReplay/Watermark）。
+    const val KEY_HIDE_PHOTO_MODE_LOGO = "hide_photo_mode_logo"
 
     // 隐藏游戏原生油门和刹车按钮（不隐藏离合）。
     // native 层通过 IRDSUIMobileControls 单例遍历布局 GameObject 子物体，
@@ -353,6 +373,39 @@ object ModConfig {
     }
 
     /**
+     * 抗锯齿覆盖模式（8 档精选，覆盖空间形态学 / 时域 / 硬件 MSAA / SSAA 超采样）。
+     *
+     * - [UNCHANGED]：不修改，完全保持游戏原生（FXAA3 + Beautify 深度 AA + 锐化 6.0）。
+     * - [OFF]：关闭全部抗锯齿（对照基准）。
+     * - [SMAA]：PPv2 SMAA High（MSAA 0 + 关锐化 + Trilinear/Aniso16）。
+     * - [TAA]：PPv2 TAA（MSAA 0 + StopNaN + 关锐化 + Trilinear/Aniso16）。
+     * - [MSAA_4X]：纯硬件 4x MSAA（关锐化 + Trilinear/Aniso16）。
+     * - [MSAA_4X_SMAA]：硬件 4x MSAA + PPv2 SMAA High（关锐化 + Trilinear/Aniso16）。
+     * - [SSAA_1_5X]：1.5x SSAA 超采样渲染下采样（关锐化 + Trilinear/Aniso16）。
+     * - [SSAA_2X]：2.0x SSAA 超采样渲染下采样（关锐化 + Trilinear/Aniso16）。
+     */
+    /**
+     * 抗锯齿覆盖（实验性）档位：
+     * - [UNCHANGED]：不修改，透传游戏原生行为（车库 FXAA3 + Beautify 深度 AA，赛道无 AA）。
+     * - [OFF]：关闭抗锯齿（禁用原生 FXAA3 与 Beautify 深度 AA）。
+     * - [TAA]：DirectTAA v1（自研零 Pre-Pass 硬件深度重投影时域抗锯齿，车库/赛道全覆盖）。
+     */
+    enum class HardwareAaMode(val value: String, val nativeCode: Int) {
+        UNCHANGED("unchanged", -1),
+        OFF("off", 0),
+        TAA("taa", 2);
+
+        companion object {
+            fun from(value: String?): HardwareAaMode {
+                // 兼容早期测试版存过的旧档位：旧 TAA 变体迁移至 DirectTAA v1，其余已下线档位（SMAA/MSAA/SSAA）安全回落至不修改。
+                if (value == "2x_taa" || value == "4x_taa" || value == "8x_taa" ||
+                    value == "ssaa_1_25x_taa" || value == "ssaa_1_5x_taa") return TAA
+                return entries.find { it.value == value } ?: UNCHANGED
+            }
+        }
+    }
+
+    /**
      * 滑移率反馈形式（振感 / 视觉 / 两者）。
      *
      * 语义上是一个**多选**（振感 + 视觉可各自独立开关），但 UI 用单一下拉
@@ -401,6 +454,30 @@ object ModConfig {
             }
         }
     }
+
+    /**
+     * 覆盖渲染分辨率模式：
+     * - [UNCHANGED]：不修改，透传游戏自身分辨率设置；
+     * - [CUSTOM]：按 [Settings.renderResolutionPercent]（50% ~ 200%，默认 100%）覆写渲染分辨率。
+     */
+    enum class RenderResolutionMode(val value: String) {
+        UNCHANGED("unchanged"),
+        CUSTOM("custom");
+
+        companion object {
+            fun from(value: String?): RenderResolutionMode {
+                return entries.find { it.value == value } ?: UNCHANGED
+            }
+        }
+    }
+
+    /** 将配置态渲染分辨率模式与百分比折算为 native 参数（0=不修改，50..200=自定义百分比）。 */
+    fun effectiveRenderResolutionPct(mode: RenderResolutionMode, percent: Int): Int =
+        if (mode == RenderResolutionMode.CUSTOM) {
+            percent.coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT)
+        } else {
+            0
+        }
 
     /**
      * TC 调节模式。
@@ -776,7 +853,8 @@ object ModConfig {
         const val ENABLE_FORCE_120_FPS = DEFAULT_ENABLE_FORCE_120_FPS
         const val DISABLE_AUTO_GEAR = false
         const val ENABLE_MANUAL_SHIFT = false
-        const val ENABLE_UNLOCK = false
+        // 解锁付费内容：默认开启（用户 2026-12-26 定案，降低首次上手门槛；可在配置页手动关闭）。
+        const val ENABLE_UNLOCK = DEFAULT_ENABLE_UNLOCK
         // 原生 TC/ABS 默认开启。
         const val ENABLE_TC = true
         const val ENABLE_ABS = true
@@ -794,6 +872,10 @@ object ModConfig {
         // V10 引擎声浪默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 引用外层 public 常量，避免与早期路径兜底值漂移。
         const val ENABLE_V10_SOUND = DEFAULT_ENABLE_V10_SOUND
+        val RENDER_RESOLUTION_MODE = DEFAULT_RENDER_RESOLUTION_MODE
+        const val RENDER_RESOLUTION_PERCENT = DEFAULT_RENDER_RESOLUTION_PERCENT
+        val HARDWARE_AA_MODE = DEFAULT_HARDWARE_AA_MODE
+        const val HIDE_PHOTO_MODE_LOGO = DEFAULT_HIDE_PHOTO_MODE_LOGO
         // 隐藏游戏原生油门和刹车按钮默认开启（用户 2026-10-31 定案，原默认关）。
         // ⚠️ 同上，引用外层 public 常量。
         const val HIDE_GAME_PEDALS = DEFAULT_HIDE_GAME_PEDALS
@@ -945,6 +1027,20 @@ object ModConfig {
                     KEY_ENABLE_V10_SOUND,
                     Defaults.ENABLE_V10_SOUND
                 ),
+                renderResolutionMode = RenderResolutionMode.from(
+                    json.optString(KEY_RENDER_RESOLUTION_MODE, Defaults.RENDER_RESOLUTION_MODE.value)
+                ),
+                renderResolutionPercent = json.optInt(
+                    KEY_RENDER_RESOLUTION_PERCENT,
+                    Defaults.RENDER_RESOLUTION_PERCENT
+                ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
+                hardwareAaMode = HardwareAaMode.from(
+                    json.optString(KEY_HARDWARE_AA_MODE, Defaults.HARDWARE_AA_MODE.value)
+                ),
+                hidePhotoModeLogo = json.optBoolean(
+                    KEY_HIDE_PHOTO_MODE_LOGO,
+                    Defaults.HIDE_PHOTO_MODE_LOGO
+                ),
                 hideGamePedals = json.optBoolean(
                     KEY_HIDE_GAME_PEDALS,
                     Defaults.HIDE_GAME_PEDALS
@@ -1046,6 +1142,10 @@ object ModConfig {
         put(KEY_ABS_PRESSURE, settings.absPressure.toDouble())
         put(KEY_ENABLE_MUSIC_REPLACE, settings.enableMusicReplace)
         put(KEY_ENABLE_V10_SOUND, settings.enableV10Sound)
+        put(KEY_RENDER_RESOLUTION_MODE, settings.renderResolutionMode.value)
+        put(KEY_RENDER_RESOLUTION_PERCENT, settings.renderResolutionPercent)
+        put(KEY_HARDWARE_AA_MODE, settings.hardwareAaMode.value)
+        put(KEY_HIDE_PHOTO_MODE_LOGO, settings.hidePhotoModeLogo)
         put(KEY_HIDE_GAME_PEDALS, settings.hideGamePedals)
         put(KEY_ENABLE_TC_ABS_INDICATOR, settings.enableTcAbsIndicator)
         put(KEY_SLIP_FEEDBACK_MODE, settings.slipFeedbackMode.value)
@@ -1119,6 +1219,58 @@ object ModConfig {
     }
 
     /**
+     * 模块 App 侧：把 `filesDir/ala_tool_config.json` 按需同步到跨包信箱（[App.syncMailbox] 调用）。
+     *
+     * 场景：卸载重装共存版游戏（清空 `/sdcard/Android/media/<pkg>/`）或首次授完 AFA 后，
+     * 若用户未再次修改配置，在 ColorOS 拦截 `ConfigProvider` 的机型上游戏会读不到配置而回落默认值。
+     * 仅在信箱缺失/为空或信箱 `saved_at` 落后于模块本地 `saved_at` 时原样原子补写，
+     * **不刷新 `saved_at`**，保持时间戳新鲜度仲裁语义不变。
+     */
+    fun flushToMailbox(context: Context) {
+        if (context.packageName != tools.alamobile.mod.BuildConfig.APPLICATION_ID) return
+        if (!tools.alamobile.mod.util.AllFilesPermission.isGranted()) return
+        val localFile = File(context.filesDir, FILE_NAME)
+        if (!localFile.isFile) return
+        val localJson = try {
+            localFile.readText().takeIf { it.isNotBlank() }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "flushToMailbox: read local config failed: ${e.message}")
+            null
+        } ?: return
+        val localTs = try {
+            JSONObject(localJson).optLong(KEY_SAVED_AT, 0L)
+        } catch (_: Throwable) {
+            0L
+        }
+        for (pkg in GAME_PACKAGES) {
+            val mailboxFile = CrossPkgMailbox.file(pkg, FILE_NAME)
+            val needSync = if (!mailboxFile.isFile) {
+                true
+            } else {
+                val mailboxJson = try {
+                    mailboxFile.readText()
+                } catch (_: Throwable) {
+                    ""
+                }
+                if (mailboxJson.isBlank()) {
+                    true
+                } else {
+                    val mailboxTs = try {
+                        JSONObject(mailboxJson).optLong(KEY_SAVED_AT, 0L)
+                    } catch (_: Throwable) {
+                        -1L
+                    }
+                    mailboxTs < localTs
+                }
+            }
+            if (!needSync) continue
+            if (CrossPkgMailbox.writeAtomic(pkg, FILE_NAME, localJson)) {
+                Logger.i(TAG, "flushToMailbox: synced config to $pkg/$FILE_NAME (${localJson.length}B, ts=$localTs)")
+            }
+        }
+    }
+
+    /**
      * Saves a single overlay position into the existing config without
      * touching other keys. Safe to call from the target game process.
      *
@@ -1151,6 +1303,9 @@ object ModConfig {
             val json = if (file.exists()) JSONObject(file.readText()) else JSONObject()
             json.put(key, position.toJson())
             file.writeText(json.toString(2))
+            // 同步一份位置信箱（游戏进程写自己包 media 目录，无需权限）：模块进程
+            // 被唤醒时把它拉进私有镜像，清游戏数据后由模块进程回填（见 GameMirror）。
+            writePositionsMailbox(context, json)
             // 低频诊断日志（拖拽结束才落盘，非高频路径）：本路径 2026-10-28 前
             // 零日志，排查「本地配置被谁改新了」只能靠排除法。
             Logger.i(
@@ -1162,6 +1317,86 @@ object ModConfig {
         } catch (e: Throwable) {
             // Storage may not be writable from the target game process; ignore.
             Logger.w(TAG, "position save failed: $key", e)
+        }
+    }
+
+    /** 把配置 JSON 里的 POSITION_KEYS 抽出来写到游戏媒体目录的信箱文件（仅游戏进程）。 */
+    private fun writePositionsMailbox(context: Context, configJson: JSONObject) {
+        if (context.packageName == MODULE_PACKAGE) return
+        val positions = JSONObject()
+        for (key in POSITION_KEYS) {
+            if (configJson.has(key)) positions.put(key, configJson[key])
+        }
+        if (positions.length() == 0) return
+        CrossPkgMailbox.write(
+            context.packageName,
+            GameMirror.POSITIONS_MAILBOX_FILE,
+            positions.toString()
+        )
+        GameMirror.requestSyncFromGameProcess(context)
+    }
+
+    /** 读游戏媒体目录的位置信箱（仅游戏进程；模块进程读不到自己包外的路径语义不同）。 */
+    private fun readPositionsMailbox(context: Context): String? {
+        if (context.packageName == MODULE_PACKAGE) return null
+        return try {
+            CrossPkgMailbox.read(context.packageName, GameMirror.POSITIONS_MAILBOX_FILE)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 清游戏数据后恢复：模块进程已把镜像里的位置信箱回填到游戏媒体目录，
+     * 这里在游戏启动读取配置时把它合并进游戏本地 externalFilesDir 的配置文件
+     * （本地缺的 position 键用信箱补），保证后续 saveOverlayPosition 不回丢旧位置。
+     */
+    private fun restorePositionsFromMailbox(context: Context) {
+        if (context.packageName == MODULE_PACKAGE) return
+        val mb = readPositionsMailbox(context) ?: return
+        try {
+            val mbObj = JSONObject(mb)
+            if (mbObj.length() == 0) return
+            val file = getConfigFile(context)
+            val json = if (file.exists()) {
+                try { JSONObject(file.readText()) } catch (_: Throwable) { JSONObject() }
+            } else JSONObject()
+            var changed = false
+            for (key in POSITION_KEYS) {
+                if (!json.has(key) && mbObj.has(key)) {
+                    json.put(key, mbObj[key])
+                    changed = true
+                }
+            }
+            if (changed) {
+                file.parentFile?.mkdirs()
+                file.writeText(json.toString(2))
+                Logger.i(TAG, "positions restored from mailbox into local config")
+            }
+        } catch (e: Throwable) {
+            Logger.w(TAG, "restorePositionsFromMailbox failed: ${e.message}")
+        }
+    }
+
+    /** 游戏本地 externalFilesDir 配置 JSON，并用媒体目录位置信箱补缺失的 position 键。 */
+    fun localConfigJsonWithMailboxPositions(context: Context): String? {
+        val dir = context.getExternalFilesDir(null)
+        val local = if (dir != null) {
+            val file = File(dir, FILE_NAME)
+            if (file.exists()) {
+                try { file.readText() } catch (_: Throwable) { null }
+            } else null
+        } else null
+        val mb = readPositionsMailbox(context) ?: return local
+        return try {
+            val mbObj = JSONObject(mb)
+            val base = if (local != null) JSONObject(local) else JSONObject()
+            for (key in POSITION_KEYS) {
+                if (!base.has(key) && mbObj.has(key)) base.put(key, mbObj[key])
+            }
+            base.toString()
+        } catch (_: Throwable) {
+            local
         }
     }
 
@@ -1253,6 +1488,9 @@ object ModConfig {
 
         val providerJson = fetchProvider()
         val mailboxJson = fetchMailbox()
+        // 清游戏数据后：游戏媒体目录的位置信箱已由模块进程回填，这里先把缺失的
+        // position 键合并回游戏本地 externalFilesDir 配置（仅游戏进程生效）。
+        restorePositionsFromMailbox(context)
         val localJson = fetchLocal()
 
         val providerTs = savedAt(providerJson)
@@ -1281,11 +1519,17 @@ object ModConfig {
                 mailboxJson -> "mailbox"
                 else -> "local file"
             } + " (ts: provider=$providerTs mailbox=$mailboxTs local=$localTs)"
-            val settings = fromJson(mergePositionFromLocalPublic(bestJson, localJson))
+            val settings = fromJson(mergePositionFromLocalPublic(bestJson, localConfigJsonWithMailboxPositions(context)))
             Logger.i(TAG, "Config via freshness arbitration, winner=$winner pedalMode=${settings.pedalMode}")
             return settings
         }
 
+        val localWithPositions = localConfigJsonWithMailboxPositions(context)
+        if (localWithPositions != null) {
+            val settings = fromJson(localWithPositions)
+            Logger.i(TAG, "No upstream config; using local config + mailbox positions")
+            return settings
+        }
         Logger.i(TAG, "No config (provider+mailbox+local all empty), using defaults")
         return defaultSettings()
     }
@@ -1338,6 +1582,20 @@ object ModConfig {
                 absPressure = absPressure,
                 enableMusicReplace = j.optBoolean(KEY_ENABLE_MUSIC_REPLACE, Defaults.ENABLE_MUSIC_REPLACE),
                 enableV10Sound = j.optBoolean(KEY_ENABLE_V10_SOUND, Defaults.ENABLE_V10_SOUND),
+                renderResolutionMode = RenderResolutionMode.from(
+                    j.optString(KEY_RENDER_RESOLUTION_MODE, Defaults.RENDER_RESOLUTION_MODE.value)
+                ),
+                renderResolutionPercent = j.optInt(
+                    KEY_RENDER_RESOLUTION_PERCENT,
+                    Defaults.RENDER_RESOLUTION_PERCENT
+                ).coerceIn(RENDER_RESOLUTION_MIN_PERCENT, RENDER_RESOLUTION_MAX_PERCENT),
+                hardwareAaMode = HardwareAaMode.from(
+                    j.optString(KEY_HARDWARE_AA_MODE, Defaults.HARDWARE_AA_MODE.value)
+                ),
+                hidePhotoModeLogo = j.optBoolean(
+                    KEY_HIDE_PHOTO_MODE_LOGO,
+                    Defaults.HIDE_PHOTO_MODE_LOGO
+                ),
                 hideGamePedals = j.optBoolean(KEY_HIDE_GAME_PEDALS, Defaults.HIDE_GAME_PEDALS),
                 enableTcAbsIndicator = j.optBoolean(KEY_ENABLE_TC_ABS_INDICATOR, Defaults.ENABLE_TC_ABS_INDICATOR),
                 slipFeedbackMode = SlipFeedbackMode.from(j.optString(KEY_SLIP_FEEDBACK_MODE, Defaults.SLIP_FEEDBACK_MODE.value)),
@@ -1376,15 +1634,23 @@ object ModConfig {
 
     /**
      * One-way migration: if the new `pedal_mode` key is present, use it.
-     * Otherwise derive from the legacy `enable_control_replacement` bool:
+     * Otherwise if the legacy `enable_control_replacement` key is explicitly present,
+     * derive from it:
      *   true  -> SINGLE (the legacy single-view default)
      *   false -> OFF
+     * If neither key is present (e.g. a partial local JSON written solely by
+     * `saveOverlayPosition` before the user ever saved settings in ConfigActivity),
+     * keep the current default (`Defaults.PEDAL_MODE`, i.e. DUAL) instead of
+     * silently downgrading to legacy SINGLE.
      */
     private fun migratePedalMode(json: JSONObject): PedalMode {
         val explicit = json.optString(KEY_PEDAL_MODE, "")
         if (explicit.isNotEmpty()) return PedalMode.from(explicit)
-        return if (json.optBoolean(KEY_LEGACY_ENABLE_CONTROL_REPLACEMENT, true)) PedalMode.SINGLE
-        else PedalMode.OFF
+        if (json.has(KEY_LEGACY_ENABLE_CONTROL_REPLACEMENT)) {
+            return if (json.optBoolean(KEY_LEGACY_ENABLE_CONTROL_REPLACEMENT, true)) PedalMode.SINGLE
+            else PedalMode.OFF
+        }
+        return Defaults.PEDAL_MODE
     }
 
     /**
@@ -1571,6 +1837,10 @@ object ModConfig {
             absPressure = Defaults.ABS_PRESSURE,
             enableMusicReplace = Defaults.ENABLE_MUSIC_REPLACE,
             enableV10Sound = Defaults.ENABLE_V10_SOUND,
+            renderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
+            renderResolutionPercent = Defaults.RENDER_RESOLUTION_PERCENT,
+            hardwareAaMode = Defaults.HARDWARE_AA_MODE,
+            hidePhotoModeLogo = Defaults.HIDE_PHOTO_MODE_LOGO,
             hideGamePedals = Defaults.HIDE_GAME_PEDALS,
             enableTcAbsIndicator = Defaults.ENABLE_TC_ABS_INDICATOR,
             slipFeedbackMode = Defaults.SLIP_FEEDBACK_MODE,
@@ -1635,6 +1905,10 @@ object ModConfig {
         val absPressure: Float = Defaults.ABS_PRESSURE,
         val enableMusicReplace: Boolean = Defaults.ENABLE_MUSIC_REPLACE,
         val enableV10Sound: Boolean = Defaults.ENABLE_V10_SOUND,
+        val renderResolutionMode: RenderResolutionMode = Defaults.RENDER_RESOLUTION_MODE,
+        val renderResolutionPercent: Int = Defaults.RENDER_RESOLUTION_PERCENT,
+        val hardwareAaMode: HardwareAaMode = Defaults.HARDWARE_AA_MODE,
+        val hidePhotoModeLogo: Boolean = Defaults.HIDE_PHOTO_MODE_LOGO,
         val hideGamePedals: Boolean = Defaults.HIDE_GAME_PEDALS,
         val pedalDeadzone: Float,
         val pedalTransition: Float,

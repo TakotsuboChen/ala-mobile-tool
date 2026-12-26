@@ -585,18 +585,11 @@ class AlaMobileModule : XposedModule() {
         // 生效（`setHidePedalsEnabled=false`），随后 15s 块用旧快照调
         // `initHidePedals(true)` 把它盖回 true，用户看到的就是"关了还是隐藏"。
         //
-        // ⚠️ enableUnlock 兜底：settings==null（context 还没可用，NPatch 下
-        // onPackageReady 早期常 context=null）时默认 true，不默认 false。
-        // 根因：NPatch 启动慢，context 要 15s 才可用，但 BillingManager.Awake()
-        // 在 ~2s 触发。如果默认 false，早期 unlock hooks 被跳过，hook_awake
-        // 赶不上 Awake，native 主动注入 OnAlreadyOwned 的窗口被错过。vivo 等
-        // 设备上游戏不主动调 Java checkOwned，只有 native 主动注入能解锁——
-        // 错过 Awake = 解锁失败。
-        // 配套 ModConfig.readFromTargetProcess 的 remoteJson==null fallback（强制
-        // enableUnlock=true），两条路径一致：配置读不到时默认开 unlock。
-        // 用户若真不想解锁，关掉开关 + 游戏在跑时改配置让广播写 local 即可覆盖
-        // （广播路径 settings 非空，enableUnlock 按用户值走）。
-        val enableUnlock = settings?.enableUnlock ?: true
+        // ⚠️ enableUnlock：引用 ModConfig.DEFAULT_ENABLE_UNLOCK 单一事实源（2026-12-26 起
+        // 默认开启；若用户显式关闭则严格遵循配置）。
+        // 同步到 BillingHook.unlockEnabled，使 Java 辅助路径受同一开关门控。
+        val enableUnlock = settings?.enableUnlock ?: ModConfig.DEFAULT_ENABLE_UNLOCK
+        BillingHook.unlockEnabled = enableUnlock
         // V10 引擎声浪开关：早期路径 ~2s 的开场动画就要用，必须在此派生。
         // 兜底取 public 默认常量（与 Defaults 单一事实源，见 ModConfig）。
         val enableV10Sound = settings?.enableV10Sound ?: ModConfig.DEFAULT_ENABLE_V10_SOUND
@@ -612,6 +605,12 @@ class AlaMobileModule : XposedModule() {
         // 早期安装 + 装好后主动补设一次（见 fps_unlock_hook.c）覆盖零窗口。
         val enableForce120Fps = settings?.enableForce120Fps
             ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
+        val hardwareAaModeEarly = settings?.hardwareAaMode
+            ?: ModConfig.DEFAULT_HARDWARE_AA_MODE
+        val renderResPctEarly = if (settings != null) {
+            ModConfig.effectiveRenderResolutionPct(settings.renderResolutionMode, settings.renderResolutionPercent)
+        } else 0
+        val hidePhotoModeLogoEarly = settings?.hidePhotoModeLogo ?: ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
 
         // forceLoad + initUnlock（deferred 后同步执行，ShadowHook 已 init）
         // 启动门控：激活时跳过早期 unlock/intro hooks。登录门控（evaluateLoginGate
@@ -668,6 +667,9 @@ class AlaMobileModule : XposedModule() {
                         enableV10Sound = enableV10Sound,
                         enableMusicReplaceEarly = enableMusicReplaceEarly,
                         enableForce120Fps = enableForce120Fps,
+                        hardwareAaModeEarly = hardwareAaModeEarly,
+                        renderResPctEarly = renderResPctEarly,
+                        hidePhotoModeLogoEarly = hidePhotoModeLogoEarly,
                         mainHandler = mainHandler,
                     )
                     return
@@ -690,6 +692,9 @@ class AlaMobileModule : XposedModule() {
         enableV10Sound: Boolean,
         enableMusicReplaceEarly: Boolean,
         enableForce120Fps: Boolean,
+        hardwareAaModeEarly: ModConfig.HardwareAaMode,
+        renderResPctEarly: Int,
+        hidePhotoModeLogoEarly: Boolean,
         mainHandler: Handler,
     ) {
         // ★ 最高优先级：第一个装 initIntro（IntroLogoManager.Start() 是游戏冷启最早触发的 C# 方法；
@@ -707,6 +712,8 @@ class AlaMobileModule : XposedModule() {
                     audioSourceSetVolumeReal = tools.alamobile.mod.offsets.OffsetTable.AUDIO_SOURCE_SET_VOLUME_REAL
                 )
                 logX(Log.INFO, TAG, "Early intro hooks installed (deferred, v10=$enableV10Sound, nativeAvail=${NativeBridge.isAvailable})")
+                val unityLogReady = NativeBridge.initUnityLogHookSafe()
+                logX(Log.INFO, TAG, "Early unity-log hook installed (ready=$unityLogReady)")
             } else {
                 logX(Log.ERROR, TAG, "Early intro: NativeBridge not available after forceLoad")
             }
@@ -758,6 +765,10 @@ class AlaMobileModule : XposedModule() {
             if (NativeBridge.isAvailable) {
                 NativeBridge.initFpsUnlockSafe(enableForce120Fps)
                 logX(Log.INFO, TAG, "Early fps-unlock hooks installed (force120=$enableForce120Fps)")
+                val resReady = NativeBridge.initRenderResolutionSafe(renderResPctEarly, hidePhotoModeLogoEarly)
+                logX(Log.INFO, TAG, "Early render-resolution hooks installed (ready=$resReady, resPct=$renderResPctEarly, hidePhotoLogo=$hidePhotoModeLogoEarly)")
+                val aaReady = NativeBridge.initHardwareAaSafe(getAppContext(), hardwareAaModeEarly)
+                logX(Log.INFO, TAG, "Early hardware-AA hooks installed (ready=$aaReady, mode=$hardwareAaModeEarly)")
             } else {
                 logX(Log.ERROR, TAG, "Early fps-unlock: NativeBridge not available after forceLoad")
             }
@@ -782,6 +793,10 @@ class AlaMobileModule : XposedModule() {
                 }
                 val liveryReady = NativeBridge.initLiveriesSafe(mediaDir)
                 logX(Log.INFO, TAG, "Early livery hooks installed (ready=$liveryReady, dir=$mediaDir)")
+                val raceLenReady = NativeBridge.initRaceLengthSafe()
+                logX(Log.INFO, TAG, "Early race-length 1-lap hooks installed (ready=$raceLenReady)")
+                val settingsDefaultsReady = NativeBridge.initSettingsDefaultsSafe()
+                logX(Log.INFO, TAG, "Early settings-defaults hooks installed (ready=$settingsDefaultsReady)")
             } else {
                 logX(Log.ERROR, TAG, "Early livery hooks: NativeBridge not available after forceLoad")
             }
@@ -947,8 +962,16 @@ class AlaMobileModule : XposedModule() {
         val enableUnlockSteerAngle = liveSettings?.enableUnlockSteerAngle ?: false
         val enableForce120Fps = liveSettings?.enableForce120Fps
             ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
+        val hardwareAaMode = liveSettings?.hardwareAaMode
+            ?: ModConfig.DEFAULT_HARDWARE_AA_MODE
+        val renderResPct = if (liveSettings != null) {
+            ModConfig.effectiveRenderResolutionPct(liveSettings.renderResolutionMode, liveSettings.renderResolutionPercent)
+        } else 0
+        val hidePhotoModeLogo = liveSettings?.hidePhotoModeLogo ?: ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
         val enableManualShift = liveSettings?.enableManualShift ?: false
         val disableAutoGear = enableManualShift
+        val liveEnableUnlock = liveSettings?.enableUnlock ?: enableUnlock
+        BillingHook.unlockEnabled = liveEnableUnlock
         val enableTc = liveSettings?.enableTc ?: true
         val enableAbs = liveSettings?.enableAbs ?: true
         val (tcMix, tcEps, tcMinspd) = if (liveSettings != null) {
@@ -988,7 +1011,7 @@ class AlaMobileModule : XposedModule() {
                         enableControlReplacement = enableControlReplacement,
                         enableAutoDRS = enableAutoDrs,
                         disableAutoGear = disableAutoGear,
-                        enableUnlock = enableUnlock,
+                        enableUnlock = liveEnableUnlock,
                         enableTc = enableTc,
                         enableAbs = enableAbs
                     )
@@ -1049,6 +1072,23 @@ class AlaMobileModule : XposedModule() {
                         logX(Log.INFO, TAG, "setForce120Fps $enableForce120Fps")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setForce120Fps failed: ${e.message}")
+                    }
+                    // 渲染分辨率覆盖 & 去除照相模式 Logo：早期路径已安装 hook，主初始化兜底安装并同步最新配置。
+                    try {
+                        NativeBridge.initRenderResolutionSafe(renderResPct, hidePhotoModeLogo)
+                        NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
+                        NativeBridge.setHidePhotoModeLogoSafe(hidePhotoModeLogo)
+                        logX(Log.INFO, TAG, "setRenderResolutionOverride=$renderResPct% hidePhotoLogo=$hidePhotoModeLogo | res_diag: ${NativeBridge.getRenderResolutionDiagStatusSafe()}")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "setRenderResolutionOverride failed: ${e.message}")
+                    }
+                    // 抗锯齿覆盖（DirectTAA / SMAA / MSAA）：早期路径已安装 hook，主初始化兜底安装并同步最新配置。
+                    try {
+                        NativeBridge.initHardwareAaSafe(ctx, hardwareAaMode)
+                        NativeBridge.setHardwareAaModeSafe(hardwareAaMode)
+                        logX(Log.INFO, TAG, "setHardwareAaMode $hardwareAaMode | aa_diag: ${NativeBridge.getAaDiagStatusSafe()}")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "setHardwareAaMode failed: ${e.message}")
                     }
                     // ABS 档位下发：同 TC 模式（init 兜底为不覆写/不缩放，这里补用户档位）。
                     try {
@@ -1152,10 +1192,13 @@ class AlaMobileModule : XposedModule() {
                     val hasForceUnlockOffsets =
                         OffsetTable.BILLING_MANAGER_GET_INSTANCE != 0L &&
                             OffsetTable.BILLING_MANAGER_SET_UNLOCKED != 0L
-                    if (enableUnlock && hasForceUnlockOffsets) {
+                    if (liveEnableUnlock && hasForceUnlockOffsets) {
                         val unlocked = NativeBridge.forceUnlockNow()
+                        if (unlocked) {
+                            ConfigReceiver.markUnlockApplied()
+                        }
                         logX(Log.INFO, TAG, "15s delay: forceUnlockNow returned $unlocked")
-                    } else if (enableUnlock) {
+                    } else if (liveEnableUnlock) {
                         logX(Log.WARN, TAG, "15s delay: billing offsets unset for 200155, skipping forceUnlockNow")
                     } else {
                         logX(Log.INFO, TAG, "15s delay: enableUnlock=false, skipping forceUnlockNow")
@@ -1193,6 +1236,8 @@ class AlaMobileModule : XposedModule() {
                             val mediaDir = Logger.gameMediaDir(ctx).absolutePath
                             NativeBridge.initLiveriesSafe(mediaDir)
                             NativeBridge.refreshLiveriesSafe(mediaDir)
+                            NativeBridge.initRaceLengthSafe()
+                            NativeBridge.initSettingsDefaultsSafe()
                             logX(Log.INFO, TAG, "Livery mediaDir synced: $mediaDir")
                         } catch (e: Throwable) {
                             logX(Log.WARN, TAG, "Livery mediaDir sync failed: ${e.message}")

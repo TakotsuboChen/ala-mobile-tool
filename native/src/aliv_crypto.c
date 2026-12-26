@@ -387,8 +387,13 @@ bool aliv_decrypt_container(
     aliv_secure_zero(s_tag, sizeof(s_tag));
     aliv_secure_zero(ghash, sizeof(ghash));
 
+    // 服务端 Livery 处理链支持将 PNG 或 JPEG 原样/压缩后加密封入 ALIV1 容器；
+    // 放行两种魔数（下游 AImageDecoder 与 Unity ImageConversion.LoadImage 均原生支持 PNG/JPEG）。
     static const uint8_t png_sig[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-    if (memcmp(plain, png_sig, sizeof(png_sig)) != 0) {
+    static const uint8_t jpg_sig[3] = {0xFF, 0xD8, 0xFF};
+    bool is_png = (ct_len >= sizeof(png_sig) && memcmp(plain, png_sig, sizeof(png_sig)) == 0);
+    bool is_jpg = (ct_len >= sizeof(jpg_sig) && memcmp(plain, jpg_sig, sizeof(jpg_sig)) == 0);
+    if (!is_png && !is_jpg) {
         aliv_secure_zero(plain, ct_len);
         free(plain);
         return false;

@@ -58,10 +58,14 @@ sealed interface Route : NavKey, Parcelable {
     @Serializable
     data object About : Route
 
-    // ── 配置页 Hub 的四个二级页（配置首页拆成四张入口卡片）──
+    // ── 配置页 Hub 的二级页（配置首页六张入口卡片）──
     @Parcelize
     @Serializable
-    data object ConfigureNativeFeatures : Route
+    data object ConfigureGeneral : Route
+
+    @Parcelize
+    @Serializable
+    data object ConfigureControls : Route
 
     @Parcelize
     @Serializable

@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -1507,6 +1508,7 @@ fun LiveryCompactSlotDropdown(
 @Composable
 fun LiveryDynamicSlotGridCard(
     slotTypes: List<String>,
+    rowOverlay: (@Composable BoxScope.(rowSlots: List<String>, slotColumns: Int) -> Unit)? = null,
     cellContent: @Composable (slotType: String, modifier: Modifier) -> Unit,
 ) {
     val slotColumns = if (isTabletContainer()) 4 else 2
@@ -1519,19 +1521,22 @@ fun LiveryDynamicSlotGridCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             rows.forEach { rowSlots ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    rowSlots.forEach { slotType ->
-                        cellContent(slotType, Modifier.weight(1f))
-                    }
-                    val trailingEmpty = slotColumns - rowSlots.size
-                    if (trailingEmpty > 0) {
-                        repeat(trailingEmpty) {
-                            Spacer(Modifier.weight(1f))
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowSlots.forEach { slotType ->
+                            cellContent(slotType, Modifier.weight(1f))
+                        }
+                        val trailingEmpty = slotColumns - rowSlots.size
+                        if (trailingEmpty > 0) {
+                            repeat(trailingEmpty) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
+                    rowOverlay?.invoke(this, rowSlots, slotColumns)
                 }
             }
         }
@@ -1561,7 +1566,11 @@ fun LiveryPreviewSlotGridCell(
     compareFinishMatte: Int? = null,
     enableLongPressCompare: Boolean = false,
     driverName: String = "",
+    compareDriverName: String? = null,
+    titleSubtitle: String? = null,
+    reserveTitleSubtitleSpace: Boolean = false,
     subtitle: String? = null,
+    changeDetails: List<String> = emptyList(),
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1630,21 +1639,60 @@ fun LiveryPreviewSlotGridCell(
     val displayBadge = if (showOld) "原图对比" else changeBadge
     val displayBadgeBg = if (showOld) Color.Black.copy(alpha = 0.72f) else changeBadgeColor.copy(alpha = 0.90f)
 
-    val slotDisplayText = LiveryConstants.slotDisplayLabel(slotType, driverName)
+    val displayDriverName = if (showOld && compareDriverName != null) compareDriverName else driverName
+    val slotDisplayText = LiveryConstants.slotDisplayLabel(slotType, displayDriverName)
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = slotDisplayText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (!titleSubtitle.isNullOrBlank() || reserveTitleSubtitleSpace) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = slotDisplayText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!titleSubtitle.isNullOrBlank()) {
+                        Text(
+                            text = titleSubtitle,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            color = colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = slotDisplayText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1703,7 +1751,7 @@ fun LiveryPreviewSlotGridCell(
             }
 
             if (slotType == LiveryConstants.SLOT_LIVERY && displayHasContent) {
-                val finishBadge = "${if (displayMetallic == 1) "金属" else "实色"}/${if (displayMatte == 1) "哑光" else "亮面"}"
+                val finishBadge = LiveryConstants.finishDisplayLabel(displayMetallic, displayMatte)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -1720,16 +1768,30 @@ fun LiveryPreviewSlotGridCell(
                 }
             }
         }
-        if (!subtitle.isNullOrBlank()) {
-            Text(
-                text = subtitle,
-                fontSize = 11.sp,
-                color = colorScheme.primary,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        val effectiveDetails = buildList {
+            if (!subtitle.isNullOrBlank()) add(subtitle)
+            changeDetails.forEach { line ->
+                if (line.isNotBlank() && line !in this) add(line)
+            }
+        }
+        if (effectiveDetails.isNotEmpty()) {
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                effectiveDetails.forEach { line ->
+                    Text(
+                        text = line,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }

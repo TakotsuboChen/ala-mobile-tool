@@ -14,16 +14,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -52,6 +55,8 @@ import androidx.compose.material.icons.rounded.BorderOuter
 import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.runtime.Composable
@@ -91,10 +96,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import tools.alamobile.mod.config.ModConfig
 import tools.alamobile.mod.ui.MarkdownText
 import tools.alamobile.mod.ui.FrameRateIcon
+import tools.alamobile.mod.ui.JoystickIcon
 import tools.alamobile.mod.ui.MiscIcon
-import tools.alamobile.mod.ui.NativeFeatureIcon
 import tools.alamobile.mod.ui.OverlayIcon
 import tools.alamobile.mod.ui.ResponseCurveIcon
+import tools.alamobile.mod.ui.SteeringWheelIcon
+import tools.alamobile.mod.ui.ToggleSettingsIcon
 import tools.alamobile.mod.ui.navigation3.LocalNavigator
 import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
@@ -110,6 +117,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
@@ -178,45 +186,31 @@ fun ConfigurePagerMiuix(
                 overscrollEffect = null,
             ) {
                 item {
+                    val hubEntries = listOf(
+                        ConfigureHubEntry(ToggleSettingsIcon, "常规") { navigator.push(Route.ConfigureGeneral) },
+                        ConfigureHubEntry(OverlayIcon, "叠加层") { navigator.push(Route.ConfigureOverlay) },
+                        ConfigureHubEntry(JoystickIcon, "操控") { navigator.push(Route.ConfigureControls) },
+                        ConfigureHubEntry(Icons.Rounded.CenterFocusStrong, "自定义视角") {
+                            context.startActivity(android.content.Intent(
+                                context, tools.alamobile.mod.camera.CameraActivity::class.java,
+                            ))
+                        },
+                        ConfigureHubEntry(ResponseCurveIcon, "响应曲线") { navigator.push(Route.ConfigureCurves) },
+                        ConfigureHubEntry(Icons.Rounded.Palette, "涂装", liveryBadges.totalMine) { navigator.push(Route.Livery) },
+                        ConfigureHubEntry(MiscIcon, "杂项") { navigator.push(Route.ConfigureMisc) },
+                    )
                     Column(
                         modifier = Modifier.padding(vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ConfigureHubCard(
-                            icon = NativeFeatureIcon,
-                            title = "原生特性控制",
-                            onClick = { navigator.push(Route.ConfigureNativeFeatures) },
-                        )
-                        ConfigureHubCard(
-                            icon = OverlayIcon,
-                            title = "Overlay 控件",
-                            onClick = { navigator.push(Route.ConfigureOverlay) },
-                        )
-                        ConfigureHubCard(
-                            icon = Icons.Rounded.CenterFocusStrong,
-                            title = "自定义视角",
-                            onClick = {
-                                context.startActivity(android.content.Intent(
-                                    context, tools.alamobile.mod.camera.CameraActivity::class.java,
-                                ))
-                            },
-                        )
-                        ConfigureHubCard(
-                            icon = ResponseCurveIcon,
-                            title = "响应曲线",
-                            onClick = { navigator.push(Route.ConfigureCurves) },
-                        )
-                        ConfigureHubCard(
-                            icon = Icons.Rounded.Palette,
-                            title = "涂装",
-                            badgeCount = liveryBadges.totalMine,
-                            onClick = { navigator.push(Route.Livery) },
-                        )
-                        ConfigureHubCard(
-                            icon = MiscIcon,
-                            title = "杂项",
-                            onClick = { navigator.push(Route.ConfigureMisc) },
-                        )
+                        hubEntries.forEach { entry ->
+                            ConfigureHubCard(
+                                icon = entry.icon,
+                                title = entry.title,
+                                badgeCount = entry.badgeCount,
+                                onClick = entry.onClick,
+                            )
+                        }
                     }
                 }
             }
@@ -232,7 +226,14 @@ fun ConfigurePagerMiuix(
  */
 private val CONFIGURE_HUB_CARD_MIN_HEIGHT = 72.dp
 
-/** Hub 入口卡片：Card 包裹的 ArrowPreference（标题 + 图标 + 右侧箭头 + 点击）。 */
+private data class ConfigureHubEntry(
+    val icon: ImageVector,
+    val title: String,
+    val badgeCount: Int = 0,
+    val onClick: () -> Unit,
+)
+
+/** Hub 入口卡片：Card 包裹的 ArrowPreference（标题 + 图标 + 右侧箭头 + 点击），单列列表形式。 */
 @Composable
 private fun ConfigureHubCard(
     icon: ImageVector,
@@ -263,7 +264,7 @@ private fun ConfigureHubCard(
 }
 
 /**
- * 四个配置二级页共用的骨架：TopAppBar（标题 + 返回箭头）+ 毛玻璃 + LazyColumn。
+ * 配置二级页共用的骨架：TopAppBar（标题 + 返回箭头）+ 毛玻璃 + LazyColumn。
  *
  * 与 Hub 页外壳一致（同 12dp 页边距 / 12dp 卡间距 / 同 blur backdrop / 同边到边
  * inset 处理），差别只有：标题可变、多一个返回箭头、内容由调用方传入。
@@ -272,6 +273,7 @@ private fun ConfigureHubCard(
 private fun ConfigureSubPageScaffold(
     title: String,
     bottomInnerPadding: Dp,
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(12.dp),
     content: @Composable () -> Unit,
 ) {
     val navigator = LocalNavigator.current
@@ -314,7 +316,7 @@ private fun ConfigureSubPageScaffold(
                 item {
                     Column(
                         modifier = Modifier.padding(vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = verticalArrangement
                     ) {
                         content()
                     }
@@ -324,27 +326,47 @@ private fun ConfigureSubPageScaffold(
     }
 }
 
-// ── 二级页 1：原生特性控制 ──
+// ── 二级页 1：常规（解锁 / 界面 / 图形 / 辅助 四个分组）──
+
+/** 二级页分组小标题（miuix SmallTitle）；上远下近由各元素自身 padding 表达，不用 spacedBy。 */
+@Composable
+private fun ConfigureGroupTitle(text: String) {
+    SmallTitle(
+        text = text,
+        textColor = colorScheme.onBackground.copy(alpha = 0.6f),
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
 
 @Composable
-fun ConfigureNativeFeaturesScreen(
+fun ConfigureGeneralScreen(
     uiState: ConfigUiState,
     actions: ConfigViewModel,
     bottomInnerPadding: Dp,
 ) {
-    // ABS 自定义切换警示弹窗：每次从默认切到自定义时弹（不是只弹首次）。
-    var showAbsWarnDialog by remember { mutableStateOf(false) }
     // 强制全局 120 FPS 锁帧说明弹窗：每次从「关」切到「开」时立即生效并弹（同下）。
     var showForce120FpsWarnDialog by remember { mutableStateOf(false) }
-    // 解除转向限制警示弹窗：每次从「关」切到「开」时弹（不是只弹首次）。
-    // 语义 = **立即开启 + 仅告知**（用户 2026-10-25 定案）：开关先落库、功能
-    // 已生效，弹窗只是把「为什么会觉得车变得不一样」讲清楚，不给「取消」。
-    // 与 ABS 警示同模式（单按钮「我已了解」），但正文长得多 ⇒ 走 MarkdownText
-    // + 阅读门控（见页面末尾的弹窗实现）。
-    var showSteerUnlockWarnDialog by remember { mutableStateOf(false) }
+    // DirectTAA v1 实验性抗锯齿开启确认弹窗：从其他档位切到 DirectTAA v1 时弹，点确认后才生效。
+    var showDirectTaaWarnDialog by remember { mutableStateOf(false) }
 
-    ConfigureSubPageScaffold("原生特性控制", bottomInnerPadding) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+    // 物理横屏原生分辨率（宽 × 高），与游戏侧 Display.main.systemWidth/Height 对齐。
+    val generalContext = androidx.compose.ui.platform.LocalContext.current
+    val (nativeScreenW, nativeScreenH) = remember(generalContext) {
+        val wm = generalContext.getSystemService(android.view.WindowManager::class.java)
+        val bounds = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && wm != null) {
+            wm.maximumWindowMetrics.bounds
+        } else {
+            val dm = generalContext.resources.displayMetrics
+            android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        }
+        val w = maxOf(bounds.width(), bounds.height()).coerceAtLeast(640)
+        val h = minOf(bounds.width(), bounds.height()).coerceAtLeast(360)
+        Pair(w, h)
+    }
+
+    ConfigureSubPageScaffold("常规", bottomInnerPadding, verticalArrangement = Arrangement.Top) {
+        ConfigureGroupTitle("解锁")
+        Card(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             SwitchPreference(
                 title = "解锁付费内容",
                 summary = "强制解锁 DLC 和 IAP",
@@ -359,6 +381,28 @@ fun ConfigureNativeFeaturesScreen(
                 checked = uiState.enableUnlock,
                 onCheckedChange = actions::setEnableUnlock
             )
+        }
+
+        ConfigureGroupTitle("界面")
+        Card(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            SwitchPreference(
+                title = "隐藏油门和刹车按键",
+                summary = "隐藏原生油门和刹车，保留离合",
+                startAction = {
+                    Icon(
+                        Icons.Rounded.VisibilityOff,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                checked = uiState.hideGamePedals,
+                onCheckedChange = actions::setHideGamePedals
+            )
+        }
+
+        ConfigureGroupTitle("图形")
+        Card(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             // 强制全局 120 FPS：移动端设置页「画面 → 帧率」只有 30 / 60 两项，
             // 玩家够不到 120（引擎本身支持三档，120 那一支只存在于 PC 版画布）。
             // 开启后模块 hook Application.set_targetFrameRate，把入参 30/60 改写
@@ -386,20 +430,94 @@ fun ConfigureNativeFeaturesScreen(
                     actions.setEnableForce120Fps(on)
                 }
             )
-            SwitchPreference(
-                title = "隐藏油门和刹车按键",
-                summary = "隐藏原生油门和刹车，保留离合",
+            AnimatedVisibility(
+                visible = uiState.renderResolutionMode == ModConfig.RenderResolutionMode.CUSTOM,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                top.yukonga.miuix.kmp.basic.HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            OverlayDropdownPreference(
+                title = "覆盖渲染分辨率",
+                summary = "覆写游戏渲染分辨率，支持突破原生 80% 上限",
+                items = ModConfig.RenderResolutionMode.entries.map {
+                    renderResolutionModeName(it)
+                },
                 startAction = {
                     Icon(
-                        Icons.Rounded.VisibilityOff,
+                        Icons.Rounded.AspectRatio,
                         modifier = Modifier.padding(end = 6.dp),
                         contentDescription = null,
                         tint = colorScheme.onBackground
                     )
                 },
-                checked = uiState.hideGamePedals,
-                onCheckedChange = actions::setHideGamePedals
+                selectedIndex = ModConfig.RenderResolutionMode.entries.indexOf(
+                    uiState.renderResolutionMode
+                ),
+                onSelectedIndexChange = { index ->
+                    actions.setRenderResolutionMode(
+                        ModConfig.RenderResolutionMode.entries[index]
+                    )
+                },
             )
+            AnimatedVisibility(
+                visible = uiState.renderResolutionMode == ModConfig.RenderResolutionMode.CUSTOM,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    SliderPreference(
+                        title = "分辨率",
+                        value = uiState.renderResolutionPercent.toFloat(),
+                        onValueChange = { v ->
+                            actions.setRenderResolutionPercent(v.roundToInt())
+                        },
+                        valueRange = ModConfig.RENDER_RESOLUTION_MIN_PERCENT.toFloat()..ModConfig.RENDER_RESOLUTION_MAX_PERCENT.toFloat(),
+                        displayFormat = { v ->
+                            val pct = v.roundToInt()
+                            val rw = ((nativeScreenW * pct / 100.0).roundToInt()) and -2
+                            val rh = ((nativeScreenH * pct / 100.0).roundToInt()) and -2
+                            "$pct% ($rw × $rh)"
+                        },
+                        icon = Icons.Rounded.Tune
+                    )
+                    top.yukonga.miuix.kmp.basic.HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+            OverlayDropdownPreference(
+                title = "覆盖抗锯齿（实验性）",
+                summary = "替换游戏原生的软件抗锯齿",
+                items = ModConfig.HardwareAaMode.entries.map {
+                    hardwareAaModeName(it)
+                },
+                startAction = {
+                    Icon(
+                        tools.alamobile.mod.ui.AntiAliasingIcon,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                selectedIndex = ModConfig.HardwareAaMode.entries.indexOf(
+                    uiState.hardwareAaMode
+                ),
+                onSelectedIndexChange = { index ->
+                    val target = ModConfig.HardwareAaMode.entries[index]
+                    if (target == ModConfig.HardwareAaMode.TAA && uiState.hardwareAaMode != ModConfig.HardwareAaMode.TAA) {
+                        showDirectTaaWarnDialog = true
+                    } else {
+                        actions.setHardwareAaMode(target)
+                    }
+                },
+            )
+        }
+
+        ConfigureGroupTitle("辅助")
+        Card(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             SwitchPreference(
                 title = "自动 DRS 与 AA",
                 summary = "在规定的区域自动打开减阻系统与主动空力套件",
@@ -442,6 +560,79 @@ fun ConfigureNativeFeaturesScreen(
                 checked = uiState.enableProtectNextLap,
                 onCheckedChange = actions::setEnableProtectNextLap
             )
+        }
+    }
+
+    // 强制全局 120 FPS 锁帧说明（每次从「关」切到「开」时立即生效并弹出）：
+    // 告知部分机型锁 60 帧为系统调度所致，并给出已知 ColorOS 应用增强服务排查路径。
+    NativeFeatureNoticeDialog(
+        show = showForce120FpsWarnDialog,
+        title = "⚠️部分机型锁帧说明",
+        text = "部分机型仍然会锁 60 帧，这是系统调度所致，并非模块问题。" +
+            "目前已知 OPPO/一加的 ColorOS 系统可通过关闭「系统与更新 - 增强服务 - 应用增强服务」" +
+            "解除锁帧（不保证 100% 成功，已有失败案例），其他机型若存在锁帧情况请自行排查解决。",
+        onDismiss = { showForce120FpsWarnDialog = false },
+    )
+
+    // DirectTAA v1 实验性抗锯齿确认弹窗：标题居中，正文左对齐可滚动，确认后才切换。
+    OverlayDialog(
+        show = showDirectTaaWarnDialog,
+        title = "⚠️ DirectTAA v1 说明",
+        onDismissRequest = { showDirectTaaWarnDialog = false },
+        onDismissFinished = { },
+        content = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                MarkdownText(
+                    markdown = DIRECT_TAA_V1_WARN_MARKDOWN,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxHeightFraction = 0.55f,
+                    textSizeSp = 14f,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    TextButton(
+                        text = "取消",
+                        onClick = { showDirectTaaWarnDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(20.dp))
+                    TextButton(
+                        text = "确认开启",
+                        onClick = {
+                            showDirectTaaWarnDialog = false
+                            actions.setHardwareAaMode(ModConfig.HardwareAaMode.TAA)
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
+    )
+}
+
+// ── 二级页 1b：操控 ──
+
+@Composable
+fun ConfigureControlsScreen(
+    uiState: ConfigUiState,
+    actions: ConfigViewModel,
+    bottomInnerPadding: Dp,
+) {
+    // ABS 自定义切换警示弹窗：每次从默认切到自定义时弹（不是只弹首次）。
+    var showAbsWarnDialog by remember { mutableStateOf(false) }
+    // 解除转向限制警示弹窗：每次从「关」切到「开」时弹（不是只弹首次）。
+    // 语义 = **立即开启 + 仅告知**（用户 2026-10-25 定案）：开关先落库、功能
+    // 已生效，弹窗只是把「为什么会觉得车变得不一样」讲清楚，不给「取消」。
+    // 与 ABS 警示同模式（单按钮「我已了解」），但正文长得多 ⇒ 走 MarkdownText
+    // + 阅读门控（见页面末尾的弹窗实现）。
+    var showSteerUnlockWarnDialog by remember { mutableStateOf(false) }
+
+    ConfigureSubPageScaffold("操控", bottomInnerPadding) {
+        Card(modifier = Modifier.fillMaxWidth()) {
             // 解除最大转向角度限制：游戏按车速把每只轮子的最大转向角往下压
             //（车速越高能打的角度越小）。开启后丢弃 SetMaxSteeringAngle 的入参、
             // 改用静态基础转角，轮子始终保有 prefab 里的原始最大转向角。
@@ -678,17 +869,6 @@ fun ConfigureNativeFeaturesScreen(
         onDismiss = { showAbsWarnDialog = false },
     )
 
-    // 强制全局 120 FPS 锁帧说明（每次从「关」切到「开」时立即生效并弹出）：
-    // 告知部分机型锁 60 帧为系统调度所致，并给出已知 ColorOS 应用增强服务排查路径。
-    NativeFeatureNoticeDialog(
-        show = showForce120FpsWarnDialog,
-        title = "⚠️部分机型锁帧说明",
-        text = "部分机型仍然会锁 60 帧，这是系统调度所致，并非模块问题。" +
-            "目前已知 OPPO/一加的 ColorOS 系统可通过关闭「系统与更新 - 增强服务 - 应用增强服务」" +
-            "解除锁帧（不保证 100% 成功，已有失败案例），其他机型若存在锁帧情况请自行排查解决。",
-        onDismiss = { showForce120FpsWarnDialog = false },
-    )
-
     // 解除转向限制警示（每次从「关」切到「开」时弹）。**开关已生效**，本弹窗
     // 只解释驾驶特性的变化，不给「取消」——「取消」会与"已生效"自相矛盾。
     //
@@ -735,7 +915,7 @@ fun ConfigureNativeFeaturesScreen(
 }
 
 /**
- * 原生特性页单按钮告知弹窗：标题居中（OverlayDialog 自带）、正文左对齐、底部单按钮「我已了解」。
+ * 单按钮告知弹窗：标题居中（OverlayDialog 自带）、正文左对齐、底部单按钮「我已了解」。
  *
  * 常驻组合树 + [show] 驱动进出动画（禁止 `if` 卸载以免丢退出动画）；正文加
  * `weight(1f, fill = false) + verticalScroll`，防止横屏或超大字体下按钮被
@@ -804,7 +984,7 @@ fun ConfigureOverlayScreen(
     actions: ConfigViewModel,
     bottomInnerPadding: Dp,
 ) {
-    ConfigureSubPageScaffold("Overlay 控件", bottomInnerPadding) {
+    ConfigureSubPageScaffold("叠加层", bottomInnerPadding) {
         Card(modifier = Modifier.fillMaxWidth()) {
             OverlayDropdownPreference(
                 title = "线性踏板",
@@ -926,34 +1106,42 @@ fun ConfigureOverlayScreen(
                 }
             }
 
-            // ── Overlay 视觉属性（所有踏板模式通用）──
-            SliderPreference(
-                title = "控件透明度",
-                summary = "整个控件的透明度",
-                value = uiState.overlayAlpha,
-                onValueChange = actions::setOverlayAlpha,
-                valueRange = 0f..1f,
-                displayFormat = { String.format("%.0f%%", it * 100) },
-                icon = Icons.Rounded.Opacity
-            )
-            SliderPreference(
-                title = "边框粗细",
-                summary = "控件边框宽度，0 表示不显示边框",
-                value = uiState.overlayBorderWidth,
-                onValueChange = actions::setOverlayBorderWidth,
-                valueRange = 0f..10f,
-                displayFormat = { String.format("%.1f dp", it) },
-                icon = Icons.Rounded.BorderOuter
-            )
-            SliderPreference(
-                title = "边框圆角",
-                summary = "圆角半径 = 比例 × 短边/2，0% 时为直角",
-                value = uiState.overlayCornerRadius,
-                onValueChange = actions::setOverlayCornerRadius,
-                valueRange = 0f..1f,
-                displayFormat = { String.format("%.0f%%", it * 100) },
-                icon = Icons.Rounded.RoundedCorner
-            )
+            // ── Overlay 视觉属性（仅在线性踏板开启时展开，关闭时折叠）──
+            AnimatedVisibility(
+                visible = uiState.pedalMode != ModConfig.PedalMode.OFF,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    SliderPreference(
+                        title = "控件透明度",
+                        summary = "整个控件的透明度",
+                        value = uiState.overlayAlpha,
+                        onValueChange = actions::setOverlayAlpha,
+                        valueRange = 0f..1f,
+                        displayFormat = { String.format("%.0f%%", it * 100) },
+                        icon = Icons.Rounded.Opacity
+                    )
+                    SliderPreference(
+                        title = "边框粗细",
+                        summary = "控件边框宽度，0 表示不显示边框",
+                        value = uiState.overlayBorderWidth,
+                        onValueChange = actions::setOverlayBorderWidth,
+                        valueRange = 0f..10f,
+                        displayFormat = { String.format("%.1f dp", it) },
+                        icon = Icons.Rounded.BorderOuter
+                    )
+                    SliderPreference(
+                        title = "边框圆角",
+                        summary = "圆角半径 = 比例 × 短边/2，0% 时为直角",
+                        value = uiState.overlayCornerRadius,
+                        onValueChange = actions::setOverlayCornerRadius,
+                        valueRange = 0f..1f,
+                        displayFormat = { String.format("%.0f%%", it * 100) },
+                        icon = Icons.Rounded.RoundedCorner
+                    )
+                }
+            }
             // TC/ABS 介入指示灯——Overlay 控件区最后一项。
             // 开关只控制 Java 层 view 创建，广播重建即生效。
             SwitchPreference(
@@ -1103,6 +1291,20 @@ fun ConfigureMiscScreen(
                 },
                 checked = uiState.enableV10Sound,
                 onCheckedChange = actions::setEnableV10Sound
+            )
+            SwitchPreference(
+                title = "去除照相模式的 Logo",
+                summary = "隐藏右上角的 ALA MOBILE 标志",
+                startAction = {
+                    Icon(
+                        Icons.Rounded.HideImage,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                checked = uiState.hidePhotoModeLogo,
+                onCheckedChange = actions::setHidePhotoModeLogo
             )
             // ── 路肩振感反馈（抓地力反馈上方）──
             // 信号源**不是模块自造的判据**：`IRDSWheel.materialIndex
@@ -1283,7 +1485,24 @@ fun ConfigureMiscScreen(
             }
         }
     )
+
 }
+
+/**
+ * DirectTAA v1 开启前说明正文（Markdown）。
+ * 段落间留空行供 [MarkdownText] 分段渲染，正文内不写 `##` 标题避免与 OverlayDialog 标题冲突。
+ */
+private const val DIRECT_TAA_V1_WARN_MARKDOWN = """**为什么需要自研抗锯齿**
+
+Ala Mobile 基于较旧的 Unity 2022.3.62f3 Built-in Forward 渲染管线。游戏原生仅在车库启用基础软件 FXAA3，进入赛道后会直接关闭全部后处理并直绘屏幕，既没有原生 TAA，也无法通过常规参数获得高质量抗锯齿。
+
+**DirectTAA v1 如何实现**
+
+该模式完全绕过游戏缺失的后处理管线，由模块自研并注入原生着色器：为主相机施加 16 点亚像素抖动，直接复用硬件深度缓冲进行跨帧相机重投影（跳过高开销的 Depth 与 MotionVectors 预处理 Pass），并结合驾驶舱双假设运动锁定与亚像素细线保留机制，在车库与赛道全程完成多帧时域融合抗锯齿。
+
+**效果与代价**
+
+开启后可明显抑制赛道护墙、铁丝网、路肩边缘与车身斜线的锯齿和闪烁。但受限于 Built-in 管线机制，必须引入离屏渲染目标、双历史缓冲与额外后处理 Pass，120 FPS 下实测整机功耗会增加 **约 30%**（发热与耗电上升明显），同时在高速运动或镜头快速切换时可能出现一定程度的画面软化与拖影残影。请结合设备散热与续航按需启用。"""
 
 /**
  * Slider 包装组件。miuix 没有 SliderPreference，所以用 Card 内 Column+Text+Slider 手写
@@ -1880,4 +2099,15 @@ private fun priorityName(priority: ModConfig.PedalPriority): String = when (prio
     ModConfig.PedalPriority.ALWAYS_BRAKE -> "始终刹车优先"
     ModConfig.PedalPriority.THROTTLE_VALUE -> "根据油门数值判断"
     ModConfig.PedalPriority.BRAKE_VALUE -> "根据刹车数值判断"
+}
+
+private fun renderResolutionModeName(mode: ModConfig.RenderResolutionMode): String = when (mode) {
+    ModConfig.RenderResolutionMode.UNCHANGED -> "不修改"
+    ModConfig.RenderResolutionMode.CUSTOM -> "自定义"
+}
+
+private fun hardwareAaModeName(mode: ModConfig.HardwareAaMode): String = when (mode) {
+    ModConfig.HardwareAaMode.UNCHANGED -> "不修改"
+    ModConfig.HardwareAaMode.OFF -> "关闭抗锯齿"
+    ModConfig.HardwareAaMode.TAA -> "DirectTAA v1"
 }

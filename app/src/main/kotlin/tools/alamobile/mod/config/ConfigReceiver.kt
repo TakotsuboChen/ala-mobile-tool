@@ -39,6 +39,14 @@ class ConfigReceiver : BroadcastReceiver() {
         // ConfigActivity 广播的 JSON 不含这三字段。合并时跳过，保留游戏进程已有值。
         // 定义在 ModConfig.POSITION_KEYS，这里复用避免重复维护。
         private val POSITION_KEYS = ModConfig.POSITION_KEYS
+
+        // 进程级幂等标记：已成功执行过一次解锁后，后续修改踏板/TC/ABS 等无关配置
+        // 发广播时不再重复调 forceUnlockNow()；仅当用户关掉再开时重置。
+        private val unlockAppliedInProcess = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun markUnlockApplied() {
+            unlockAppliedInProcess.set(true)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -105,6 +113,26 @@ class ConfigReceiver : BroadcastReceiver() {
             // 传入广播 JSON：rebuild 优先用它解析（比 readFromTargetProcess 读
             // daemon 更及时——daemon 可能是旧值，见 M41 根因）。
             OverlayManager.notifyConfigChanged(json)
+
+            // 实时同步「解锁付费内容」开关：
+            // 1) 更新 Java 层 BillingHook 门控；
+            // 2) 从关切到开（或本进程尚未成功解锁）时热调 NativeBridge.forceUnlockNow()，
+            //    让用户在游戏运行中切回模块开开关也能即时生效，无需强杀重启。
+            val enableUnlock = incoming.optBoolean(ModConfig.KEY_ENABLE_UNLOCK, ModConfig.DEFAULT_ENABLE_UNLOCK)
+            tools.alamobile.mod.hook.BillingHook.unlockEnabled = enableUnlock
+            if (!enableUnlock) {
+                unlockAppliedInProcess.set(false)
+            } else if (!unlockAppliedInProcess.get() && tools.alamobile.mod.NativeBridge.isAvailable) {
+                try {
+                    val unlocked = tools.alamobile.mod.NativeBridge.forceUnlockNow()
+                    if (unlocked) {
+                        unlockAppliedInProcess.set(true)
+                    }
+                    Logger.i(TAG, "ConfigReceiver: hot forceUnlockNow returned $unlocked")
+                } catch (e: Throwable) {
+                    Logger.w(TAG, "ConfigReceiver: hot forceUnlockNow failed: ${e.message}")
+                }
+            }
 
             // 实时同步 TC/ABS 开关到 native g_config——ConfigActivity（模块进程）
             // 改了 TC/ABS 后，广播到达游戏进程，这里立刻调 native 更新 g_config，
@@ -258,6 +286,34 @@ class ConfigReceiver : BroadcastReceiver() {
             val enableV10Sound = incoming.optBoolean("enable_v10_sound", false)
             tools.alamobile.mod.IntroSoundPlayer.setEnabled(enableV10Sound)
             Logger.i(TAG, "ConfigReceiver: IntroSoundPlayer.setEnabled=$enableV10Sound")
+
+            // 实时同步渲染分辨率覆盖、去照相模式 Logo 与抗锯齿覆盖——下帧 UnityMain 自动刷新。
+            val renderResMode = ModConfig.RenderResolutionMode.from(
+                incoming.optString(ModConfig.KEY_RENDER_RESOLUTION_MODE, ModConfig.DEFAULT_RENDER_RESOLUTION_MODE.value)
+            )
+            val renderResPctRaw = incoming.optInt(
+                ModConfig.KEY_RENDER_RESOLUTION_PERCENT,
+                ModConfig.DEFAULT_RENDER_RESOLUTION_PERCENT
+            )
+            val renderResPct = ModConfig.effectiveRenderResolutionPct(renderResMode, renderResPctRaw)
+            val hidePhotoModeLogo = incoming.optBoolean(
+                ModConfig.KEY_HIDE_PHOTO_MODE_LOGO,
+                ModConfig.DEFAULT_HIDE_PHOTO_MODE_LOGO
+            )
+            val hardwareAaMode = ModConfig.HardwareAaMode.from(
+                incoming.optString(ModConfig.KEY_HARDWARE_AA_MODE, ModConfig.DEFAULT_HARDWARE_AA_MODE.value)
+            )
+            if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                tools.alamobile.mod.NativeBridge.setRenderResolutionOverrideSafe(renderResPct)
+                tools.alamobile.mod.NativeBridge.setHidePhotoModeLogoSafe(hidePhotoModeLogo)
+                tools.alamobile.mod.NativeBridge.setHardwareAaModeSafe(hardwareAaMode)
+                Logger.i(TAG, "ConfigReceiver: setRenderResolutionOverride=$renderResPct% hidePhotoLogo=$hidePhotoModeLogo setHardwareAaMode=$hardwareAaMode")
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                        Logger.i(TAG, "aa_diag: ${tools.alamobile.mod.NativeBridge.getAaDiagStatusSafe()}")
+                    }
+                }, 1500L)
+            }
 
             // 实时同步"隐藏游戏原生油门/刹车按钮"开关——
             // native 层 hide_pedals_tick 据此启停查找 + SetActive（全在 Unity 脚本线程）。
