@@ -46,8 +46,8 @@ object LiveryConstants {
     fun activeAeroHelmetTCamLabel(era: Int, slotType: String): String? {
         if (era != ERA_ACTIVE_AERO) return null
         return when (slotType) {
-            SLOT_HELMET_1 -> "黄色 T 架"
-            SLOT_HELMET_2 -> "黑色 T 架"
+            SLOT_HELMET_1 -> "黑色 T 架"
+            SLOT_HELMET_2 -> "黄色 T 架"
             else -> null
         }
     }

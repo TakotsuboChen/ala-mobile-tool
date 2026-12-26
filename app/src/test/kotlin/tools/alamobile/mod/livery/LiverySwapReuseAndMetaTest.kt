@@ -173,8 +173,8 @@ class LiverySwapReuseAndMetaTest {
 
     @Test
     fun activeAeroHelmetTCamLabel_onlyAppliesToActiveAeroHelmets() {
-        assertEquals("黄色 T 架", LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_ACTIVE_AERO, LiveryConstants.SLOT_HELMET_1))
-        assertEquals("黑色 T 架", LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_ACTIVE_AERO, LiveryConstants.SLOT_HELMET_2))
+        assertEquals("黑色 T 架", LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_ACTIVE_AERO, LiveryConstants.SLOT_HELMET_1))
+        assertEquals("黄色 T 架", LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_ACTIVE_AERO, LiveryConstants.SLOT_HELMET_2))
         assertNull(LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_ACTIVE_AERO, LiveryConstants.SLOT_LIVERY))
         assertNull(LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_ACTIVE_AERO, LiveryConstants.SLOT_SUIT))
         assertNull(LiveryConstants.activeAeroHelmetTCamLabel(LiveryConstants.ERA_GROUND_EFFECT, LiveryConstants.SLOT_HELMET_1))
