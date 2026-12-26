@@ -42,9 +42,11 @@ object LiveryClient {
     private const val KEY_SEASONS_JSON = "seasons_json"
     private const val KEY_HOME_MARKET_JSON = "home_market_json"
     private const val PREVIEW_TRIM_INTERVAL_MS = 30_000L
-    private const val MAX_PARALLEL_BLOB_DOWNLOADS = 6
-    private const val CDN_STALL_CHECK_AFTER_MS = 5_000L
-    private const val CDN_MIN_SPEED_BYTES_PER_SEC = 100_000L
+    // 3 并发在 HTTP/2 单连接下既可打满手机端常用宽带，又能把偶发 L1→L2 回拉时的单流速率从 69 KB/s 翻倍到 138 KB/s，
+    // 配合响应头后起算的 6s / 75 KB/s 判据，彻底避免长尾涂装回拉在 +5.1s 集体误触发 ?proxy=1 回落。
+    private const val MAX_PARALLEL_BLOB_DOWNLOADS = 3
+    private const val CDN_STALL_CHECK_AFTER_MS = 6_000L
+    private const val CDN_MIN_SPEED_BYTES_PER_SEC = 75_000L
     private const val CDN_PREVIEW_STALL_CHECK_AFTER_MS = 4_000L
     private const val CDN_PREVIEW_MIN_SPEED_BYTES_PER_SEC = 32_768L
 
@@ -171,13 +173,14 @@ object LiveryClient {
         }
         val call = httpClient.client().newCall(req)
         return try {
-            val startNs = System.nanoTime()
             call.execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
 
                 val checkAfterMs = stallCheckMsOverride ?: cdnStallCheckAfterMsForTest ?: CDN_STALL_CHECK_AFTER_MS
                 val minBps = stallMinBpsOverride ?: cdnMinSpeedBpsForTest ?: CDN_MIN_SPEED_BYTES_PER_SEC
+                // 从拿到响应头后起算正文吞吐，避免冷建连/TTFB 抖动被误算成下载卡死；连接与首字节超时由 connect/readTimeout 兜底。
+                val startNs = System.nanoTime()
                 val buf = ByteArray(64 * 1024)
                 val out = ByteArrayOutputStream(maxOf(64 * 1024, body.contentLength().toInt().coerceIn(0, 4 * 1024 * 1024)))
                 body.byteStream().use { stream ->
