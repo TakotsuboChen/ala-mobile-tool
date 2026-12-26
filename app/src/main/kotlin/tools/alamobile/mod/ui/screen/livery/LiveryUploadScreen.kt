@@ -117,6 +117,7 @@ import tools.alamobile.mod.ui.navigation3.Route
 import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
 import tools.alamobile.mod.ui.util.GlassBackIconButton
+import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -2594,6 +2595,8 @@ fun LiveryUploadComposerScreen(
                                 vm.pendingHelmetSwaps[pair] = true
                             }
 
+                            val isActiveAeroEdit = activeEditEra == LiveryConstants.ERA_ACTIVE_AERO
+                            val isTabletGrid = isTabletContainer()
                             LiveryDynamicSlotGridCard(
                                 slotTypes = LIVERY_SLOT_ORDER,
                                 rowOverlay = { rowSlots, slotColumns ->
@@ -2612,10 +2615,12 @@ fun LiveryUploadComposerScreen(
                                                     val gapPx = 10.dp.roundToPx()
                                                     val cellW = (rowWidth - gapPx * (slotColumns - 1)) / slotColumns.toFloat()
                                                     val seamCenterX = ((idx1 + 1) * cellW + idx1 * gapPx + gapPx / 2f).toInt()
-                                                    layout(rowWidth, placeable.height) {
+                                                    val headerHeightPx = (if (isActiveAeroEdit) 38.dp else 24.dp).roundToPx()
+                                                    val offsetY = ((headerHeightPx - placeable.height) / 2).coerceAtLeast(0)
+                                                    layout(rowWidth, headerHeightPx.coerceAtLeast(placeable.height)) {
                                                         placeable.placeRelative(
                                                             x = seamCenterX - placeable.width / 2,
-                                                            y = 0,
+                                                            y = offsetY,
                                                         )
                                                     }
                                                 },
@@ -2737,12 +2742,16 @@ fun LiveryUploadComposerScreen(
                                 } else {
                                     null
                                 }
+                                val tCamSubtitle = LiveryConstants.activeAeroHelmetTCamLabel(activeEditEra, slotType)
+                                val reserveTCamSpace = isActiveAeroEdit && (isHelmetSlot || isTabletGrid)
                                 LiveryUploadSlotGridCell(
                                     modifier = cellModifier,
                                     slotType = slotType,
                                     picked = picked,
                                     staged = staged,
                                     inherited = inherited,
+                                    subtitle = tCamSubtitle,
+                                    reserveSubtitleSpace = reserveTCamSpace,
                                     footerContent = driverFooter,
                                     onPick = {
                                         if (blockedByExistingPack) {
@@ -4023,8 +4032,11 @@ private fun LiveryUploadSlotGridCell(
     onPick: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    reserveSubtitleSpace: Boolean = false,
     footerContent: (@Composable () -> Unit)? = null,
 ) {
+    val twoLineHeader = !subtitle.isNullOrBlank() || reserveSubtitleSpace
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -4032,19 +4044,37 @@ private fun LiveryUploadSlotGridCell(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 24.dp),
+                .heightIn(min = if (twoLineHeader) 38.dp else 24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = LiveryConstants.slotLabel(slotType),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = LiveryConstants.slotLabel(slotType),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = colorScheme.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier

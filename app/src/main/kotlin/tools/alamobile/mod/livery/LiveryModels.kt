@@ -42,6 +42,16 @@ object LiveryConstants {
         else -> slotType
     }
 
+    /** 主动空力车型头盔槽位对应的 T 架颜色提示（仅上传/编辑与审核预览页使用）。 */
+    fun activeAeroHelmetTCamLabel(era: Int, slotType: String): String? {
+        if (era != ERA_ACTIVE_AERO) return null
+        return when (slotType) {
+            SLOT_HELMET_1 -> "黄色 T 架"
+            SLOT_HELMET_2 -> "黑色 T 架"
+            else -> null
+        }
+    }
+
     private val SURNAME_PARTICLES = setOf("德", "迪", "达", "冯", "拉", "范", "圣", "麦克", "奥", "阿")
 
     /**

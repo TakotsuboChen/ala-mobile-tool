@@ -89,6 +89,7 @@ import tools.alamobile.mod.ui.theme.LocalEnableBlur
 import tools.alamobile.mod.ui.util.BlurredBar
 import tools.alamobile.mod.ui.util.GlassBackIconButton
 import tools.alamobile.mod.ui.util.StandardGlassBottomBar
+import tools.alamobile.mod.ui.util.isTabletContainer
 import tools.alamobile.mod.ui.util.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -2110,6 +2111,8 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     }
                                 }
                             }
+                            val modSlotColumns = if (isTabletContainer()) 4 else 2
+                            val modSlotRows = remember(visibleSlots, modSlotColumns) { visibleSlots.chunked(modSlotColumns) }
                             LiveryTeamSectionHeader(title = headerTitle, subtitle = headerSubtitle)
                             LiveryDynamicSlotGridCard(slotTypes = visibleSlots) { slotType, cellModifier ->
                                 val sKey = LiveryConstants.slotKey(team.era, team.teamId, slotType)
@@ -2207,6 +2210,14 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                     }
                                 }
 
+                                val tCamSubtitle = LiveryConstants.activeAeroHelmetTCamLabel(team.era, slotType)
+                                val reserveTCamSpace = team.era == LiveryConstants.ERA_ACTIVE_AERO &&
+                                    modSlotRows.any { row ->
+                                        slotType in row && row.any {
+                                            it == LiveryConstants.SLOT_HELMET_1 || it == LiveryConstants.SLOT_HELMET_2
+                                        }
+                                    }
+
                                 LiveryPreviewSlotGridCell(
                                     modifier = cellModifier,
                                     slotType = slotType,
@@ -2231,6 +2242,8 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                                         isUpdate && slot != null && slot.driverChanged -> slot.oldDriverName
                                         else -> null
                                     },
+                                    titleSubtitle = tCamSubtitle,
+                                    reserveTitleSubtitleSpace = reserveTCamSpace,
                                     changeDetails = cellChangeDetails,
                                 )
                             }
