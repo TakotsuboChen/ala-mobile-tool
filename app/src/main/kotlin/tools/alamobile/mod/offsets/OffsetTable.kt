@@ -45,6 +45,13 @@ object OffsetTable {
     // ── 禁止删除下一圈成绩（next_lap_hook）─────────────────────────────────
     const val ODOMETER_HANDLER_INVALIDATE_LAP: Long = 0x1A84BECL
 
+    // ── 显示实际赛道边界（track_limits_hook）────────────────────────────────
+    // multithreadWheelManager：实时持有全部 TrackMaterial 碰撞体 ID（0x188）与查表方法。
+    const val MULTITHREAD_WHEEL_MGR_START: Long = 0x1799698L
+    const val MULTITHREAD_WHEEL_MGR_FIXED_UPDATE: Long = 0x179A158L
+    const val MULTITHREAD_WHEEL_MGR_ON_DESTROY: Long = 0x179A9B0L
+    const val MULTITHREAD_WHEEL_MGR_FIND_COLLIDER: Long = 0x179A7D0L
+
     // ── 赛道内暂停菜单全模式保留「返回主菜单」（pause_menu_hook）─────────────
     const val PAUSE_HANDLER_START: Long = 0x1A9EB6CL
     const val PAUSE_HANDLER_MAIN_MENU: Long = 0x1A9EEC4L

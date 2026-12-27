@@ -1516,4 +1516,41 @@ object NativeBridge {
             false
         }
     }
+
+    /** 安装显示实际赛道边界 hook（基于 TrackMaterial PhysX 碰撞网格实时绘制贴地蓝线）。 */
+    @JvmStatic
+    external fun initTrackLimits(
+        mwmStart: Long,
+        mwmFixedUpdate: Long,
+        mwmOnDestroy: Long,
+        mwmFindCollider: Long,
+        initialEnabled: Boolean,
+    ): Boolean
+
+    @JvmStatic
+    external fun setTrackLimitsActive(active: Boolean)
+
+    fun initTrackLimitsSafe(initialEnabled: Boolean): Boolean {
+        if (!isAvailable) return false
+        return try {
+            initTrackLimits(
+                OffsetTable.MULTITHREAD_WHEEL_MGR_START,
+                OffsetTable.MULTITHREAD_WHEEL_MGR_FIXED_UPDATE,
+                OffsetTable.MULTITHREAD_WHEEL_MGR_ON_DESTROY,
+                OffsetTable.MULTITHREAD_WHEEL_MGR_FIND_COLLIDER,
+                initialEnabled,
+            )
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun setTrackLimitsActiveSafe(active: Boolean) {
+        if (!isAvailable) return
+        try {
+            setTrackLimitsActive(active)
+        } catch (_: UnsatisfiedLinkError) {
+            // ignore
+        }
+    }
 }

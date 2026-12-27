@@ -65,6 +65,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
                 enableAutoDrs = s.enableAutoDrs,
                 enableOvertakeLatch = s.enableOvertakeLatch,
                 enableProtectNextLap = s.enableProtectNextLap,
+                showTrackLimits = s.showTrackLimits,
                 enableUnlockSteerAngle = s.enableUnlockSteerAngle,
                 enableForce120Fps = s.enableForce120Fps,
                 disableAutoGear = s.disableAutoGear,
@@ -114,6 +115,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
             enableAutoDrs = s.enableAutoDrs,
             enableOvertakeLatch = s.enableOvertakeLatch,
             enableProtectNextLap = s.enableProtectNextLap,
+            showTrackLimits = s.showTrackLimits,
             enableUnlockSteerAngle = s.enableUnlockSteerAngle,
             enableForce120Fps = s.enableForce120Fps,
             disableAutoGear = s.disableAutoGear,
@@ -173,6 +175,7 @@ class ConfigViewModel(application: Application) : AndroidViewModel(application) 
     fun setEnableAutoDrs(v: Boolean) { _uiState.value = _uiState.value.copy(enableAutoDrs = v); scheduleSave() }
     fun setEnableOvertakeLatch(v: Boolean) { _uiState.value = _uiState.value.copy(enableOvertakeLatch = v); scheduleSave() }
     fun setEnableProtectNextLap(v: Boolean) { _uiState.value = _uiState.value.copy(enableProtectNextLap = v); scheduleSave() }
+    fun setShowTrackLimits(v: Boolean) { _uiState.value = _uiState.value.copy(showTrackLimits = v); scheduleSave() }
     fun setEnableUnlockSteerAngle(v: Boolean) { _uiState.value = _uiState.value.copy(enableUnlockSteerAngle = v); scheduleSave() }
     fun setEnableForce120Fps(v: Boolean) { _uiState.value = _uiState.value.copy(enableForce120Fps = v); scheduleSave() }
     fun setDisableAutoGear(v: Boolean) { _uiState.value = _uiState.value.copy(disableAutoGear = v); scheduleSave() }
@@ -254,6 +257,8 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
     val enableOvertakeLatch: Boolean,
     /** 禁止删除下一圈成绩：赛道限制作废圈速时只删本圈。 */
     val enableProtectNextLap: Boolean,
+    /** 显示赛道边界：用蓝色线条描绘实际赛道边界（默认关闭）。 */
+    val showTrackLimits: Boolean,
     val enableUnlockSteerAngle: Boolean,
     /** 强制全局 120 FPS：把游戏原生 30/60 改写为 120（只解决软件渲染上限）。 */
     val enableForce120Fps: Boolean,
@@ -304,6 +309,7 @@ data class ConfigUiState(    val pedalMode: ModConfig.PedalMode,
         enableAutoDrs = enableAutoDrs,
         enableOvertakeLatch = enableOvertakeLatch,
         enableProtectNextLap = enableProtectNextLap,
+        showTrackLimits = showTrackLimits,
         enableUnlockSteerAngle = enableUnlockSteerAngle,
         enableForce120Fps = enableForce120Fps,
         disableAutoGear = disableAutoGear,

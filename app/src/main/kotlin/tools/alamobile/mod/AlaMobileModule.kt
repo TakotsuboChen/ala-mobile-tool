@@ -959,6 +959,7 @@ class AlaMobileModule : XposedModule() {
         val enableAutoDrs = liveSettings?.enableAutoDrs ?: false
         val enableOvertakeLatch = liveSettings?.enableOvertakeLatch ?: false
         val enableProtectNextLap = liveSettings?.enableProtectNextLap ?: false
+        val showTrackLimits = liveSettings?.showTrackLimits ?: ModConfig.DEFAULT_SHOW_TRACK_LIMITS
         val enableUnlockSteerAngle = liveSettings?.enableUnlockSteerAngle ?: false
         val enableForce120Fps = liveSettings?.enableForce120Fps
             ?: ModConfig.DEFAULT_ENABLE_FORCE_120_FPS
@@ -1047,6 +1048,13 @@ class AlaMobileModule : XposedModule() {
                         logX(Log.INFO, TAG, "initNextLap protect=$enableProtectNextLap")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "initNextLap failed: ${e.message}")
+                    }
+                    // 显示实际赛道边界：hook multithreadWheelManager，实时提取 TrackMaterial 物理网格外轮廓并绘制贴地蓝线。
+                    try {
+                        val tlOk = NativeBridge.initTrackLimitsSafe(showTrackLimits)
+                        logX(Log.INFO, TAG, "initTrackLimits ok=$tlOk enabled=$showTrackLimits")
+                    } catch (e: Throwable) {
+                        logX(Log.ERROR, TAG, "initTrackLimits failed: ${e.message}")
                     }
                     // 赛道内暂停菜单全模式保留「返回主菜单」选项（解除计时赛隐藏并确保直返主菜单且不丢圈速）。
                     try {

@@ -48,6 +48,9 @@ object ModConfig {
     // 游戏会连带作废下一圈成绩。开启后只作废本圈（改写 InvalidateLap 的
     // trackPercentage 参数，让游戏自己走 <=0.8 分支）。
     const val KEY_ENABLE_PROTECT_NEXT_LAP = "enable_protect_next_lap"
+    // 显示赛道边界：实时读取 TrackMaterial 物理网格外轮廓，在赛道中用蓝色线条描绘实际赛道边界。
+    const val KEY_SHOW_TRACK_LIMITS = "show_track_limits"
+    const val DEFAULT_SHOW_TRACK_LIMITS = false
     // 解除最大转向角度限制：游戏按车速把每只轮子的最大转向角往下压（车速越高
     // 能打的角度越小）。开启后丢弃 SetMaxSteeringAngle 的入参、改用静态基础
     // 转角，让轮子始终保有 prefab 里的原始最大转向角。默认关。
@@ -847,6 +850,7 @@ object ModConfig {
         // 禁止删除下一圈成绩：默认开启（用户定案 2026-10-06）——游戏原生"连带
         // 删除下一圈"对刷圈体验损害大，作为默认改善直接生效；用户仍可在配置页关闭。
         const val ENABLE_PROTECT_NEXT_LAP = true
+        const val SHOW_TRACK_LIMITS = DEFAULT_SHOW_TRACK_LIMITS
         // 解除最大转向角度限制：默认关（改变游戏原生转向手感，由用户主动选择）。
         const val ENABLE_UNLOCK_STEER_ANGLE = false
         // 强制全局 120 FPS：默认关（引用外层 public 常量避免漂移）。
@@ -991,6 +995,10 @@ object ModConfig {
                     KEY_ENABLE_PROTECT_NEXT_LAP,
                     Defaults.ENABLE_PROTECT_NEXT_LAP
                 ),
+                showTrackLimits = json.optBoolean(
+                    KEY_SHOW_TRACK_LIMITS,
+                    Defaults.SHOW_TRACK_LIMITS
+                ),
                 enableUnlockSteerAngle = json.optBoolean(
                     KEY_ENABLE_UNLOCK_STEER_ANGLE,
                     Defaults.ENABLE_UNLOCK_STEER_ANGLE
@@ -1124,6 +1132,7 @@ object ModConfig {
         put(KEY_ENABLE_AUTO_DRS, settings.enableAutoDrs)
         put(KEY_ENABLE_LATCH_OVERTAKE, settings.enableOvertakeLatch)
         put(KEY_ENABLE_PROTECT_NEXT_LAP, settings.enableProtectNextLap)
+        put(KEY_SHOW_TRACK_LIMITS, settings.showTrackLimits)
         put(KEY_ENABLE_UNLOCK_STEER_ANGLE, settings.enableUnlockSteerAngle)
         put(KEY_ENABLE_FORCE_120_FPS, settings.enableForce120Fps)
         put(KEY_DISABLE_AUTO_GEAR, settings.disableAutoGear)
@@ -1567,6 +1576,7 @@ object ModConfig {
                 enableAutoDrs = j.optBoolean(KEY_ENABLE_AUTO_DRS, Defaults.ENABLE_AUTO_DRS),
                 enableOvertakeLatch = j.optBoolean(KEY_ENABLE_LATCH_OVERTAKE, Defaults.ENABLE_LATCH_OVERTAKE),
                 enableProtectNextLap = j.optBoolean(KEY_ENABLE_PROTECT_NEXT_LAP, Defaults.ENABLE_PROTECT_NEXT_LAP),
+                showTrackLimits = j.optBoolean(KEY_SHOW_TRACK_LIMITS, Defaults.SHOW_TRACK_LIMITS),
                 enableUnlockSteerAngle = j.optBoolean(KEY_ENABLE_UNLOCK_STEER_ANGLE, Defaults.ENABLE_UNLOCK_STEER_ANGLE),
                 enableForce120Fps = j.optBoolean(KEY_ENABLE_FORCE_120_FPS, Defaults.ENABLE_FORCE_120_FPS),
                 disableAutoGear = j.optBoolean(KEY_DISABLE_AUTO_GEAR, Defaults.DISABLE_AUTO_GEAR),
@@ -1822,6 +1832,7 @@ object ModConfig {
             enableAutoDrs = Defaults.ENABLE_AUTO_DRS,
             enableOvertakeLatch = Defaults.ENABLE_LATCH_OVERTAKE,
             enableProtectNextLap = Defaults.ENABLE_PROTECT_NEXT_LAP,
+            showTrackLimits = Defaults.SHOW_TRACK_LIMITS,
             enableUnlockSteerAngle = Defaults.ENABLE_UNLOCK_STEER_ANGLE,
             enableForce120Fps = Defaults.ENABLE_FORCE_120_FPS,
             disableAutoGear = Defaults.DISABLE_AUTO_GEAR,
@@ -1879,6 +1890,8 @@ object ModConfig {
         // 禁止删除下一圈成绩（赛道限制作废圈速时只删本圈）。带默认值 ——
         // PedalOverlayView 的命名参数部分构造无需改动即可编译。
         val enableProtectNextLap: Boolean = Defaults.ENABLE_PROTECT_NEXT_LAP,
+        // 显示实际赛道边界（用蓝色贴地线条描绘 TrackMaterial 物理网格外轮廓）。默认关闭。
+        val showTrackLimits: Boolean = Defaults.SHOW_TRACK_LIMITS,
         // 解除最大转向角度限制（SetMaxSteeringAngle 恒用静态基础转角）。默认关。
         // 带默认值 —— 命名参数部分构造的调用点无需改动即可编译。
         val enableUnlockSteerAngle: Boolean = Defaults.ENABLE_UNLOCK_STEER_ANGLE,

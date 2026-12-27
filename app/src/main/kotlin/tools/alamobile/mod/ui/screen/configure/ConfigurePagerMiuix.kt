@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.HideImage
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -551,6 +552,20 @@ fun ConfigureGeneralScreen(
                 },
                 checked = uiState.enableProtectNextLap,
                 onCheckedChange = actions::setEnableProtectNextLap
+            )
+            SwitchPreference(
+                title = "显示赛道边界",
+                summary = "用蓝色线条描绘实际赛道边界",
+                startAction = {
+                    Icon(
+                        Icons.Rounded.Route,
+                        modifier = Modifier.padding(end = 6.dp),
+                        contentDescription = null,
+                        tint = colorScheme.onBackground
+                    )
+                },
+                checked = uiState.showTrackLimits,
+                onCheckedChange = actions::setShowTrackLimits
             )
         }
     }

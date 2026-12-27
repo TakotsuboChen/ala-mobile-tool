@@ -42,6 +42,7 @@ add_library(
     src/res_hook.c
     src/aa_hook.c
     src/unity_log_hook.c
+    src/track_limits_hook.c
 )
 
 find_library(log-lib log)

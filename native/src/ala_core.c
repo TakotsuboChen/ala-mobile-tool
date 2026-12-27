@@ -27,6 +27,7 @@
 #include "res_hook.h"
 #include "aa_hook.h"
 #include "unity_log_hook.h"
+#include "track_limits_hook.h"
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -1287,4 +1288,32 @@ Java_tools_alamobile_mod_NativeBridge_initUnityLogHook(JNIEnv *env, jclass clazz
         .call_log_callback_offset = (uintptr_t) call_log_callback,
     };
     return unity_log_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+// ── 显示实际赛道边界（track_limits_hook）──
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initTrackLimits(JNIEnv *env, jclass clazz,
+                                                      jlong mwm_start,
+                                                      jlong mwm_fixed_update,
+                                                      jlong mwm_on_destroy,
+                                                      jlong mwm_find_collider,
+                                                      jboolean initial_enabled) {
+    (void) env;
+    (void) clazz;
+    track_limits_hook_config_t cfg = {
+        .mwm_start_offset         = (uintptr_t) mwm_start,
+        .mwm_fixed_update_offset  = (uintptr_t) mwm_fixed_update,
+        .mwm_on_destroy_offset    = (uintptr_t) mwm_on_destroy,
+        .mwm_find_collider_offset = (uintptr_t) mwm_find_collider,
+        .initial_enabled          = (initial_enabled == JNI_TRUE),
+    };
+    return track_limits_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_tools_alamobile_mod_NativeBridge_setTrackLimitsActive(JNIEnv *env, jclass clazz,
+                                                           jboolean active) {
+    (void) env;
+    (void) clazz;
+    track_limits_set_active(active == JNI_TRUE ? 1 : 0);
 }

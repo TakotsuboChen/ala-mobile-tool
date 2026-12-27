@@ -169,6 +169,17 @@ class ConfigReceiver : BroadcastReceiver() {
                 Logger.i(TAG, "ConfigReceiver: setProtectNextLap $enableProtectNextLap")
             }
 
+            // 实时同步「显示赛道边界」开关——hook 恒装上（见 track_limits_hook.c），
+            // 赛道内拨开关即刻显示/隐藏（首次开启时懒构建贴地蓝带 Mesh）。
+            val showTrackLimits = incoming.optBoolean(
+                ModConfig.KEY_SHOW_TRACK_LIMITS,
+                ModConfig.DEFAULT_SHOW_TRACK_LIMITS
+            )
+            if (tools.alamobile.mod.NativeBridge.isAvailable) {
+                tools.alamobile.mod.NativeBridge.setTrackLimitsActiveSafe(showTrackLimits)
+                Logger.i(TAG, "ConfigReceiver: setTrackLimitsActive $showTrackLimits")
+            }
+
             // 实时同步「解除最大转向角度限制」开关——hook 恒装上（信号旁路式，见
             // steer_limit_hook.c），游戏运行中拨开关立即生效，不需要重装 hook。
             val enableUnlockSteerAngle = incoming.optBoolean("enable_unlock_steer_angle", false)
