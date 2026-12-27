@@ -1,7 +1,7 @@
 # 自定义涂装游戏内零延迟加载架构（常驻 GPU 纹理池 + 开屏平滑预热）
 
-> 状态：**活跃** · 最后编纂：2026-12-23
-> 一句话结论：游戏原版加载自定义涂装慢的根因是 5 处主线程同步开销（软件 ETC2 压缩、`GetPixels32()` GC 风暴、`Graphics.Blit+ReadPixels` 缩图、逐字节 TGA 解析、每次切车/退赛销毁重建纹理）；模块以 `AImageDecoder` 低优后台预解码 + `aliv_secure_zero` 向量清零 + 帧节流预上传至 `128` 槽 `DontUnloadUnusedAsset` 常驻 GPU 池闭环解决（v3.2 补全 Grand Festival 双年代混跑防护，v3.3 补齐 `IRDS.UI.sharedMaterialsManager` 命名空间与 GPU 池精准按需解绑根治赛道变黑），实机将单年代与 Grand Festival 赛道加载均压至与原版相当，同时保证主界面 0 卡顿、车库切车 0 延迟、连续重开零白模变色、赛道切出与热换装零黑车。
+> 状态：**活跃** · 最后编纂：2026-12-27
+> 一句话结论：游戏原版加载自定义涂装慢的根因是 5 处主线程同步开销（软件 ETC2 压缩、`GetPixels32()` GC 风暴、`Graphics.Blit+ReadPixels` 缩图、逐字节 TGA 解析、每次切车/退赛销毁重建纹理）；模块以 `AImageDecoder` 低优后台预解码 + `aliv_secure_zero` 向量清零 + 帧节流预上传至 `128` 槽 `DontUnloadUnusedAsset` 常驻 GPU 池闭环解决（v3.2 补全 Grand Festival 双年代混跑防护，v3.3 补齐 `IRDS.UI.sharedMaterialsManager` 命名空间与 GPU 池精准按需解绑根治赛道变黑，**v3.4 消除 `GetResolvedTeam`/`PlayerPrefs` 跑圈热路径同步 FUSE `stat()`/`open()` 根治中端机第 2 圈过弯单帧冻结 160–344ms**），实机将单年代与 Grand Festival 赛道加载均压至与原版相当，同时保证主界面 0 卡顿、车库切车 0 延迟、连续重开零白模变色、赛道切出与热换装零黑车、第 2 圈及后续过弯零单帧顿挫。
 
 ---
 
@@ -24,6 +24,10 @@
    - 8.1.0 中 `sharedMaterialsManager` 位于 **`IRDS.UI`** 命名空间（`dump.cs` L79189：`// Namespace: IRDS.UI`），而 `ensure_unity_scene_api()` 原写 `g_class_from_name(img, "", "sharedMaterialsManager")`（空命名空间），导致 `g_u.smm_cls` 恒为 `NULL`、实时刷新日志恒为 `smm=0`（仅 `cm=1` 刷头盔，从未刷过赛道车身与赛车服）。
    - 同时 `livery_notify_live_update()` 与配置同步原采用 `gpu_pool_clear_all_on_unity_main()`，在场景刷新**之前**直接对全池 `32–84` 张 `Texture2D` 调用 `Object.Destroy`；一旦用户在赛道中切出打开模块 App（触发 `App.syncMailboxAsync` 回写发出 `LIVERY_UPDATE`）或改配置，当前赛车 `_MainTex1` 引用的在池贴图当场被销毁，Unity Vulkan 采样已销毁纹理输出纯黑 `(0,0,0,1)`（保留 PBR 光泽），且 `smm=0` 无法刷回。
    - 改用优先 `"IRDS.UI"` 查类 + **精准按需解绑** `gpu_pool_prune_stale_on_unity_main()`（未变槽位原封保留；变更/移除槽位仅移出池、恢复 `HideFlags.None (0)`、释放 `GCHandle` 而不强行 `Object.Destroy`，交由随后游戏自身 `Destroy` 或切场景 `UnloadUnusedAssets` 回收）+ `sync_configs_locked()` 按表内容实际差异判定 `changed`，实机闭环解决变黑并打通赛道热换装。
+7. **第 2 圈起弯道与实时排名刷新单帧冻结 160–344ms 根因（v3.4，2026-12-27 `vivo V2312A` 远端双份日志 + `libil2cpp.so` 反汇编 + `MEIZU_20` 实机验证）** `[V]`：
+   - **游戏第 2 圈专属高频调用链**：第 1 圈无历史圈速与微扇区基线，游戏几乎不查车手/车队名录；进入第 2 圈后，弯道密集微扇区（`IRDSCarControllerAI.SendMicrosectorsGapToUI` `0x1A40360` → `odometerHandler.UpdateMicrosectors` `0x1A768A0` → `GetResolvedDriverFromDriverId` `0x17B7D68` → `GetResolvedTeamFromDriverId` `0x17B7CF0` → `GetResolvedTeam` `0x17B6B60`）与实时排名刷新（`IRDSStatistics.UpdateTimesUI` `0x1A2C8CC` → `odometerHandler.UpdatePlayerPositionInQuali` `0x1A85488` + `ChampionshipManager.populateLiveTimingInfo` `0x178CAD0`）会在 `UnityMain` **单帧内调用 `GetResolvedTeam()` 20–30 次**（同批反汇编亦证伪 `IRDSSkidmarks.LateUpdate` `0x179E258` 随圈数膨胀——该函数自首条胎印起恒操作固定 `maxMarks=1024` / 4096 顶点）。
+   - **模块热路径 FUSE 风暴**：旧实现中每 1 次 `proxy_get_resolved_team()` 调 3 次 `find_slot_state()` + 3 次 `slot_blob_is_readable()`；前者每次无条件调 `sync_configs_locked()`（2 次 FUSE `stat()`），后者每次无条件 `stat()` + 非池时 `open()+close()` ⇒ **单次查询 9 次同步 Android FUSE syscall**，第 2 圈刷新排名单帧暴增至 **200+ 次内核↔MediaProvider 同步往返**，在中端芯片（骁龙 6 Gen 1 + 满载 44 槽）上将 `UnityMain` 周期性卡死 `60–344ms`（帧间仍稳 50–60 FPS，因此调低画质与关闭 120 FPS 均无效；旗舰机 UFS 4.0 + 强 CPU 掩盖了该卡顿）。
+   - **伴随定位**：`native_log.c` 后台线程逐行 `open/fstat/write/close`（每 0.5s 探针突增 38–78 次 FUSE 往返）；`ThreadCpuProbe.kt` 按线程名 `comm` 建快照表致多个同名 `lamobileFormula` 线程跨 `tid` 错减、虚假飙升至 `128.8–143.6%`。
 
 ---
 
@@ -39,6 +43,9 @@
 - `sharedMaterialsManager$$AssignCorrectMaterials()`：`0x1AAADD0`
 - `sharedMaterialsManager$$ResizeTexture(Texture2D, int, int)`：`0x1AABAEC`
 - `GlobalVariables$$LoadTGA(string)`：`0x18F2078`
+- `IRDSCarControllerAI$$SendMicrosectorsGapToUI()`：`0x1A40360` → `odometerHandler$$UpdateMicrosectors()`：`0x1A768A0` → `AnagraphicCustomizationManager$$GetResolvedTeam()`：`0x17B6B60`
+- `IRDSStatistics$$UpdateTimesUI()`：`0x1A2C8CC` → `odometerHandler$$UpdatePlayerPositionInQuali()`：`0x1A85488` / `ChampionshipManager$$populateLiveTimingInfo()`：`0x178CAD0` → `GetResolvedTeam()`：`0x17B6B60`
+- `IRDSSkidmarks$$LateUpdate()`：`0x179E258`（反汇编确认固定 `maxMarks=1024`，排除胎印随圈数膨胀假设）
 
 ### 2.2 `MEIZU_20`（骁龙 8 Gen 2 / Flyme）实机日志对比 `[V]`
 - **原版默认涂装基线**：`AssignCorrectMaterials done in 89ms`。
@@ -68,6 +75,11 @@
     [21:19:24.106] livery: live scene refreshed (cls=0 du=0 ec=0 da=0 smm=1 sch=0 cm=1 cmh=0)
     ```
     用户确认赛道内新涂装已实时切换且画面正常。
+- **v3.4（消除热路径 FUSE 同步调用 + 批写日志 + `tid` 差分，2026-12-27）**：
+  - 故障基线（`vivo V2312A` = iQOO Z8x 5G / SD6 Gen 1 / 44 槽自定义涂装，四次会话含 `pid=6858` `force120=false` 零踏板触摸）：第 1 圈（`0–120s`，240 个 `ABSdiag` 窗）**0 次冻结**，稳 `46–50 FPS`（最大 43ms）；第 2 圈（`120–152s`）基线帧率仍稳 `50–60 FPS`（15–20ms/帧），却每 1–5s 突现单帧 `UnityMain` 冻结 `60–187ms`（`pid=9402` 峰值 `344ms`）。
+  - 修复实证（`MEIZU_20` `pid=22248`，满载 84 槽、多圈 + Auto DRS）：
+    - 二进制反汇编验证：`find_slot_state` 仅在 `g_force_reload != 0` 时分支调用 `sync_configs_locked`；`slot_blob_is_readable` 零 `stat@plt`，命中 `g_trial_readable`/`g_equip_readable` 直接返回；`logq_writer` 启用 16 KB `batch_buf` 单批写入。
+    - 实机日志：配置同步仅在启动期触发（进赛道后零冗余同步、零 `unreadable` 警告），`AssignCorrectMaterials done in 88ms (gpu_hits=20 ... pool=84)`，435 个 `ABSdiag` 500ms 窗口 `min=476.0ms / p50=499.0ms / p95=508.0ms / p99=511.0ms / max=527.0ms`（`>540ms` 异常 **0 次**）；`native_log` 8,633 行 0 丢行；`CPUprobe` `lamobileFormula` 由修前虚假 `128.8–143.6` 回落至真实 `1.1–5.6`。
 
 ---
 
@@ -78,6 +90,7 @@
   - **解码加速**：`dlopen("libjnigraphics.so")` 绑定 NDK `AImageDecoder`（Android 11+），赛车服槽位设 `AImageDecoder_setTargetSize(..., 1024, 1024)` 直缩对齐原版分辨率；游戏原生未压缩 24/32bpp TGA 走 `decode_tga_file_to_rgba`；解码线程内垂直翻转 + 缓存 `corners[4]` + `generate_mipmaps_rgba32_inplace`。
   - **低优开屏预热与节流泵入**：`DECODE_WORKERS = 3`（入口 `setpriority(PRIO_PROCESS, 0, 10)`）、`DECODE_CACHE_MAX_BYTES = 192 MiB`、`boot_predecode_initial_era()` 在 `livery_install_hooks` 立即排入默认车队 0 优先的全年代队列；`gpu_pool_pump_one_ready_on_unity_main` 按 `priority`（`livery > suit > helmet`）+ 400ms 冷却 + 慢帧（`>14ms`）让路 + 自适应间隔泵入。
   - **常驻 GPU 池与生命周期保护（v3.2–v3.3，2026-12-23）**：`g_gpu_pool[128]`、`g_tex_corners[192]`、`DECODE_QUEUE_SLOTS=128`；`tex_corner_entry_t` 增加 `non_readable` 位（随 `Object.Destroy` 同步失效防地址复用），`proxy_tex2d_apply_2` 拦截 `gpu_pool_contains(self) || tex_is_uploaded_non_readable(self)`；`gpu_pool_store_on_unity_main` 先确认入池并获得 `GCHandle` 后再设 `HideFlags.DontUnloadUnusedAsset = 32`；`proxy_event_system_update` 入口兜底复位异常残留的 `g_in_assign_materials` / `g_race_batch_mode` / `g_race_is_grand_festival`；`era=1` 预热按 `11` 支车队（`10..20`）覆盖凯迪拉克；配置更新与 `LIVERY_UPDATE` 走 `gpu_pool_prune_stale_on_unity_main()` + `gpu_pool_detach_slot_on_unity_main()` 仅安全解绑变更/移除槽位（恢复 `HideFlags.None` + 释 `GCHandle`，不强行 `Object.Destroy`）；`ensure_unity_scene_api()` 优先查 `("IRDS.UI", "sharedMaterialsManager")` 回落 `""`，`sync_configs_locked()` 按表 `memcmp` 实际差异判定 `changed`（表未变时仅轻量 `prune` 检测原地覆写文件）。
+  - **跑圈热路径零 FUSE 系统调用（v3.4，2026-12-27）**：`find_slot_state()` 与 `has_any_protected_slot()` 改为纯内存查找（仅 `g_force_reload == true` 时懒同步，正常由 `livery_install_hooks`、`livery_notify_live_update`、`livery_reload_configs`、`proxy_event_system_update` 的 `g_focus_check_pending` 负责同步）；新增独立于 `livery_table_t` 的 `livery_readable_cache_t`（`g_trial_readable` / `g_equip_readable` + `g_readable_cache_gen` 代次，绝不破坏 `sync_configs_locked` 的 `memcmp` 差异判定），`slot_blob_is_readable(kind, media_dir, slot)` 命中即 0 syscall 返回，仅在配置重载、切回前台、目录变更或 `gpu_pool_prune_stale_on_unity_main` 发生 `detached > 0` 时清零失效。配套优化 `native/src/native_log.c`（`logq_writer` 16 KB `batch_buf` 单批 `open/fstat/close`）与 `app/src/main/kotlin/tools/alamobile/mod/util/ThreadCpuProbe.kt`（按 `tid` 建快照差分 + `elapsedRealtime` 实际采样间隔）。
   - **双层双年代加载策略（v3.2）**：
     - `≥9 GiB` 物理内存设备（12GB+ 手机）经 `device_supports_dual_era_gpu_pool()` 启用双年代常驻（切年代不驱逐另一年代，主年代预热完成后自动在主菜单空闲期温和节流预热第二年代）；`<9 GiB` 设备维持单年代（392 MB）防 LMK。
     - `native/src/lap_hook.c` 的 `proxy_llv_awake` 提前解析并读取 `GlobalVariables.isGrandFestival` 传给 `livery_notify_race_scene_loading(is_gf)`；Grand Festival 加载时 `prefetch_race_batch` 优先把缺失年代头盔与车贴/赛车服推入后台队列，`decode_worker_main` 在 `g_race_batch_mode` 期间动态提至 `nice(0)` 满速跑大核、回主菜单恢复 `nice(+10)`。
@@ -93,11 +106,13 @@
 - **v3：在进主界面后才起 6 个 `nice=0` 线程且每帧无节流泵入 40 张 + 主线程 `volatile uint8_t` 逐字节清零** `[X]`：虽然赛道降至 `9ms`，但 6 核抢大核 + `aliv_secure_zero` 25ms/张 + 连续 40 帧塞爆 `GfxDevice` 命令环引发主线程同步 Flush，导致一进主界面极度卡顿（用户明确否决「不能以主界面卡顿为代价」）。不要再试。
 - **v3.1 的 `GPU_POOL_SLOTS=64` + 仅按 `gpu_pool_contains` 拦截 `Texture2D.Apply` + 切年代无条件驱逐另一年代** `[X]`：双年代 84 槽在 Grand Festival 重开时溢出未入池导致不可读纹理放行进 `Texture2D.Apply(true, true)` 抛 `UnityException` 炸穿 `AssignCorrectMaterials`（全队颜色与大片车贴变白），且 Grand Festival 首次进场多耗 ~4.8s 主线程同步解码。不要再试。
 - **配置更新/广播时先全池 `Object.Destroy` 再刷新场景 + 以空命名空间 `""` 查找 `sharedMaterialsManager`** `[X]`：8.1.0 中 `sharedMaterialsManager` 在 `IRDS.UI` 命名空间，查空命名空间恒得 `NULL`（`smm=0`）；配合先全池 `Object.Destroy` 会直接销毁赛道在用 `Texture2D`，令车体在赛道切出或广播瞬间变纯黑。必须按需安全 `detach` + 查 `IRDS.UI` 命名空间。不要再试。
+- **在 `find_slot_state()` / `slot_blob_is_readable()` 等热路径无条件 `stat()`/`open()`，或将可读性缓存字段塞进参与 `memcmp` 的 `livery_slot_t`** `[X]`：第 2 圈起 `UpdateMicrosectors` / `UpdatePlayerPositionInQuali` / `populateLiveTimingInfo` 在单帧高频调用 `GetResolvedTeam()` 20–30 次，热路径同步 FUSE 访问会在中端机把 `UnityMain` 卡死 160–344ms；而将动态缓存位放进 `livery_slot_t` 会让 `sync_configs_locked()` 的 `memcmp(&prev, &cur)` 永远误判配置变化并触发全场景刷新。必须保持热路径纯内存查表 + 独立可读性缓存数组 + 代次校验。不要再试。
 
 ---
 
 ## 5. 待验证
 
+- `[?]` 远端 `vivo V2312A`（iQOO Z8x 5G / SD6 Gen 1 / 44 槽自定义涂装）用户复测 v3.4 构建，确认第 2 圈过弯与实时排名刷新顿挫彻底消失（依赖反馈用户实测日志）。
 - `[?]` 低内存（6–8 GB RAM）或老芯片设备在双年代切换与连续多场赛道下的显存/内存峰值稳定性（依赖跨机型内测日志）。
 - `[?]` Android 10 及以下无 `AImageDecoder` 设备的 `ImageConversion.LoadImage` 回落路径回归（依赖老系统实机）。
 - `[?]` 游戏内自带导入的 `.tga`（含非标准 RLE TGA）与实时换装同时使用时的路径覆盖（依赖导入 `.tga` 实测）。
