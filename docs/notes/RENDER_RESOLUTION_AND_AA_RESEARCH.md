@@ -1,6 +1,6 @@
 # 渲染分辨率覆盖与抗锯齿（DirectTAA / MSAA）逆向与实测研究
 
-> 状态：**活跃** · 最后编纂：2026-12-26
+> 状态：**活跃** · 最后编纂：2026-12-28
 > 一句话结论：Ala Mobile 8.1.0（Unity 2022.3.62f3 Built-in Forward / Vulkan）原生将渲染分辨率封顶在 80% 且赛道关闭 Beautify 直绘 Backbuffer；`main` 已合入低开销「覆盖渲染分辨率（50%–200%）」、照相模式快门开/关输出分辨率全量对齐、「去除照相模式的 Logo」开关（`res_hook.c`）以及解耦协作的「抗锯齿覆盖（实验性）」（不修改 / 关闭抗锯齿 / `DirectTAA v1`，`aa_hook.c`）。
 
 ---
@@ -32,6 +32,7 @@
 6. **`res_hook` / `aa_hook` 解耦架构与 `>100%` 照相模式 `DirectTAA` 成品接管（2026-12-24 实证）** `[V]`：
    - `res_hook` 独占分辨率覆写（`applyChosenResolution`）、`superResRT`、`PresentCamera` 与照相模式拦截，通过 6 个内部协作接口（`res_set_force_scene_rt` / `res_ensure_scene_rt_for_camera` / `res_get_scene_rt_state` / `res_restore_present_blit` / `res_set_photo_source_rt` / `res_is_present_camera`）供 `aa_hook` 复用，彻底消除重复 hook 与双 `PresentCamera` 冲突。
    - 赛道/关特效照相模式走 `standaloneTAA=1` 时，`MainCamera` 先将**未抗锯齿的原始抖动帧**渲染到 `superResRT`，再由 `BeforeImageEffects` 将多帧融合结果写入 `hist_write` 交 `PresentCamera` 呈现；若 `>100%` 照相模式直读 `superResRT`，拍出的超清照片会彻底绕过 `DirectTAA`。必须在每帧 `prepare_standalone_direct_taa_frame_on_unity_main` 中将 `hist_write` 登记至 `res_set_photo_source_rt(hist_write)`（退出/销毁时清零），使快门开/关拍照优先读 `taaRT`（开特效 `beautifyActive=1` 时 `Beautify` 本身将 `DirectTAA` 写回 `superResRT`，自然回落读 `superResRT`）。
+   - **独立 `DirectTAA` 与车手选择叠加相机冲突修复（2026-12-28 实证）**：在 `standaloneTAA=1`（`g_force_scene_rt=true`，如关特效车库/选车手界面）路径下，`aa_hook` 在 `MainCamera`（`depth=-1.0`）的 `BeforeImageEffects` 已将 `superResRT` 处理完毕写入 `hist_write`，并由 `PresentCamera` 将 `hist_write` Blit 至屏幕；若 `res_hook.c` 的 `sync_overlay_cameras` 仍把车手叠加相机（`depth=0.0, ClearFlags=Nothing`）绑进 `superResRT`，车手会画在不再上屏的缓冲区导致完全消失。修复：当 `g_force_scene_rt` 为真时解绑叠加相机令其直绘 Backbuffer，并将 `PresentCamera.depth` 夹在主相机与叠加相机之间（`Main(-1.0) → Present(-0.5) → DriverCam(0.0)`），`MEIZU_20` 实机验证车手恢复显示且不污染 TAA 历史帧。
    - `DirectTAA v1` 采用实测整体抗锯齿效果最佳的 `v11 DirectTAAv9` 完整算法与 `0.94 / 0.87` 混合权重（独立 Shader 名 `Hidden/AlaMobile/DirectTAAv1`、唯一 CAB/Hash128 与缓存名 `ala_taa_direct_v1.bundle` 防旧 PSO 缓存碰撞），同时保留 32-bit `RGB111110Float` HDR RT + `PresentCamera Clear Nothing` 零画质代价省电优化。
 
 ---

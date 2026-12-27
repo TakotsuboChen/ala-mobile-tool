@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-12-27
+> 状态：**活跃** · 最后编纂：2026-12-28
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -194,6 +194,7 @@
 | [`notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`](notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md) | 活跃 | **渲染分辨率覆盖、照相模式超清对齐与去 Logo（`res_hook`）及抗锯齿覆盖（`DirectTAA v1r2`）逆向实测**：Unity 2022.3.62f3 Vulkan 车库/赛道管线真相、50%–200% 覆盖与车手叠加相机防黑屏、照相模式快门开/关 >100% 直取 `taaRT`/`superResRT`（含 `Hidden/MotionBlur/Apply` Y-flip 抵消与 GPU sRGB 加速）与 `SafePanelReplay/Watermark` 显隐/合成，以及已合入 `main` 的 `res_hook`/`aa_hook` 解耦架构、`DirectTAA v1r2`（禁用 `glslc -O`/零 `OpSwitch`/`OpIsNan`/`CullDistance` + `Graphics.Blit` 回写修复 Adreno 650 黑屏）、Adreno 740 Scene 功耗边界与 13 条已否决死路 |
 | [`notes/UNITY_LOG_HOOK.md`](notes/UNITY_LOG_HOOK.md) | 活跃 | **Unity C# 异常/错误只读捕手（`unity_log_hook`）**：Unity 2022.3 `libunity.so` 走 `Application.HasLogCallback`/`CallLogCallback` 派发机制实证、无委托判空安全反汇编依据、非阻塞 5s 去重 + 60 条上限异步落盘 `ala_tool_native.log` 实现与已否决的 `DebugLogHandler` 方案 |
 | [`notes/UPDATE_AND_DOWNLOAD.md`](notes/UPDATE_AND_DOWNLOAD.md) | 活跃 | **更新检查、跨进程强更缓存与多源测速下载（`1.0.7 Fix 3`）**：`Fix 1` 漏检 `Fix 2` 根因、`CrossPkgMailbox/update_latest.json` 跨进程 0ms 秒判缓存、API/APK 镜像分池实测与假 404 防护、以及并发 256KB `Range` 真字节测速 + `PK\x03\x04` 验真 + 低速自动切源下载器 |
+| [`notes/TRACK_LIMITS_OVERLAY.md`](notes/TRACK_LIMITS_OVERLAY.md) | 活跃 | **显示实际赛道边界（`track_limits_hook`）**：全 `libil2cpp.so` 唯一删成绩碰撞链路（`trackColliderIds` 4 轮 OR 合并）、PhysX 4.1 `Gu::TriangleMesh` CPU 直读绕过 `m_IsReadable=False`、主赛道连通分量过滤 + 路肩漏面毛刺清理 + 开放端点自动桥接、以及伊莫拉三重原版地图坑与红牛环漏面实证 |
 
 ### 设计契约（`design/`）
 
