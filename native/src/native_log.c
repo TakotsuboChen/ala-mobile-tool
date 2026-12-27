@@ -197,6 +197,8 @@ static void truncate_log_file(const char *path) {
  */
 static void *logq_writer(void *arg) {
     (void) arg;
+    static char batch_buf[16384];
+    static unsigned warned = 0;
     for (;;) {
         const unsigned end = g_logq_seq;
         unsigned i = g_logq_done;
@@ -204,30 +206,44 @@ static void *logq_writer(void *arg) {
             usleep(20000);   // 20ms
             continue;
         }
-        int wrote_any = 0;
+        resolve_log_path();
+        if (g_log_path[0] == '\0') {
+            g_logq_done = end;
+            continue;
+        }
+        // 单批仅 open / fstat / close 一次，将本窗口内所有待落盘日志合并写入，
+        // 避免每行往返一次 Android FUSE MediaProvider。
+        int f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        if (f >= 0) {
+            struct stat st;
+            if (fstat(f, &st) == 0 && st.st_size > MAX_LOG_SIZE) {
+                close(f);
+                truncate_log_file(g_log_path);
+                f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+            }
+        }
+        size_t batch_len = 0;
         while (i != end) {
-            resolve_log_path();
-            if (g_log_path[0] == '\0') { g_logq_done = end; break; }
             const char *line = g_logq[i & LOGQ_MASK];
-            int f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
-            if (f >= 0) {
-                struct stat st;
-                if (fstat(f, &st) == 0 && st.st_size > MAX_LOG_SIZE) {
-                    close(f);
-                    truncate_log_file(g_log_path);
-                    f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+            size_t len = strnlen(line, LOG_LINE_MAX - 1);
+            if (f >= 0 && len > 0) {
+                if (batch_len + len > sizeof(batch_buf)) {
+                    if (batch_len > 0) {
+                        (void) write(f, batch_buf, batch_len);
+                        batch_len = 0;
+                    }
                 }
-                if (f >= 0) {
-                    write(f, line, strlen(line));
-                    close(f);
-                    wrote_any = 1;
+                if (len <= sizeof(batch_buf)) {
+                    memcpy(batch_buf + batch_len, line, len);
+                    batch_len += len;
+                } else {
+                    (void) write(f, line, len);
                 }
             }
-            g_logq_done = ++i;   // 逐行推进：即使写失败也前进，避免卡死队头
+            g_logq_done = ++i;   // 拷出槽位即推进：即使写失败也不卡死队头
         }
         // 溢出告警：每丢弃 256 行补一条。⚠️ **直接写文件、不经队列**——
         // 本线程已是队列的消费者，再从消费者侧入队会破坏单生产者前提。
-        static unsigned warned = 0;
         const unsigned dropped = g_logq_drop;
         if (dropped >= warned + 256) {
             warned = dropped;
@@ -235,13 +251,28 @@ static void *logq_writer(void *arg) {
             int wl = snprintf(w, sizeof(w),
                      "native_log: %u lines dropped (queue full; slow log storage)\n",
                      dropped);
-            int f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
-            if (f >= 0) {
-                write(f, w, (size_t) wl);
-                close(f);
+            if (f >= 0 && wl > 0) {
+                size_t ulen = (size_t) wl;
+                if (batch_len + ulen > sizeof(batch_buf)) {
+                    if (batch_len > 0) {
+                        (void) write(f, batch_buf, batch_len);
+                        batch_len = 0;
+                    }
+                }
+                if (ulen <= sizeof(batch_buf)) {
+                    memcpy(batch_buf + batch_len, w, ulen);
+                    batch_len += ulen;
+                } else {
+                    (void) write(f, w, ulen);
+                }
             }
         }
-        (void) wrote_any;
+        if (f >= 0) {
+            if (batch_len > 0) {
+                (void) write(f, batch_buf, batch_len);
+            }
+            close(f);
+        }
     }
     return NULL;
 }
@@ -249,18 +280,21 @@ static void *logq_writer(void *arg) {
 void native_log_flush(void) {
     // 崩溃 handler 调用：尽力把队列里已格式化的行写出去。
     // 用**非阻塞**的 open + 直接 write，不碰任何可能已被持有的锁。
-    if (!g_logq_started) return;
+    if (!g_logq_started || g_log_path[0] == '\0') return;
     const unsigned end = g_logq_seq;
     unsigned i = g_logq_done;
+    if (i == end) return;
+    int f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (f < 0) return;
     while (i != end) {
-        if (g_log_path[0] == '\0') break;
-        int f = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
-        if (f < 0) break;
         const char *line = g_logq[i & LOGQ_MASK];
-        write(f, line, strlen(line));
-        close(f);
+        size_t len = strnlen(line, LOG_LINE_MAX - 1);
+        if (len > 0) {
+            (void) write(f, line, len);
+        }
         i++;
     }
+    close(f);
 }
 
 static void logq_start_once(void) {

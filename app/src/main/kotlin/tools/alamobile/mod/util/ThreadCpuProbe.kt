@@ -2,6 +2,7 @@ package tools.alamobile.mod.util
 
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import java.io.File
 
 /**
@@ -60,11 +61,13 @@ object ThreadCpuProbe {
         Logger.i(TAG, "ThreadCpuProbe started (interval=${INTERVAL_MS / 1000}s)")
     }
 
+    private data class ThreadSample(val tid: String, val name: String, val ticks: Long)
+
     /** 首轮采样（启动即出一条基线数据，不等 10s）。 */
     private fun sample() {
+        val nowMs = SystemClock.elapsedRealtime()
         val clockTicks = readClockTicks()
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val periodMs = INTERVAL_MS
 
         // 进程内存快照：statm 字段2 = resident（当前物理页），
         // 字段1 = total（VSZ，含映射）。页大小 4KB。
@@ -81,8 +84,7 @@ object ThreadCpuProbe {
         val taskDir = File("/proc/self/task")
         val threads = taskDir.listFiles() ?: return
         val sb = StringBuilder("CPUprobe cores=$cores")
-        var totalTicks = 0L
-        val entries = ArrayList<Pair<String, Long>>(threads.size)
+        val entries = ArrayList<ThreadSample>(threads.size)
         for (t in threads) {
             try {
                 val stat = File(t, "stat").readText()
@@ -96,25 +98,40 @@ object ThreadCpuProbe {
                 val name = stat.substring(stat.indexOf('(') + 1, closeParen)
                 val ticks = utime + stime
                 if (ticks > 0) {
-                    entries.add(name to ticks)
-                    totalTicks += ticks
+                    entries.add(ThreadSample(t.name, name, ticks))
                 }
             } catch (_: Throwable) {
                 // 线程已退出，跳过
             }
         }
 
-        // 与上轮快照做差分 → 窗口内真实占用。ticks/ms → 百分比：
-        // percent = Δticks / (clk_tck * Δs) / cores * 100
+        // 与上轮快照按 tid（而非 comm 名称）做差分，防止同名线程（如多个
+        // lamobileFormula 线程）互相覆盖基准导致跨线程错减、占用随运行时长虚假爬升。
+        // ticks/ms → 百分比：percent = Δticks / (clk_tck * Δs) / cores * 100
         val prev = lastSnapshot
-        lastSnapshot = entries.toMap()
-        if (prev == null) return  // 首轮只有基线累计值，无数分差
+        val prevMs = lastSampleElapsedMs
+        val currentMap = HashMap<String, Long>(entries.size * 2)
+        for (e in entries) {
+            currentMap[e.tid] = e.ticks
+        }
+        lastSnapshot = currentMap
+        lastSampleElapsedMs = nowMs
+        if (prev == null || prevMs <= 0L) return  // 首轮只有基线累计值，无法做差
 
+        val periodMs = nowMs - prevMs
+        if (periodMs < 1_000L) return
         val dtTicks = (periodMs / 1000.0) * clockTicks * cores
         if (dtTicks <= 0) return
-        val sorted = entries.mapNotNull { (name, ticks) ->
-            val delta = ticks - (prev[name] ?: 0L)
-            if (delta <= 0) return@mapNotNull null
+
+        // 同名线程各自按 tid 算完真实增量后再按名称累加汇总展示
+        val deltaByName = HashMap<String, Long>()
+        for (e in entries) {
+            val delta = e.ticks - (prev[e.tid] ?: 0L)
+            if (delta > 0L) {
+                deltaByName[e.name] = (deltaByName[e.name] ?: 0L) + delta
+            }
+        }
+        val sorted = deltaByName.entries.mapNotNull { (name, delta) ->
             val percent = (delta / dtTicks) * 100.0
             if (percent < MIN_PERCENT) null else name to percent
         }.sortedByDescending { it.second }
@@ -128,6 +145,7 @@ object ThreadCpuProbe {
     }
 
     private var lastSnapshot: Map<String, Long>? = null
+    private var lastSampleElapsedMs: Long = 0L
 
     /** CLK_TCK：Android arm64 恒为 100，但运行时读 sysconf 兜底防变更。 */
     private fun readClockTicks(): Double {

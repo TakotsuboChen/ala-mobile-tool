@@ -98,6 +98,12 @@ typedef struct {
     int64_t  mtime_nsec;
 } file_stat_sig_t;
 
+typedef struct {
+    int8_t livery[MAX_TEAMS];   // 0 = unchecked, 1 = readable, -1 = unreadable
+    int8_t suit[MAX_TEAMS];
+    int8_t helmet[MAX_DRIVERS];
+} livery_readable_cache_t;
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Global State
 // ═══════════════════════════════════════════════════════════════════════════
@@ -107,10 +113,13 @@ static bool            g_hooks_installed = false;
 static char            g_media_dir[512] = "/sdcard/Android/media/com.Takotsubo.AlamobileFormula";
 static bool            g_force_reload = true;
 
-static livery_table_t  g_trial_tbl;
-static livery_table_t  g_equip_tbl;
-static file_stat_sig_t g_trial_sig;
-static file_stat_sig_t g_equip_sig;
+static livery_table_t          g_trial_tbl;
+static livery_table_t          g_equip_tbl;
+static livery_readable_cache_t g_trial_readable;
+static livery_readable_cache_t g_equip_readable;
+static uint64_t                g_readable_cache_gen = 1;
+static file_stat_sig_t         g_trial_sig;
+static file_stat_sig_t         g_equip_sig;
 
 static atomic_bool     g_any_custom_injected = false;
 
@@ -880,6 +889,32 @@ static int count_protected_slots(const livery_table_t *tbl) {
     return n;
 }
 
+static void invalidate_readable_cache_locked(void) {
+    memset(&g_trial_readable, 0, sizeof(g_trial_readable));
+    memset(&g_equip_readable, 0, sizeof(g_equip_readable));
+    g_readable_cache_gen++;
+}
+
+static void invalidate_readable_cache(void) {
+    pthread_mutex_lock(&g_lock);
+    invalidate_readable_cache_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+static const livery_slot_t *table_slot_ptr_locked(const livery_table_t *tbl, slot_kind_t kind, int32_t id) {
+    if (kind == SLOT_KIND_LIVERY && id >= 0 && id < MAX_TEAMS) return &tbl->livery[id];
+    if (kind == SLOT_KIND_SUIT && id >= 0 && id < MAX_TEAMS) return &tbl->suit[id];
+    if (kind == SLOT_KIND_HELMET && id >= 0 && id < MAX_DRIVERS) return &tbl->helmet[id];
+    return NULL;
+}
+
+static int8_t *readable_cache_slot_ptr_locked(livery_readable_cache_t *cache, slot_kind_t kind, int32_t id) {
+    if (kind == SLOT_KIND_LIVERY && id >= 0 && id < MAX_TEAMS) return &cache->livery[id];
+    if (kind == SLOT_KIND_SUIT && id >= 0 && id < MAX_TEAMS) return &cache->suit[id];
+    if (kind == SLOT_KIND_HELMET && id >= 0 && id < MAX_DRIVERS) return &cache->helmet[id];
+    return NULL;
+}
+
 static bool sync_configs_locked(void) {
     char trial_path[600];
     char equip_path[600];
@@ -904,6 +939,8 @@ static bool sync_configs_locked(void) {
             changed = true;
         }
         g_trial_sig = cur_trial;
+        memset(&g_trial_readable, 0, sizeof(g_trial_readable));
+        g_readable_cache_gen++;
         NLOGI("livery: trial config synced (exists=%d active=%d diff=%d)",
               cur_trial.existed ? 1 : 0, count_active_slots(&g_trial_tbl), tbl_diff ? 1 : 0);
     }
@@ -924,6 +961,8 @@ static bool sync_configs_locked(void) {
             changed = true;
         }
         g_equip_sig = cur_equip;
+        memset(&g_equip_readable, 0, sizeof(g_equip_readable));
+        g_readable_cache_gen++;
         NLOGI("livery: equipped config synced (exists=%d active=%d diff=%d)",
               cur_equip.existed ? 1 : 0, count_active_slots(&g_equip_tbl), tbl_diff ? 1 : 0);
     }
@@ -935,20 +974,16 @@ static bool sync_configs_locked(void) {
 static slot_mode_t find_slot_state(slot_kind_t kind, int32_t id, livery_slot_t *out, char *media_dir_out, size_t media_dir_cap) {
     slot_mode_t mode = SLOT_MODE_NONE;
     pthread_mutex_lock(&g_lock);
-    sync_configs_locked();
-
-    const livery_slot_t *t = NULL;
-    const livery_slot_t *e = NULL;
-    if (kind == SLOT_KIND_LIVERY && id >= 0 && id < MAX_TEAMS) {
-        t = &g_trial_tbl.livery[id];
-        e = &g_equip_tbl.livery[id];
-    } else if (kind == SLOT_KIND_SUIT && id >= 0 && id < MAX_TEAMS) {
-        t = &g_trial_tbl.suit[id];
-        e = &g_equip_tbl.suit[id];
-    } else if (kind == SLOT_KIND_HELMET && id >= 0 && id < MAX_DRIVERS) {
-        t = &g_trial_tbl.helmet[id];
-        e = &g_equip_tbl.helmet[id];
+    // Hot path (called from GetResolvedTeam / PlayerPrefs during race laps):
+    // never stat() config files on UnityMain here; configs are synced on install,
+    // live-update broadcast, and OnApplicationFocus(true). Only sync lazily if
+    // g_force_reload is still set (e.g. cold boot or media_dir changed).
+    if (g_force_reload) {
+        sync_configs_locked();
     }
+
+    const livery_slot_t *t = table_slot_ptr_locked(&g_trial_tbl, kind, id);
+    const livery_slot_t *e = table_slot_ptr_locked(&g_equip_tbl, kind, id);
 
     const livery_slot_t *pick = (t != NULL && t->mode != SLOT_MODE_NONE)
         ? t
@@ -970,7 +1005,9 @@ static bool find_slot(slot_kind_t kind, int32_t id, livery_slot_t *out, char *me
 
 static bool has_any_protected_slot(void) {
     pthread_mutex_lock(&g_lock);
-    sync_configs_locked();
+    if (g_force_reload) {
+        sync_configs_locked();
+    }
     int total = count_protected_slots(&g_trial_tbl) + count_protected_slots(&g_equip_tbl);
     pthread_mutex_unlock(&g_lock);
     return total > 0;
@@ -1581,6 +1618,7 @@ static int gpu_pool_prune_stale_on_unity_main(void) {
     }
     if (detached > 0) {
         g_prewarmed_era_mask = 0;
+        invalidate_readable_cache();
         NLOGI("livery: GPU texture pool pruned (detached=%d kept=%d)", detached, kept);
     }
     return detached;
@@ -2653,34 +2691,73 @@ static void *load_slot_as_texture(const char *media_dir, const livery_slot_t *sl
 // Verify that a slot's backing file can actually be opened for reading by the game process
 // (catches FUSE EACCES on legacy .jpg/.png files or missing blobs) before telling Unity to
 // switch to custom livery/suit/helmet mode — prevents blank-white models and SetLivery exceptions.
-static bool slot_blob_is_readable(const char *media_dir, const livery_slot_t *slot) {
+// Result is cached per (table, kind, id) and invalidated on config reload / focus regain / pool prune,
+// so hot paths like GetResolvedTeam() execute zero FUSE syscalls on UnityMain during race laps.
+static bool slot_blob_is_readable(slot_kind_t kind, const char *media_dir, const livery_slot_t *slot) {
     if (media_dir == NULL || slot == NULL || !slot->active) return false;
+
+    uint64_t cache_gen = 0;
+    bool from_trial = false;
+    bool can_cache = false;
+
+    pthread_mutex_lock(&g_lock);
+    const livery_slot_t *t = table_slot_ptr_locked(&g_trial_tbl, kind, slot->id);
+    const livery_slot_t *e = table_slot_ptr_locked(&g_equip_tbl, kind, slot->id);
+    const livery_slot_t *pick = (t != NULL && t->mode != SLOT_MODE_NONE)
+        ? t
+        : ((e != NULL && e->mode != SLOT_MODE_NONE) ? e : NULL);
+    if (pick != NULL && pick->active && strcmp(pick->blob_rel, slot->blob_rel) == 0) {
+        from_trial = (pick == t);
+        int8_t *cell = readable_cache_slot_ptr_locked(
+            from_trial ? &g_trial_readable : &g_equip_readable, kind, slot->id);
+        if (cell != NULL) {
+            int8_t cached = *cell;
+            if (cached != 0) {
+                pthread_mutex_unlock(&g_lock);
+                return cached > 0;
+            }
+            cache_gen = g_readable_cache_gen;
+            can_cache = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+
     char full_path[800];
     snprintf(full_path, sizeof(full_path), "%s/%s", media_dir, slot->blob_rel);
 
-    struct stat st;
-    if (stat(full_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
-        gpu_pool_has_path_stat(full_path, &st)) {
-        return true;
-    }
-
+    bool readable = false;
     int fd = open(full_path, O_RDONLY);
     if (fd >= 0) {
         close(fd);
-        return true;
+        readable = true;
+    } else {
+        int err = errno;
+        static char s_last_warn_path[256] = {0};
+        static int64_t s_last_warn_ms = 0;
+        int64_t now = monotonic_ms();
+        if (strcmp(s_last_warn_path, slot->blob_rel) != 0 || now - s_last_warn_ms >= 3000) {
+            snprintf(s_last_warn_path, sizeof(s_last_warn_path), "%s", slot->blob_rel);
+            s_last_warn_ms = now;
+            NLOGW("livery: slot id=%d unreadable (%s, errno=%d: %s), falling back to stock",
+                  slot->id, full_path, err, strerror(err));
+        }
     }
 
-    int err = errno;
-    static char s_last_warn_path[256] = {0};
-    static int64_t s_last_warn_ms = 0;
-    int64_t now = monotonic_ms();
-    if (strcmp(s_last_warn_path, slot->blob_rel) != 0 || now - s_last_warn_ms >= 3000) {
-        snprintf(s_last_warn_path, sizeof(s_last_warn_path), "%s", slot->blob_rel);
-        s_last_warn_ms = now;
-        NLOGW("livery: slot id=%d unreadable (%s, errno=%d: %s), falling back to stock",
-              slot->id, full_path, err, strerror(err));
+    if (can_cache) {
+        pthread_mutex_lock(&g_lock);
+        if (g_readable_cache_gen == cache_gen) {
+            const livery_slot_t *cur = table_slot_ptr_locked(
+                from_trial ? &g_trial_tbl : &g_equip_tbl, kind, slot->id);
+            int8_t *cell = readable_cache_slot_ptr_locked(
+                from_trial ? &g_trial_readable : &g_equip_readable, kind, slot->id);
+            if (cur != NULL && cur->active && strcmp(cur->blob_rel, slot->blob_rel) == 0 && cell != NULL) {
+                *cell = readable ? 1 : -1;
+            }
+        }
+        pthread_mutex_unlock(&g_lock);
     }
-    return false;
+
+    return readable;
 }
 
 // Returns: 0 = pass-through (不修改), 1 = custom override (可读自定义), 2 = force stock (原厂默认)
@@ -2708,7 +2785,7 @@ static int match_player_prefs_slot(void *il2cpp_str) {
         char media_dir[512];
         slot_mode_t mode = find_slot_state(SLOT_KIND_HELMET, driver_id, &slot, media_dir, sizeof(media_dir));
         if (mode == SLOT_MODE_FORCE_STOCK) return 2;
-        if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(media_dir, &slot)) return 1;
+        if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(SLOT_KIND_HELMET, media_dir, &slot)) return 1;
         return 0;
     }
 
@@ -2722,7 +2799,7 @@ static int match_player_prefs_slot(void *il2cpp_str) {
         char media_dir[512];
         slot_mode_t mode = find_slot_state(SLOT_KIND_SUIT, team_id, &slot, media_dir, sizeof(media_dir));
         if (mode == SLOT_MODE_FORCE_STOCK) return 2;
-        if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(media_dir, &slot)) return 1;
+        if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(SLOT_KIND_SUIT, media_dir, &slot)) return 1;
         return 0;
     }
 
@@ -2743,7 +2820,7 @@ static void *proxy_get_livery(void *self, int32_t team_id, void *mi) {
         if (s != NULL) return s;
     }
     if (mode == SLOT_MODE_CUSTOM &&
-        slot_blob_is_readable(media_dir, &slot) &&
+        slot_blob_is_readable(SLOT_KIND_LIVERY, media_dir, &slot) &&
         ensure_il2cpp_exports() && g_string_new != NULL) {
         char buf[32];
         snprintf(buf, sizeof(buf), "ala_%d_%d_custom", slot.paint_metallic, slot.finish_matte);
@@ -2944,7 +3021,7 @@ static void proxy_check_custom_team_colors(void *self, void *tex, void *mi) {
             char media_dir[512];
             if (find_slot_state(SLOT_KIND_LIVERY, team_id, &slot, media_dir, sizeof(media_dir)) == SLOT_MODE_CUSTOM &&
                 slot.has_team_colors &&
-                slot_blob_is_readable(media_dir, &slot)) {
+                slot_blob_is_readable(SLOT_KIND_LIVERY, media_dir, &slot)) {
                 write_color32_pair_to_team_colors(self, slot.primary_rgba, slot.secondary_rgba);
                 return;
             }
@@ -3153,7 +3230,7 @@ static void proxy_set_team_colors(int32_t team_id, uint32_t color1, uint32_t col
     char media_dir[512];
     if (find_slot_state(SLOT_KIND_LIVERY, team_id, &slot, media_dir, sizeof(media_dir)) == SLOT_MODE_CUSTOM &&
         slot.has_team_colors &&
-        slot_blob_is_readable(media_dir, &slot)) {
+        slot_blob_is_readable(SLOT_KIND_LIVERY, media_dir, &slot)) {
         color1 = slot.primary_rgba;
         color2 = slot.secondary_rgba;
     }
@@ -3886,7 +3963,7 @@ static void apply_podium_name_font_style(void *driver_face_mgr, int32_t driver_i
     char hdir[512];
     slot_mode_t hmode = find_slot_state(SLOT_KIND_HELMET, driver_id, &hslot, hdir, sizeof(hdir));
     bool ff = (hmode == SLOT_MODE_CUSTOM && hslot.has_driver_meta &&
-               hslot.driver_family_first && slot_blob_is_readable(hdir, &hslot));
+               hslot.driver_family_first && slot_blob_is_readable(SLOT_KIND_HELMET, hdir, &hslot));
 
     int32_t off_first = (g_u.off_dfm_first_names >= 0) ? g_u.off_dfm_first_names : 0x38;
     int32_t off_last  = (g_u.off_dfm_last_names  >= 0) ? g_u.off_dfm_last_names  : 0x40;
@@ -4024,7 +4101,7 @@ static void *proxy_get_resolved_team(void *self, int32_t team_id, void *mi) {
             if (s_eng  != NULL) write_obj_field(rtd, 0x20, s_eng);
             if (s_nat  != NULL) write_obj_field(rtd, 0x28, s_nat);
         }
-    } else if (lmode == SLOT_MODE_CUSTOM && lslot.has_team_meta && slot_blob_is_readable(ldir, &lslot)) {
+    } else if (lmode == SLOT_MODE_CUSTOM && lslot.has_team_meta && slot_blob_is_readable(SLOT_KIND_LIVERY, ldir, &lslot)) {
         if (lslot.team_en_name[0] != '\0') {
             void *s = g_string_new(lslot.team_en_name);
             if (s != NULL) write_obj_field(rtd, 0x18, s);
@@ -4079,7 +4156,7 @@ static void *proxy_get_resolved_team(void *self, int32_t team_id, void *mi) {
                             }
                         }
                     }
-                } else if (hmode == SLOT_MODE_CUSTOM && hslot.has_driver_meta && slot_blob_is_readable(hdir, &hslot)) {
+                } else if (hmode == SLOT_MODE_CUSTOM && hslot.has_driver_meta && slot_blob_is_readable(SLOT_KIND_HELMET, hdir, &hslot)) {
                     const char *first_out = hslot.driver_first;
                     const char *last_out  = hslot.driver_last;
                     if (hslot.driver_family_first && g_family_first_swap_depth > 0 &&
@@ -4118,7 +4195,7 @@ static bool is_driver_helmet_custom(int32_t driver_id) {
     if (mode == SLOT_MODE_FORCE_STOCK) {
         return false;
     }
-    if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(media_dir, &slot)) {
+    if (mode == SLOT_MODE_CUSTOM && slot_blob_is_readable(SLOT_KIND_HELMET, media_dir, &slot)) {
         return true;
     }
     if (g_pp_has_key_orig == NULL || g_pp_get_int1_orig == NULL || g_string_new == NULL) {
@@ -4580,6 +4657,7 @@ static void proxy_event_system_update(void *self, void *mi) {
     if (atomic_exchange(&g_focus_check_pending, false)) {
         pthread_mutex_lock(&g_lock);
         bool changed = sync_configs_locked();
+        invalidate_readable_cache_locked();
         pthread_mutex_unlock(&g_lock);
         if (changed) {
             dec_cache_clear_all();
@@ -4654,6 +4732,7 @@ void livery_set_media_dir(const char *media_dir) {
         g_media_dir[--len] = '\0';
     }
     g_force_reload = true;
+    invalidate_readable_cache_locked();
     pthread_mutex_unlock(&g_lock);
 }
 
