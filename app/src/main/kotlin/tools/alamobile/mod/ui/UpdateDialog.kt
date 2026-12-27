@@ -129,13 +129,17 @@ fun UpdateDialog(
 
                                 isDownloading = true
                                 downloadError = null
-                                downloadStatus = "正在下载..."
+                                downloadStatus = "正在测速..."
                                 scope.launch {
                                     UpdateDownloader.download(
                                         context = context,
                                         downloadUrl = updateInfo.apkDownloadUrl,
                                         fileName = updateInfo.apkFileName,
                                         callback = object : DownloadCallback {
+                                            override fun onProbing() {
+                                                downloadStatus = "正在测速..."
+                                            }
+
                                             override fun onProgress(
                                                 downloadedBytes: Long,
                                                 totalBytes: Long,

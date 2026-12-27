@@ -260,10 +260,17 @@ fun OverviewPagerMiuix(
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                     scope.launch {
-                                        val result = UpdateChecker.checkLatest(UpdatePreferences.getChannel(context))
+                                        val channel = UpdatePreferences.getChannel(context)
+                                        val t0 = android.os.SystemClock.elapsedRealtime()
+                                        val result = UpdateChecker.checkLatest(channel)
+                                        val elapsed = android.os.SystemClock.elapsedRealtime() - t0
                                         isCheckingUpdate = false
                                         when (result) {
                                             is UpdateCheckResult.Failed -> {
+                                                tools.alamobile.mod.util.Logger.w(
+                                                    "UpdateCheck",
+                                                    "manual check channel=$channel → Failed in ${elapsed}ms"
+                                                )
                                                 android.widget.Toast.makeText(
                                                     context,
                                                     "检查更新失败，请稍后重试",
@@ -271,6 +278,10 @@ fun OverviewPagerMiuix(
                                                 ).show()
                                             }
                                             is UpdateCheckResult.NoUpdate -> {
+                                                tools.alamobile.mod.util.Logger.i(
+                                                    "UpdateCheck",
+                                                    "manual check channel=$channel → NoUpdate in ${elapsed}ms"
+                                                )
                                                 android.widget.Toast.makeText(
                                                     context,
                                                     "当前已是最新版本",
@@ -279,13 +290,21 @@ fun OverviewPagerMiuix(
                                             }
                                             is UpdateCheckResult.HasUpdate -> {
                                                 val info = result.info
-                                                // 记录已知最新 versionCode（ForceUpdateGate 缓存写入源）
+                                                val outdated = info.latestVersionCode != null &&
+                                                    info.latestVersionCode > BuildConfig.VERSION_CODE
+                                                tools.alamobile.mod.util.Logger.i(
+                                                    "UpdateCheck",
+                                                    "manual check channel=$channel → release tag=${info.tagName} " +
+                                                        "latest=${info.latestVersionCode} current=${BuildConfig.VERSION_CODE} " +
+                                                        "outdated=$outdated in ${elapsed}ms"
+                                                )
+                                                // 记录已知最新 versionCode（ForceUpdateGate 缓存写入源，同步跨包信箱）
                                                 info.latestVersionCode?.let {
-                                                    tools.alamobile.mod.update.ForceUpdateGate.recordLatestVersionCode(context, it)
+                                                    tools.alamobile.mod.update.ForceUpdateGate.recordLatestVersionCode(
+                                                        context, it, info.latestVersionName
+                                                    )
                                                 }
-                                                if (info.latestVersionCode == null ||
-                                                    info.latestVersionCode <= BuildConfig.VERSION_CODE
-                                                ) {
+                                                if (!outdated) {
                                                     android.widget.Toast.makeText(
                                                         context,
                                                         "当前已是最新版本",
@@ -334,40 +353,37 @@ private suspend fun runStartupUpdateCheck(
     val t0 = android.os.SystemClock.elapsedRealtime()
     val result = UpdateChecker.checkLatest(channel)
     val elapsed = android.os.SystemClock.elapsedRealtime() - t0
-    // ⚠️ 禁止用 result::class.simpleName——release 构建 R8 会把 sealed 子类名混淆成
-    // "qm2" 这类乱码（2026-09-13 实测），诊断日志必须用稳定字面量。
-    tools.alamobile.mod.util.Logger.i(
-        "UpdateCheck", "startup check channel=$channel → ${resultLabel(result)} in ${elapsed}ms"
-    )
     setChecking(false)
 
     when (result) {
         is UpdateCheckResult.HasUpdate -> {
             val info = result.info
-            // 记录已知最新 versionCode：游戏进程 ForceUpdateGate 秒判缓存的写入源
+            val outdated = info.latestVersionCode != null && info.latestVersionCode > BuildConfig.VERSION_CODE
+            tools.alamobile.mod.util.Logger.i(
+                "UpdateCheck",
+                "startup check channel=$channel → release tag=${info.tagName} " +
+                    "latest=${info.latestVersionCode} current=${BuildConfig.VERSION_CODE} " +
+                    "outdated=$outdated in ${elapsed}ms"
+            )
+            // 记录已知最新 versionCode：游戏进程 ForceUpdateGate 秒判缓存的写入源（同步跨包信箱）
             info.latestVersionCode?.let {
-                tools.alamobile.mod.update.ForceUpdateGate.recordLatestVersionCode(context, it)
+                tools.alamobile.mod.update.ForceUpdateGate.recordLatestVersionCode(
+                    context, it, info.latestVersionName
+                )
             }
-            if (info.latestVersionCode != null && info.latestVersionCode > BuildConfig.VERSION_CODE) {
+            if (outdated) {
                 // 强制升级：不再检查跳过标记，有新版本必弹
                 onUpdate(info)
             }
         }
         is UpdateCheckResult.NoUpdate -> tools.alamobile.mod.util.Logger.i(
-            "UpdateCheck", "startup check: no release on channel=$channel"
+            "UpdateCheck", "startup check channel=$channel → NoUpdate in ${elapsed}ms"
         )
         is UpdateCheckResult.Failed -> tools.alamobile.mod.util.Logger.w(
-            "UpdateCheck", "startup check failed (network), fail-open"
+            "UpdateCheck", "startup check channel=$channel → Failed (network, fail-open) in ${elapsed}ms"
         )
     }
     onDone()
-}
-
-/** 更新检查结果的稳定字面量（R8 会混淆 sealed 子类名，见调用点注释）。 */
-private fun resultLabel(r: UpdateCheckResult): String = when (r) {
-    is UpdateCheckResult.HasUpdate -> "HasUpdate"
-    is UpdateCheckResult.NoUpdate -> "NoUpdate"
-    is UpdateCheckResult.Failed -> "Failed"
 }
 
 /**

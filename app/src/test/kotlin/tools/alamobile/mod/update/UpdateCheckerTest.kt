@@ -1,7 +1,9 @@
 package tools.alamobile.mod.update
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateCheckerTest {
@@ -47,6 +49,7 @@ class UpdateCheckerTest {
         val parsed = UpdateChecker.parseRelease(fixRelease)
         assertEquals(107301, parsed?.latestVersionCode)
         assertEquals("1.0.7 Fix 1", parsed?.latestVersionName)
+        assertEquals("v1.0.7-Fix-1", parsed?.tagName)
 
         val bodyFallbackRelease = GitHubRelease(
             tagName = "hotfix-custom-tag",

@@ -45,7 +45,8 @@ data class UpdateInfo(
     val latestVersionName: String,
     val releaseNote: String,
     val apkDownloadUrl: String,
-    val apkFileName: String
+    val apkFileName: String,
+    val tagName: String = "",
 )
 
 /**
@@ -90,23 +91,22 @@ object UpdateChecker {
     }
 
     /**
-     * 全部候选源（2026-09-13 实测于目标设备网络；2026-10-26 复核）：
-     * 官方 API + 各镜像站。**全部并发请求，首个成功响应胜出，其余立即丢弃**
-     * ——单源最快则总耗时等于该源耗时（实测官方 0.7~1.0s、gh-proxy 0.71s）。
+     * 全部候选源（2026-12-27 实测核验）：
+     * 官方 API + 实测返回真实 JSON 200 的镜像站。**全部并发请求，首个成功响应胜出，
+     * 其余立即丢弃**——总耗时等于最快源耗时。
      *
-     * ⚠️ 只保留实测返回 200 的源：ghproxy.net/zwy.one/nxnow.top 返回 403
-     * （releases API 被镜像站拒绝）、ghfast.top/dgithub.xyz 超时、moeyy/
-     * gitmirror/99988866 等域名已失效——它们只会白占并发名额。
-     *
-     * 注：曾有一份镜像实测记录文档，从未落盘（结论已并入本注释，
-     * 2026-10-26 编纂时移除悬空引用）。重新测源时把结果补进这里，
-     * 不要再建单独文档。
+     * ⚠️ 2026-12-27 变更：
+     * - 移除 `ghproxy.monkeyray.net`（远端用户日志高频 FAIL，本机 >3s）；
+     * - 新增 `edgeone.gh-proxy.com`（EdgeOne 国内节点）与 `tvv.tw`（独立域名抗单点故障）；
+     * - 保留 `gh.catmak.name`（远端手机日志稳定 200，耗时 230~1000ms）；
+     * - `fastgit.cc` / `github.ednovas.xyz` 对 API 返回 404/403（仅支持下载），不加入 API 列表。
      */
     private val sources = listOf(
         "https://api.github.com",
-        "https://gh.catmak.name/https://api.github.com",
-        "https://ghproxy.monkeyray.net/https://api.github.com",
         "https://gh-proxy.com/https://api.github.com",
+        "https://edgeone.gh-proxy.com/https://api.github.com",
+        "https://gh.catmak.name/https://api.github.com",
+        "https://tvv.tw/https://api.github.com",
     )
 
     private fun candidateUrls(channel: Int): List<String> {
@@ -203,7 +203,14 @@ object UpdateChecker {
                 .build()
             ResilientHttp.updateCheck.execute(request, retryOnIoError = false).use { response ->
                 when {
-                    response.code == 404 -> true to null
+                    response.code == 404 -> {
+                        // 仅当响应是 GitHub API 真实 JSON 404 时才判定 NoUpdate；
+                        // 部分代理不支持 API 时会返回自有 HTML 404，必须视为源失败继续等其他源。
+                        val contentType = response.header("Content-Type").orEmpty()
+                        val errBody = response.body?.string().orEmpty()
+                        val isGitHubJson404 = isRealGitHubNotFound(contentType, errBody)
+                        isGitHubJson404 to null
+                    }
                     !response.isSuccessful -> false to null
                     else -> {
                         val body = response.body?.string() ?: return false to null
@@ -257,8 +264,16 @@ object UpdateChecker {
             latestVersionName = versionName,
             releaseNote = releaseNote,
             apkDownloadUrl = apkUrl,
-            apkFileName = apkFileName
+            apkFileName = apkFileName,
+            tagName = tagName,
         )
+    }
+
+    /** 判定 404 响应是否为 GitHub API 真实 JSON 错误，而非代理站的自有 HTML 404 页面。 */
+    internal fun isRealGitHubNotFound(contentType: String, body: String): Boolean {
+        if (contentType.contains("json", ignoreCase = true)) return true
+        val trimmed = body.trimStart()
+        return trimmed.startsWith("{") && trimmed.contains("\"message\"")
     }
 
     /**

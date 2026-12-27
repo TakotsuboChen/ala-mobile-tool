@@ -167,11 +167,101 @@ object ForceUpdateGate {
 
     /**
      * 记录「已知最新 versionCode」缓存。模块 App 与游戏进程检查更新成功后都调。
-     * 任意调用方、任意进程（prefs 在模块包名下，两进程各自读写，值只会是最新 Release）。
+     *
+     * 除写入当前进程私有 `update_prefs` 外，还会同步写入跨包信箱 `update_latest.json`
+     *（`/sdcard/Android/media/com.Takotsubo.AlamobileFormula/update_latest.json`）：
+     * 两进程的 `SharedPreferences` 彼此隔离，经信箱桥接后模块 App 检出新版本即可让
+     * 游戏进程冷启 0ms 秒判，不再等到后台公网检查回来才停用功能。
+     *
+     * ⚠️ 模块进程也会调用本方法，内部严禁引用 Xposed 类（日志一律走 [tools.alamobile.mod.util.Logger]）。
      */
-    fun recordLatestVersionCode(context: Context, code: Int) {
-        if (code > 0) {
-            UpdatePreferences.setLatestKnownVersionCode(context, code)
+    fun recordLatestVersionCode(
+        context: Context,
+        code: Int,
+        versionName: String? = null,
+    ) {
+        if (code <= 0) return
+        UpdatePreferences.setLatestKnownVersionCode(context, code)
+        val normalizedName = normalizeVersionName(versionName)
+        val writeMailbox = {
+            syncLatestToMailbox(code, normalizedName)
+        }
+        val onMainThread = try {
+            Looper.myLooper() == Looper.getMainLooper()
+        } catch (_: Throwable) {
+            false
+        }
+        if (onMainThread) {
+            Thread(writeMailbox, "AlaLatestVerMailbox").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            writeMailbox()
+        }
+    }
+
+    /** 跨进程版本缓存载体（来自 `update_latest.json`）。 */
+    internal data class CachedLatestVersion(
+        val versionCode: Int,
+        val versionName: String?,
+    )
+
+    internal fun serializeLatestVersionJson(code: Int, versionName: String?): String {
+        val obj = org.json.JSONObject()
+        obj.put("latest_version_code", code)
+        if (!versionName.isNullOrBlank()) {
+            obj.put("latest_version_name", versionName)
+        }
+        return obj.toString()
+    }
+
+    internal fun parseLatestVersionJson(rawJson: String): CachedLatestVersion? = try {
+        val obj = org.json.JSONObject(rawJson)
+        val code = obj.optInt("latest_version_code", 0)
+        if (code <= 0) {
+            null
+        } else {
+            val name = if (obj.isNull("latest_version_name")) {
+                null
+            } else {
+                obj.optString("latest_version_name", "").trim().takeIf { it.isNotEmpty() }
+            }
+            CachedLatestVersion(code, name)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun normalizeVersionName(raw: String?): String? =
+        raw?.removePrefix("v")?.removePrefix("V")?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun readLatestFromMailbox(): CachedLatestVersion? {
+        val raw = tools.alamobile.mod.config.CrossPkgMailbox.read(
+            GAME_PKG_COEX,
+            tools.alamobile.mod.config.CrossPkgMailbox.UPDATE_LATEST_FILE
+        ) ?: return null
+        return parseLatestVersionJson(raw)
+    }
+
+    private fun syncLatestToMailbox(code: Int, versionName: String?) {
+        try {
+            val existing = readLatestFromMailbox()
+            if (existing != null && existing.versionCode > code) return
+            if (existing != null && existing.versionCode == code &&
+                (!existing.versionName.isNullOrBlank() || versionName.isNullOrBlank())
+            ) {
+                return
+            }
+            val effectiveName = versionName ?: UpdateChecker.formatVersionCode(code)
+            val payload = serializeLatestVersionJson(code, effectiveName)
+            tools.alamobile.mod.config.CrossPkgMailbox.writeAtomic(
+                GAME_PKG_COEX,
+                tools.alamobile.mod.config.CrossPkgMailbox.UPDATE_LATEST_FILE,
+                payload
+            )
+        } catch (e: Throwable) {
+            tools.alamobile.mod.util.Logger.w(TAG, "syncLatestToMailbox failed: ${e.message}")
         }
     }
 
@@ -300,9 +390,24 @@ object ForceUpdateGate {
         //    进入本地登录门控；公网检查在后台静默执行，若查出过期立即写缓存、弹提示并实时停用功能。
         val current = tools.alamobile.mod.BuildConfig.VERSION_CODE
         if (!moduleOutdated.get()) {
-            val cached = UpdatePreferences.getLatestKnownVersionCode(context)
+            val localCached = UpdatePreferences.getLatestKnownVersionCode(context)
+            val mailboxCached = readLatestFromMailbox()
+            val mailboxCode = mailboxCached?.versionCode ?: 0
+            val cached = maxOf(localCached, mailboxCode)
+            if (mailboxCode > localCached) {
+                UpdatePreferences.setLatestKnownVersionCode(context, mailboxCode)
+            }
             if (cached > current) {
-                UpdateChecker.formatVersionCode(cached)?.let { latestModuleVer.compareAndSet(null, it) }
+                val resolvedName = mailboxCached
+                    ?.takeIf { it.versionCode == cached }
+                    ?.versionName
+                    ?: UpdateChecker.formatVersionCode(cached)
+                resolvedName?.let { latestModuleVer.compareAndSet(null, it) }
+                val source = if (mailboxCode >= localCached && mailboxCode > current) "mailbox" else "local_prefs"
+                AlaMobileModule.logX(
+                    android.util.Log.WARN, TAG,
+                    "cached latest version hit ($source): cached=$cached ($resolvedName) > current=$current → zero hooks"
+                )
                 activateModuleOutdated(context)
                 return
             }
@@ -485,23 +590,42 @@ object ForceUpdateGate {
                         UpdateChecker.checkLatest(UpdatePreferences.getChannel(context))
                     }
                 }
-                if (result is UpdateCheckResult.HasUpdate) {
-                    result.info.latestVersionCode?.let { latest ->
-                        recordLatestVersionCode(context, latest)
-                        if (latest > current && !moduleOutdated.get()) {
-                            val resolvedName = result.info.latestVersionName
-                                .removePrefix("v").removePrefix("V").trim()
-                                .takeIf { it.isNotEmpty() }
-                                ?: UpdateChecker.formatVersionCode(latest)
-                            if (resolvedName != null) {
-                                latestModuleVer.set(resolvedName)
+                when (result) {
+                    is UpdateCheckResult.HasUpdate -> {
+                        val info = result.info
+                        val latest = info.latestVersionCode
+                        val resolvedName = normalizeVersionName(info.latestVersionName)
+                            ?: latest?.let { UpdateChecker.formatVersionCode(it) }
+                        val outdated = latest != null && latest > current
+                        AlaMobileModule.logX(
+                            android.util.Log.INFO, TAG,
+                            "background check: tag=${info.tagName} latest=$latest ($resolvedName) current=$current outdated=$outdated"
+                        )
+                        if (latest != null) {
+                            recordLatestVersionCode(context, latest, resolvedName)
+                            if (outdated && !moduleOutdated.get()) {
+                                if (resolvedName != null) {
+                                    latestModuleVer.set(resolvedName)
+                                }
+                                AlaMobileModule.logX(
+                                    android.util.Log.WARN, TAG,
+                                    "background check: latest=$latest ($resolvedName) > current=$current, activating & revoking features"
+                                )
+                                activateModuleOutdated(context)
                             }
-                            AlaMobileModule.logX(
-                                android.util.Log.INFO, TAG,
-                                "background check: latest=$latest ($resolvedName) > current=$current, activating & revoking features"
-                            )
-                            activateModuleOutdated(context)
                         }
+                    }
+                    is UpdateCheckResult.NoUpdate -> {
+                        AlaMobileModule.logX(
+                            android.util.Log.INFO, TAG,
+                            "background check: NoUpdate (current=$current)"
+                        )
+                    }
+                    is UpdateCheckResult.Failed, null -> {
+                        AlaMobileModule.logX(
+                            android.util.Log.WARN, TAG,
+                            "background check: failed/timeout (fail-open, current=$current)"
+                        )
                     }
                 }
             } catch (e: Throwable) {

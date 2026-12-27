@@ -238,13 +238,25 @@ object ResilientHttp {
         ).also { register(it) }
     }
 
+    /** 更新 APK 并发测速客户端（短连接/短调用超时，防止慢源拖垮测速窗口）。 */
+    val updateProbe: RotatableClient by lazy {
+        RotatableClient(
+            name = "update-probe",
+            connectTimeoutMs = 3_500L,
+            readTimeoutMs = 4_000L,
+            writeTimeoutMs = 4_000L,
+            callTimeoutMs = 4_500L,
+            maxIdleConnections = 8,
+        ).also { register(it) }
+    }
+
     /** 更新 APK 下载客户端（超时压短以快速切换下一个镜像）。 */
     val updateDownload: RotatableClient by lazy {
         RotatableClient(
             name = "update-download",
-            connectTimeoutMs = 12_000L,
-            readTimeoutMs = 25_000L,
-            writeTimeoutMs = 25_000L,
+            connectTimeoutMs = 10_000L,
+            readTimeoutMs = 15_000L,
+            writeTimeoutMs = 15_000L,
             callTimeoutMs = 0L,
             maxIdleConnections = 4,
         ).also { register(it) }

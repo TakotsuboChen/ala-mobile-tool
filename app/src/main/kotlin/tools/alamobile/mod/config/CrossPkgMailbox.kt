@@ -43,6 +43,9 @@ object CrossPkgMailbox {
     /** 登录态信箱文件名。 */
     const val AUTH_FILE = "paddock_auth.json"
 
+    /** 模块已知最新版本缓存文件名（跨进程同步给游戏进程 ForceUpdateGate 0ms 秒判）。 */
+    const val UPDATE_LATEST_FILE = "update_latest.json"
+
     /** 信箱文件路径：`/sdcard/Android/media/<pkg>/<name>`。 */
     fun file(pkg: String, name: String): File =
         File(Environment.getExternalStorageDirectory(), "$DIR/$pkg/$name")
