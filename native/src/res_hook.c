@@ -694,7 +694,64 @@ static bool ensure_present_camera_on_unity_main(void) {
 }
 
 static void sync_overlay_cameras(void *main_cam, void *pcam, void *cur_rt, bool cam_hdr) {
-    float max_depth = g_fn_cam_get_depth ? g_fn_cam_get_depth(main_cam, NULL) : 0.0f;
+    float main_depth = g_fn_cam_get_depth ? g_fn_cam_get_depth(main_cam, NULL) : 0.0f;
+    float max_depth = main_depth;
+    bool standalone_taa = atomic_load_explicit(&g_force_scene_rt, memory_order_acquire);
+
+    // ⚠️ 独立 DirectTAA（standaloneTAA）路径下，aa_hook 在 main_cam 的 BeforeImageEffects
+    // 就把 superResRT 做完 TAA 写进 hist_write，并令 PresentCamera 将 hist_write Blit 至屏幕；
+    // 若把车手选择界面等叠加相机（depth=0.0, clear=Nothing）绑进 superResRT，它画在 main_cam
+    // 之后的 superResRT 上永远不会被 PresentCamera 呈现（导致选择车手界面车手彻底消失）。
+    // 解决：standaloneTAA 时解绑叠加相机让其直绘屏幕，并将 PresentCamera 夹在 main_cam 与
+    // 叠加相机之间（如 -1.0 -> Present(-0.5) -> DriverCam(0.0)），既不丢车手也不污染 TAA 历史。
+    if (standalone_taa) {
+        for (int i = 0; i < RES_MAX_OVERLAY_CAMS; i++) {
+            void *ocam = managed_ref_get_alive(&g_ssaa_overlay_cam_refs[i]);
+            if (ocam == NULL) continue;
+            if (!g_fn_cam_get_target_tex || g_fn_cam_get_target_tex(ocam, NULL) == cur_rt) {
+                call_cam_set_target_tex(ocam, NULL);
+                LOGI("res_hook: unbound overlay cam=%p from superResRT for standaloneTAA", ocam);
+            }
+            managed_ref_clear(&g_ssaa_overlay_cam_refs[i]);
+        }
+
+        float min_overlay_depth = 1e9f;
+        bool found_overlay = false;
+        int all_cnt = g_fn_cam_get_all_count ? g_fn_cam_get_all_count(NULL) : 0;
+        if (all_cnt > 2 && g_fn_cam_get_all_cameras && g_fn_cam_get_clear_flags) {
+            void *arr = g_fn_cam_get_all_cameras(NULL);
+            if (arr != NULL) {
+                uint32_t len = *(uint32_t *) ((uintptr_t) arr + OFF_ARRAY_LENGTH);
+                void **elems = (void **) ((uintptr_t) arr + OFF_ARRAY_DATA);
+                for (uint32_t i = 0; i < len; i++) {
+                    void *c = elems[i];
+                    if (!is_unity_obj_alive(c) || c == main_cam || c == pcam) continue;
+                    int cf = g_fn_cam_get_clear_flags(c, NULL);
+                    if (cf != UNITY_CAMERA_CLEAR_DEPTH && cf != UNITY_CAMERA_CLEAR_NOTHING) continue;
+                    void *tt = g_fn_cam_get_target_tex ? g_fn_cam_get_target_tex(c, NULL) : NULL;
+                    if (tt == cur_rt) {
+                        call_cam_set_target_tex(c, NULL);
+                        tt = NULL;
+                    }
+                    if (tt != NULL) continue;
+                    float d = g_fn_cam_get_depth ? g_fn_cam_get_depth(c, NULL) : 0.0f;
+                    if (d > main_depth && d < min_overlay_depth) {
+                        min_overlay_depth = d;
+                        found_overlay = true;
+                    }
+                }
+            }
+        }
+
+        float want_present_depth = found_overlay
+            ? (main_depth + (min_overlay_depth - main_depth) * 0.5f)
+            : (main_depth + 0.5f);
+        if (pcam != NULL && g_fn_cam_set_depth && fabsf(g_present_cam_depth - want_present_depth) > 0.01f) {
+            g_fn_cam_set_depth(pcam, want_present_depth, NULL);
+            g_present_cam_depth = want_present_depth;
+        }
+        return;
+    }
 
     bool has_bound_overlay = false;
     for (int i = 0; i < RES_MAX_OVERLAY_CAMS; i++) {
@@ -717,7 +774,6 @@ static void sync_overlay_cameras(void *main_cam, void *pcam, void *cur_rt, bool 
         if (arr != NULL) {
             uint32_t len = *(uint32_t *) ((uintptr_t) arr + OFF_ARRAY_LENGTH);
             void **elems = (void **) ((uintptr_t) arr + OFF_ARRAY_DATA);
-            float main_depth = max_depth;
             for (uint32_t i = 0; i < len; i++) {
                 void *c = elems[i];
                 if (!is_unity_obj_alive(c) || c == main_cam || c == pcam) continue;
