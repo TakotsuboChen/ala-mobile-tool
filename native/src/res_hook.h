@@ -122,6 +122,7 @@ bool res_get_scene_rt_state(void **out_rt, int *out_w, int *out_h, int *out_fmt,
 void res_restore_present_blit(void);
 void res_set_photo_source_rt(void *rt);
 bool res_is_present_camera(void *cam);
+bool res_has_active_overlay_cam(void);
 
 #ifdef __cplusplus
 }

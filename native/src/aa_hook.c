@@ -1207,13 +1207,27 @@ static bool prepare_standalone_direct_taa_frame_on_unity_main(void *cam) {
         g_fn_cmdbuf_blit_rti(tcmd, &rti_scene, &rti_read, NULL);
         g_taa_hist_need_seed = false;
     }
-    g_fn_cmdbuf_blit_rti_mat_pass(tcmd, &rti_scene, &rti_write, taa_mat, pass_idx, NULL);
+    bool has_overlay = res_has_active_overlay_cam();
 
-    // PresentCamera 直接将 hist_write 呈现到 Backbuffer（零二次拷贝！），
-    // 并同步登记为 >100% 照相模式抓图源，避免拍照绕过 DirectTAA 抓到裸 superResRT。
+    g_fn_cmdbuf_blit_rti_mat_pass(tcmd, &rti_scene, &rti_write, taa_mat, pass_idx, NULL);
+    if (has_overlay) {
+        // 存在叠加相机（如选车手 3D 相机）时，将 TAA 成品回写至 superResRT 供叠加相机在其上绘制，
+        // hist_write 保持纯主场景零污染；PresentCamera 始终作为唯一 Backbuffer 呈现相机输出合成帧。
+        g_fn_cmdbuf_blit_rti(tcmd, &rti_write, &rti_scene, NULL);
+    }
+
+    // 无叠加相机时 PresentCamera 直接呈现 hist_write（零二次拷贝）；
+    // 有叠加相机时呈现叠加后的 scene_rt，并同步登记为 >100% 照相模式抓图源。
     g_fn_cmdbuf_clear(pcmd, NULL);
-    g_fn_cmdbuf_blit_rti(pcmd, &rti_write, &rti_target, NULL);
-    res_set_photo_source_rt(hist_write);
+    g_fn_cmdbuf_blit_rti(pcmd, has_overlay ? &rti_scene : &rti_write, &rti_target, NULL);
+    res_set_photo_source_rt(has_overlay ? scene_rt : hist_write);
+
+    static int s_last_overlay_state = -1;
+    if (s_last_overlay_state != (has_overlay ? 1 : 0)) {
+        s_last_overlay_state = has_overlay ? 1 : 0;
+        LOGI("aa_hook: standaloneTAA composite mode -> %s (cam=%p)",
+             has_overlay ? "overlay_via_sceneRT" : "direct_hist_write", cam);
+    }
 
     if (cam != managed_ref_get_alive(&g_dtaa_logged_cam_ref)) {
         managed_ref_set(&g_dtaa_logged_cam_ref, cam);
