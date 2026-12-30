@@ -159,13 +159,13 @@ fun DriverScreen(userId: String) {
 
     // ── 筛选状态（0 = 全部）──
     var selectedTrack by remember { mutableIntStateOf(0) }   // 0=全部，1..20 → 赛道 0..19
-    var selectedVersion by remember { mutableIntStateOf(0) } // 0=全部，1..3 → VERSION_CODES
+    var selectedVersion by remember { mutableIntStateOf(0) } // 0=全部，1..4 → VERSION_CODES
     var zeroOnly by remember { mutableStateOf(false) }
     var bestOnly by remember { mutableStateOf(false) }
     // 排序方式（0..3 → SORT_KEYS）；默认 0 = 时间降序，与服务端缺省行为一致。
     var sortIndex by remember { mutableIntStateOf(0) }
 
-    val VERSION_CODES = arrayOf(tools.alamobile.mod.offsets.OffsetTable.PADDOCK_VERSION_CODE, 200150, 200146)
+    val VERSION_CODES = arrayOf(tools.alamobile.mod.offsets.OffsetTable.PADDOCK_VERSION_CODE, 200151, 200150, 200146)
 
     var profile by remember { mutableStateOf<PaddockClient.DriverProfile?>(null) }
     var entries by remember { mutableStateOf<List<PaddockClient.DriverLap>>(emptyList()) }
@@ -987,6 +987,7 @@ private fun FilterDialog(
                         items = remember {
                             listOf(
                                 DropdownItem(text = "全部"),
+                                DropdownItem(text = "8.1.1"),
                                 DropdownItem(text = "8.1.0"),
                                 DropdownItem(text = "8.0.6"),
                                 DropdownItem(text = "8.0.4"),

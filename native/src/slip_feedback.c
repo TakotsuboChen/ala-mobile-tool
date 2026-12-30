@@ -41,22 +41,22 @@
 #define OFF_WHEEL_NORMAL_FORCE  0x138  // IRDSWheel.normalForce（离地时被清零）
 #define OFF_WHEEL_ANGULAR_VELO  0x100  // IRDSWheel.angularVelocity（rad/s，诊断/备用）
 #define OFF_WHEEL_RADIUS        0x060  // IRDSWheel.radius（m，诊断/备用）
-#define OFF_WHEEL_LVELOCITY_X   0x24C  // IRDSWheel.LVelocity 分量（诊断用；坐标系未定案）
-#define OFF_WHEEL_LVELOCITY_Y   0x250
-#define OFF_WHEEL_LVELOCITY_Z   0x254
-#define OFF_WHEEL_UNIT_SLIP     0x3F8  // IRDSWheel.unitSlip（诊断用，游戏自己算的归一化）
-#define OFF_WHEEL_UNIT_ANGLE    0x3FC  // IRDSWheel.unitAngle（诊断用）
-#define OFF_WHEEL_SLIP_CLAMP    0x35C  // IRDSWheel.slipRatioClamp（**前后轮不同！实测前 0.55 / 后 1.50**）
-// `IRDSWheel.hit`(0x1C8) 是 UnityEngine.WheelHit，其子字段由 **PhysX** 直接填充，
+#define OFF_WHEEL_LVELOCITY_X   0x254  // IRDSWheel.LVelocity 分量（8.1.1 +0x8）
+#define OFF_WHEEL_LVELOCITY_Y   0x258
+#define OFF_WHEEL_LVELOCITY_Z   0x25C
+#define OFF_WHEEL_UNIT_SLIP     0x400  // IRDSWheel.unitSlip（8.1.1 +0x8）
+#define OFF_WHEEL_UNIT_ANGLE    0x404  // IRDSWheel.unitAngle（8.1.1 +0x8）
+#define OFF_WHEEL_SLIP_CLAMP    0x364  // IRDSWheel.slipRatioClamp（8.1.1 +0x8）
+// `IRDSWheel.hit`(0x1D0，8.1.1 +0x8) 是 UnityEngine.WheelHit，其子字段由 **PhysX** 直接填充，
 // **不经过游戏的 slipRatioClamp / 低通**——这是 v9 的候选主信号源：
-//   m_Force(0x1C8+0x30) / m_ForwardSlip(0x1C8+0x34) / m_SidewaysSlip(0x1C8+0x38)
-#define OFF_HIT_FORWARD_SLIP    0x1FC  // WheelHit.forwardSlip —— PhysX 原始纵向滑移
-#define OFF_HIT_SIDEWAYS_SLIP   0x200  // WheelHit.sidewaysSlip —— PhysX 原始横向滑移
-#define OFF_HIT_FORCE           0x1F8  // WheelHit.force —— PhysX 接触力
+//   m_Force(0x1D0+0x30) / m_ForwardSlip(0x1D0+0x34) / m_SidewaysSlip(0x1D0+0x38)
+#define OFF_HIT_FORWARD_SLIP    0x204  // WheelHit.forwardSlip —— PhysX 原始纵向滑移（8.1.1 +0x8）
+#define OFF_HIT_SIDEWAYS_SLIP   0x208  // WheelHit.sidewaysSlip —— PhysX 原始横向滑移（8.1.1 +0x8）
+#define OFF_HIT_FORCE           0x200  // WheelHit.force —— PhysX 接触力（8.1.1 +0x8）
 // 轮胎力与载荷（摩擦圆利用率的候选量：|F| / (μ·Fz)）。
-#define OFF_WHEEL_FX            0x2F0  // IRDSWheel.Fx（纵向力）
-#define OFF_WHEEL_FY            0x2EC  // IRDSWheel.Fy（侧向力）
-#define OFF_WHEEL_FN            0x210  // IRDSWheel.Fn（法向力，与 0x138 normalForce 区分；当前仅登记备用）
+#define OFF_WHEEL_FX            0x2F8  // IRDSWheel.Fx（纵向力，8.1.1 +0x8）
+#define OFF_WHEEL_FY            0x2F4  // IRDSWheel.Fy（侧向力，8.1.1 +0x8）
+#define OFF_WHEEL_FN            0x218  // IRDSWheel.Fn（法向力，8.1.1 +0x8）
 #define OFF_WHEEL_GRIP          0x078  // IRDSWheel.grip（运行时摩擦系数 μ）
 
 #define WHEEL_COUNT 4

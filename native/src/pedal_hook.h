@@ -15,6 +15,12 @@ typedef struct {
     // 牵引力控制/防抱死在非手柄模式下也生效。只作用于玩家车
     //（IRDSPlayerControls 组件只挂玩家车，天然身份过滤），不破坏
     // 陀螺仪/触摸转向，也根治 M18 的 AI 误控。
+    // 模块 TC/ABS 是否处于「自定义」覆盖模式：
+    //   false = 不修改（透传游戏原生开关与参数，并在围场按游戏真实开/关上报）
+    //   true  = 自定义（模块档位强覆盖游戏原生设置，包括游戏内关 TC/ABS 时强开）
+    bool tc_custom;
+    bool abs_custom;
+
     bool enable_tc;
     bool enable_abs;
 
@@ -150,13 +156,15 @@ void pedal_set_disable_auto_gear(int disable);
 // 不需要重新装 hook，只改 g_config.enable_tc/enable_abs。
 void pedal_set_tc_abs(int enable_tc, int enable_abs);
 
-// TC 档位（强度 mix + 时机 ε）——配置变更时 Java 层调此方法同步。
-// 与 set_tc_abs 同为低频 setter，不需重装 hook。
-void pedal_set_tc_params(float mix, float eps, float minspd);
+// 8.1.1+：hook carModifier.get_PlayerUsesABS(0x17C91F0)，统一控制玩家车 ABS
+// 「不修改透传 / 自定义强覆盖」并采集游戏原生 ABS 开关状态供围场上报。
+bool pedal_install_player_uses_abs_hook(uintptr_t get_player_uses_abs_offset);
 
-// ABS 档位（干预强度 b 覆写 + 制动压力 T_b 缩放）——配置变更时 Java 层调
-// 此方法同步。与 set_tc_params 同为低频 setter，不需重装 hook。
-void pedal_set_abs_params(float mix, float b_override, float tb_scale);
+// TC 档位（custom 模式 + 强度 mix + 时机 ε/minspd）——配置变更时同步。
+void pedal_set_tc_params(int custom, float mix, float eps, float minspd);
+
+// ABS 档位（custom 模式 + 干预强度 b 覆写 + 制动压力缩放）——配置变更时同步。
+void pedal_set_abs_params(int custom, float mix, float b_override, float tb_scale);
 
 // TC/ABS 介入指示灯信号查询（Java 主线程 JNI 轮询 ~60Hz，无锁读 volatile）。
 // 返回两灯当前电平（0/1，native 侧已合成 25Hz 闪烁相位：ABS = 介入 &&

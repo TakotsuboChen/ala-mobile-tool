@@ -40,11 +40,11 @@ static int g_abs_b_taking_over = 0;
 // v5：T_b(0x88) 通道整体退役（制动压力不再触碰 0x88）。
 static float g_abs_base_b[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
 static void *g_abs_last_wheels = NULL;
-// usesABS(0x3CE) 残留恢复：关闭路径写过 false 后，游戏**永远不会自己写回**
-//（原生唯一写者 Awake 装车写一次）——切回开启时必须由模块恢复基线，否则
-// 任何档位（含总开关回默认）都永远停在关闭状态（实机实测 2026-08-28）。
-static int g_abs_uses_taking_over = 0;
-static int g_abs_base_uses[4] = {-1, -1, -1, -1};  // -1=未捕获，0/1=基线
+// 8.1.1+：IRDSWheel.usesABS(0x3CE) 字段已移除，改由 carModifier.get_PlayerUsesABS
+// 控制玩家车 ABS 开关。g_native_abs_enabled 记录游戏原函数返回值（供围场在
+// 「不修改」模式下区分开→最高/关→关）；g_effective_abs_enabled 记录最终生效值。
+static volatile int g_native_abs_enabled = 1;
+static volatile int g_effective_abs_enabled = 1;
 
 // ── TC/ABS 介入指示灯信号（Java 主线程 JNI 轮询读，volatile 保证可见性）──
 // ABS 介入信号 = **游戏原生执行点的直击**：inline 拦截 RoadForce 内
@@ -130,6 +130,7 @@ static void *g_player_controls_update_stub = NULL;
 static void *g_traction_filter_stub = NULL;
 static void *g_handle_abs_stub = NULL;
 static void *g_car_controller_stub = NULL;
+static void *g_get_player_uses_abs_stub = NULL;
 
 static void *g_throttle_orig = NULL;
 static void *g_brake_orig = NULL;
@@ -142,6 +143,7 @@ static void *g_player_controls_update_orig = NULL;
 static void *g_traction_filter_orig = NULL;
 static void *g_handle_abs_orig = NULL;
 static void *g_car_controller_orig = NULL;
+static void *g_get_player_uses_abs_orig = NULL;
 
 static volatile int g_hooks_installed = 0;
 
@@ -406,54 +408,36 @@ static void proxy_fixed_update(void *this) {
         if (is_target_player_car(this)) {
             abs_apply_gear(this);
             abs_diag_log(this);
-            // ★ 本圈模块踏板使用采样（2026-10-25）：每物理帧一次，供
-            // lap_hook 判定"这一圈到底是拿模块踏板跑的、还是拿游戏原生按键
-            // 跑的"。判据 = 模块此刻是否真的在向游戏写踏板值。
-            //
-            // ⚠️ **必须在白名单分支内**：AI 车同样走 FixedUpdate，若在外面
-            // 采样，AI 帧会把分母刷大、把真实占比稀释成 1/8 以下。
-            // ⚠️ 采样点选这里而不是 proxy_car_controller：后者在部分场景
-            // （结算/暂停/进站）可能不推进，而 FixedUpdate 恒 50fps；且圈
-            // 边界（odometer order==2）与它同属主线程，计数天然对齐。
-            lap_note_pedal_frame(g_throttle_active || g_brake_active);
-            // ⚠️ 滑移率反馈的采样**不在这里**：它读的是 IRDSWheel 的
-            // slipRatio/slipAngle/maxSlip/maxAngle，而这些字段由
-            // `multithreadWheelManager.FixedUpdate` → `ComputeWheelPhysics`
-            // 写入。本函数 hook 的是 `IRDSCarControllInput.FixedUpdate`，
-            // 两者是 Unity 的**两个独立 MonoBehaviour 回调，先后顺序不保证**——
-            // 若本回调先跑，读到的就是上一帧的滑移量。
-            // 采样点已移到 `proxy_car_controller` 的 orig 之后：carController
-            // 末尾（0x1a67248-0x1a672c0）正是"累加 4 轮 slipVelo 除轮数"那段，
-            // 必在 ComputeWheelPhysics 之后，此处的轮级字段保证是本帧新值。
+            // 采样本物理帧的 4 维围场信号：
+            //   1) 模块线性踏板活跃（g_throttle_active || g_brake_active）
+            //   2) 8.1.1 官版油门与刹车双线性滑条同时启用（IRDSPlayerControls +0x14C==1
+            //      且 mobileThrottleSlider(+0x160)/mobileBrakeSlider(+0x168) 存活且 +0x6A!=0）
+            //   3) 游戏原生 TC 当前开关（tcsEnable +0xC6；proxy_traction_filter 仅调 orig 时临时置 1 后已还原）
+            //   4) 游戏原生 ABS 当前开关（carModifier.get_PlayerUsesABS 原函数返回值）
+            int native_slider_on = 0;
+            void *pc = *(void **)((uintptr_t) this + 0x108);
+            if (pc != NULL && *(int32_t *)((uintptr_t) pc + 0x14C) == 1) {
+                void *ts = *(void **)((uintptr_t) pc + 0x160);
+                void *bs = *(void **)((uintptr_t) pc + 0x168);
+                int ts_on = (ts != NULL && *(void **)((uintptr_t) ts + 0x10) != NULL &&
+                             *(uint8_t *)((uintptr_t) ts + 0x6A) != 0);
+                int bs_on = (bs != NULL && *(void **)((uintptr_t) bs + 0x10) != NULL &&
+                             *(uint8_t *)((uintptr_t) bs + 0x6A) != 0);
+                if (ts_on && bs_on) native_slider_on = 1;
+            }
+            int native_tc_on = (*(unsigned char *)((uintptr_t) this + 0xC6)) != 0 ? 1 : 0;
+            lap_note_frame_signals(
+                (g_throttle_active || g_brake_active) ? 1 : 0,
+                native_slider_on,
+                native_tc_on,
+                g_native_abs_enabled
+            );
         }
 
-        // ★ ABS 被编译器内联到 carController 里，HandleABS 方法从不被调用，
-        // 所以 hook HandleABS 入口没用。但内联的 ABS 逻辑读 absEnable(0xC4)
-        // 门控——在这里（FixedUpdate 入口，carController 之前）设 absEnable=0，
-        // 内联的 ABS 检查就会跳过。比 hook 内联代码可靠得多。
-        // ⚠️ 在宽松 is_player 之上再叠白名单：is_player_controller 对 AI 车
-        // 可能误判（见 is_target_player_car 注释），不加白名单会误关 AI 车 ABS。
-        if (!g_config.enable_abs && is_target_player_car(this)) {
-            write_bool_field(this, 0xC4, false);
-
-            // per-wheel: 写 usesABS=false (0x3CE)，直接禁用每个轮子的 ABS。
-            // absEnable=false 不足以阻止内联的 ABS 逻辑——内联代码同时检查
-            // 车辆级 absEnable 和轮子级 usesABS 做双重门控。
-            // wheels 数组在偏移 0x28 (IRDSWheel[])，IL2CPP 数组数据从 0x20 开始。
-            // ⚠️ 置位 taking_over：关闭路径写 false 后游戏不会自己写回
-            //（原生唯一写者 Awake 装车写一次），切回开启时由 abs_apply_gear
-            // 恢复基线——否则任何档位（含总开关回默认）都永远停在关闭状态
-            //（实机实测 2026-08-28）。
-            void *wheels_arr = *(void **)((uintptr_t)this + 0x28);
-            if (wheels_arr != NULL) {
-                for (int i = 0; i < 4; i++) {
-                    void *wheel = *(void **)((uintptr_t)wheels_arr + 0x20 + i * 8);
-                    if (wheel != NULL) {
-                        write_bool_field(wheel, 0x3CE, false);
-                    }
-                }
-                g_abs_uses_taking_over = 1;
-            }
+        // 8.1.1+：IRDSWheel.usesABS(原 0x3CE) 已移除，ABS 开关由 carModifier.get_PlayerUsesABS
+        // 统一门控；仅在模块处于「自定义」模式时同步覆写 absEnable(0xC4)，「不修改」模式完全透传。
+        if (g_config.abs_custom && is_target_player_car(this)) {
+            write_bool_field(this, 0xC4, g_config.enable_abs);
         }
 
         // 隐藏游戏原生油门/刹车按钮——FixedUpdate 每物理步（50fps）调用，
@@ -551,8 +535,8 @@ static void proxy_player_controls_update(void *this) {
             // ★ ABS 被内联到 carController，hook HandleABS 方法没用。
             // 在 FixedUpdate 入口写 absEnable=0 更可靠（carController 紧随其后读），
             // 但 PlayerControls.Update 每帧也会被调，这里作为双重保险再写一次。
-            if (!g_config.enable_abs && is_player_controller(car_inputs)) {
-                write_bool_field(car_inputs, 0xC4, false);
+            if (g_config.abs_custom && is_player_controller(car_inputs)) {
+                write_bool_field(car_inputs, 0xC4, g_config.enable_abs);
             }
         }
     }
@@ -630,27 +614,32 @@ static void tc_diag_log(void *this, float filtered_out, float accel_in,
 static float proxy_traction_filter(void *this, float accel) {
     typedef float (*orig_t)(void *, float);
     if (is_target_player_car(this)) {
-        // 强度=关闭（tc_mix<=0，含旧 enable_tc=false 路径）：直接返回原始
-        // accel，不调 orig（跳过 TC 削减）。清指示灯信号——此路径不走到
-        // 下面的写点，残留 1 会让灯在 TC 关闭后仍然闪烁。
+        // 「不修改」模式：完全透传游戏设置（包括 8.1.1 游戏内原生关闭 TC），
+        // 仅在首次离开自定义时机时恢复一次捕获基线。
+        if (!g_config.tc_custom) {
+            if (g_tc_taking_over) {
+                float slip_r = g_tc_base_slip >= 0.0f ? g_tc_base_slip : 0.40f;
+                float minspd_r = g_tc_base_minspd >= 0.0f ? g_tc_base_minspd : 11.0f;
+                *(float *) ((char *) this + 0x34) = slip_r;
+                *(float *) ((char *) this + 0x38) = minspd_r;
+                LOGI("TCdiag: baseline restored (passthrough) slip=%.3f minspd=%.3f",
+                     slip_r, minspd_r);
+                g_tc_taking_over = 0;
+            }
+            float f = (g_traction_filter_orig != NULL)
+                    ? ((orig_t) g_traction_filter_orig)(this, accel)
+                    : accel;
+            g_tc_active = (f < accel && g_frame_phase) ? 1 : 0;
+            return f;
+        }
+        // 自定义 · 关闭 TC（tc_mix<=0）：强覆盖游戏设置，直接返回原始 accel。
         if (!g_config.enable_tc || g_config.tc_mix <= 0.0f) {
             g_tc_active = 0;
             return accel;
         }
-        // TC 时机档（仅在用户选了非默认时机时覆写）：成对写 TCLSlip (0x34)
-        // 和 TCLminSPD (0x38)。
-        // **v1.4 关键修复**：反汇编确认 TractionFilter 门控顺序是
-        // ①carSpeed<TCLminSPD → 透传（在读 ε 之前）→ ②TCLSlip==0 → ③tclEnable
-        // → ④(1-ε)·W>1。游戏运行时 minSPD=11.0（≈40km/h）：只调 ε 时起步打滑
-        // 区间被门控①整段挡死，这是 v1.1/v1.3 "调时机无效果"的根因。故时机档
-        // 必须 (eps, minspd) 成对覆写。**v1.3 教训保留**：不无条件写——只在
-        // 用户配置偏离原厂时写，切回"游戏默认"一次性恢复基线。
-        // 必须每帧写绝对值，勿缩放写（防复利衰减）。
         float slip_pre = *(float *) ((char *) this + 0x34);
         float minspd_pre = *(float *) ((char *) this + 0x38);
         if (g_tc_base_slip < 0.0f) {
-            // 首次见到玩家车 TractionFilter：此刻字段尚未被模块碰过，值就是
-            // 游戏 SetPlayerSettings 写入的真实参数——记为恢复基线。
             g_tc_base_slip = slip_pre;
             g_tc_base_minspd = minspd_pre;
             LOGI("TCdiag: baseline captured slip=%.3f minspd=%.3f",
@@ -661,9 +650,6 @@ static float proxy_traction_filter(void *this, float accel) {
             *(float *) ((char *) this + 0x38) = g_config.tc_minspd;
             g_tc_taking_over = 1;
         } else if (g_tc_taking_over) {
-            // 从自定义时机切回"游戏默认"：一次性回写捕获的游戏真实基线
-            // （非 ctor 默认——实测 ε=0.40/minSPD=11.0），清掉残留后字段
-            // 交还游戏自己管理。
             float slip_r = g_tc_base_slip >= 0.0f ? g_tc_base_slip : 0.40f;
             float minspd_r = g_tc_base_minspd >= 0.0f ? g_tc_base_minspd : 11.0f;
             *(float *) ((char *) this + 0x34) = slip_r;
@@ -672,23 +658,24 @@ static float proxy_traction_filter(void *this, float accel) {
                  slip_r, minspd_r);
             g_tc_taking_over = 0;
         }
+        // 自定义 · 开启档位：强覆盖游戏设置——若 8.1.1 游戏内关闭了原生 TC（0xC6==0），
+        // 调用 orig 前临时置 1，调用后还原原值（保证 FixedUpdate 仍能观测游戏真实状态）。
         float f = accel;
         if (g_traction_filter_orig != NULL) {
+            unsigned char saved_tcl_en = *(unsigned char *) ((char *) this + 0xC6);
+            if (!saved_tcl_en) {
+                *(unsigned char *) ((char *) this + 0xC6) = 1;
+            }
             f = ((orig_t) g_traction_filter_orig)(this, accel);
-            // 强度档：TractionFilter 返回值线性插值 f_m = τ + (f−τ)·mix。
-            // 代入 carController 内联合成 τ' = 0.15τ + 0.85·f_m，化简得
-            // τ' = τ·(1 − 0.85·mix·S)：mix=1 逐位等同原厂，mix=0 全关。
+            if (!saved_tcl_en) {
+                *(unsigned char *) ((char *) this + 0xC6) = 0;
+            }
             if (g_config.tc_mix < 1.0f) {
                 f = accel + (f - accel) * g_config.tc_mix;
             }
         }
         tc_diag_log(this, f, accel, slip_pre, minspd_pre);
 
-        // 介入指示灯信号：电平 = 削减判定(f<accel) && 25Hz 相位（只读！
-        // 相位时钟单一翻转点在 proxy_fixed_update 帧头——此处若再翻会
-        // 双重翻转抵消，本写点读到的相位恒 0，TC 灯死，实机实证）。
-        // 混合档插值 f=accel+(f−accel)·mix 只在 f<accel 时再往下拉，不影响
-        // 0→1 判定。
         g_tc_active = (f < accel && g_frame_phase) ? 1 : 0;
         return f;
     }
@@ -724,11 +711,11 @@ static void abs_diag_log(void *this) {
          g_config.abs_mix,
          g_config.abs_b_override,
          g_config.brake_scale,
-         *(float *)((uintptr_t)wheel0 + 0x3E0),   // rawBrakeBiasValue（pulse 释放深度 b）
+         *(float *)((uintptr_t)wheel0 + 0x3E8),   // rawBrakeBiasValue（8.1.1 +0x8）
          *(float *)((uintptr_t)wheel0 + 0x88),    // brakeFrictionTorque（T_b 基数）
-         (int)*(unsigned char *)((uintptr_t)wheel0 + 0x408),  // pulseBrakes（介入标志）
-         *(float *)((uintptr_t)wheel0 + 0x3EC),   // tempBrakeF
-         *(float *)((uintptr_t)wheel0 + 0x418));  // brakePressure（踏板输入副本）
+         (int)*(unsigned char *)((uintptr_t)wheel0 + 0x410),  // pulseBrakes（8.1.1 +0x8）
+         *(float *)((uintptr_t)wheel0 + 0x3F4),   // tempBrakeF（8.1.1 +0x8）
+         *(float *)((uintptr_t)wheel0 + 0x420));  // brakePressure（8.1.1 +0x8）
     // 拦截器诊断：total=全部命中（含 AI 车），player=玩家车过滤后命中。
     // 每 0.5s 增量——若 total 不涨 = 拦截器没命中（地址错/未装）；total 涨
     // 而 player 不涨 = 玩家车过滤失败（wheels 指针链错）。
@@ -743,11 +730,11 @@ static void abs_diag_log(void *this) {
     if (wheel2 != NULL) {
         LOGI("ABSdiag: w0 tb=%.1f p0f=%.1f p0r=%.1f | w2 tb=%.1f p0f=%.1f p0r=%.1f 0xF0=%.3f",
              *(float *)((uintptr_t)wheel0 + 0x88),
-             *(float *)((uintptr_t)wheel0 + 0x3E4),
-             *(float *)((uintptr_t)wheel0 + 0x3E8),
+             *(float *)((uintptr_t)wheel0 + 0x3EC),
+             *(float *)((uintptr_t)wheel0 + 0x3F0),
              *(float *)((uintptr_t)wheel2 + 0x88),
-             *(float *)((uintptr_t)wheel2 + 0x3E4),
-             *(float *)((uintptr_t)wheel2 + 0x3E8),
+             *(float *)((uintptr_t)wheel2 + 0x3EC),
+             *(float *)((uintptr_t)wheel2 + 0x3F0),
              *(volatile float *)((uintptr_t)wheel2 + 0xF0));
     }
 }
@@ -777,53 +764,32 @@ static void abs_apply_gear(void *this) {
         g_abs_last_wheels = wheels_arr;
         for (int i = 0; i < 4; i++) {
             g_abs_base_b[i] = -1.0f;
-            g_abs_base_uses[i] = -1;
         }
         g_abs_b_taking_over = 0;
-        g_abs_uses_taking_over = 0;
     }
 
-    int want_b = (g_config.abs_mix > 0.0f && g_config.abs_b_override >= 0.0f);
-    int want_abs_off = !g_config.enable_abs;
+    int want_b = (g_config.abs_custom && g_config.enable_abs &&
+                  g_config.abs_mix > 0.0f && g_config.abs_b_override >= 0.0f);
 
     for (int i = 0; i < 4; i++) {
         void *wheel = *(void **)((uintptr_t)wheels_arr + 0x20 + i * 8);
         if (wheel == NULL) continue;
-        // 基线捕获先于一切覆写：此刻字段尚未被模块碰过，值即游戏装车真值
-        //（b/usesABS 同轮同帧独立捕获；usesABS 若关闭路径先跑会被
-        // 写 false 污染——本函数必须排在关闭块之前）。
         if (g_abs_base_b[i] < 0.0f) {
-            g_abs_base_b[i] = *(float *)((uintptr_t)wheel + 0x3E0);
-            g_abs_base_uses[i] = *(unsigned char *)((uintptr_t)wheel + 0x3CE) ? 1 : 0;
-            LOGI("ABSdiag: baseline[%d] captured b=%.3f uses=%d",
-                 i, g_abs_base_b[i], g_abs_base_uses[i]);
+            g_abs_base_b[i] = *(float *)((uintptr_t)wheel + 0x3E8);
+            LOGI("ABSdiag: baseline[%d] captured b=%.3f", i, g_abs_base_b[i]);
         }
         if (want_b) {
-            *(volatile float *)((uintptr_t)wheel + 0x3E0) = g_config.abs_b_override;
+            *(volatile float *)((uintptr_t)wheel + 0x3E8) = g_config.abs_b_override;
         }
     }
     if (want_b) g_abs_b_taking_over = 1;
 
-    // usesABS 残留恢复（一次性）：关闭路径写过 false 后，游戏永远不会自己
-    // 写回（原生唯一写者 Awake 装车写一次）——enable_abs 回 true 时这里
-    // 恢复捕获基线（通常 true）。不恢复的话切到任何档位（含总开关回默认）
-    // 都会永远停在关闭状态（实机实测 2026-08-28）。
-    if (!want_abs_off && g_abs_uses_taking_over) {
-        for (int i = 0; i < 4; i++) {
-            void *wheel = *(void **)((uintptr_t)wheels_arr + 0x20 + i * 8);
-            if (wheel == NULL || g_abs_base_uses[i] < 0) continue;
-            write_bool_field(wheel, 0x3CE, g_abs_base_uses[i] != 0);
-        }
-        LOGI("ABSdiag: usesABS baseline restored (%d)", g_abs_base_uses[0]);
-        g_abs_uses_taking_over = 0;
-    }
-
-    // 切回恢复（一次性）：b 通道混入默认。
+    // 切回恢复（一次性）：b 通道回退为不覆写。
     if (!want_b && g_abs_b_taking_over) {
         for (int i = 0; i < 4; i++) {
             void *wheel = *(void **)((uintptr_t)wheels_arr + 0x20 + i * 8);
             if (wheel == NULL || g_abs_base_b[i] < 0.0f) continue;
-            *(volatile float *)((uintptr_t)wheel + 0x3E0) = g_abs_base_b[i];
+            *(volatile float *)((uintptr_t)wheel + 0x3E8) = g_abs_base_b[i];
         }
         LOGI("ABSdiag: b baseline restored");
         g_abs_b_taking_over = 0;
@@ -948,9 +914,9 @@ static void abs_remap_brake_request(void *this) {
         float p_raw = *(volatile float *)((uintptr_t)wheel + 0xF0);
         // CC 本帧已广播 0xF0；读到的即原始请求（含模块 writer 直写的手指值）。
         int is_rear = ((uintptr_t)wheel == wheel_rl || (uintptr_t)wheel == wheel_rr);
-        float p0 = *(float *)((uintptr_t)wheel + (is_rear ? 0x3E8 : 0x3E4));
+        float p0 = *(float *)((uintptr_t)wheel + (is_rear ? 0x3F0 : 0x3EC));
         float tb = *(float *)((uintptr_t)wheel + 0x88);
-        unsigned char uses = *(unsigned char *)((uintptr_t)wheel + 0x3CE);
+        unsigned char uses = (unsigned char) (g_effective_abs_enabled ? 1 : 0);
         float new_p;
         if (uses && spd > 0.0f && tb > 0.0f && p0 >= 0.0f && p0 < tb) {
             // ABS 段：封顶 = 原生 F_base(v)。
@@ -974,8 +940,8 @@ static void abs_remap_brake_request(void *this) {
 // 当模块 ABS 开关关闭时，直接返回（不调 orig），跳过游戏自带 ABS。
 // 只作用玩家车（白名单比对；HandleABS 实测为死方法，此 hook 是保险层）。
 static void proxy_handle_abs(void *this) {
-    if (!g_config.enable_abs && is_target_player_car(this)) {
-        // ABS 关闭：跳过整个 HandleABS
+    if (g_config.abs_custom && !g_config.enable_abs && is_target_player_car(this)) {
+        // 自定义 · 关闭 ABS：跳过整个 HandleABS
         return;
     }
     typedef void (*orig_t)(void *);
@@ -984,34 +950,33 @@ static void proxy_handle_abs(void *this) {
     }
 }
 
-// IRDSCarControllInput::carController() — 车辆控制器主方法。
-// HandleABS 被编译器内联到这里，所以 ABS 的实际门控检查在 carController 内部。
-// proxy_fixed_update 在 orig 前写 absEnable=false，但 orig（FixedUpdate）内部
-// 可能在调用 carController 前恢复了 absEnable=true，覆盖我们的 false。
-// hook carController 入口：在 carController 执行前再写一次 absEnable=false，
-// 确保内联的 ABS 逻辑读到 false 就跳过。
-//
-// carController RVA = FixedUpdate RVA + 0xA8（同类内方法统一偏移，
-// 8.0.0 和 8.0.4 中差值一致）。
-static void proxy_car_controller(void *this) {
-    // ⚠️ 白名单比对（is_target_player_car）：此 hook 对所有车每物理帧触发，
-    // 用 is_player_controller 会把 absEnable=false + usesABS=false 写到 AI 车
-    // 上（误关 AI 的 ABS），与关 TC 波及 AI 是同一根因。
-    if (!g_config.enable_abs && is_target_player_car(this)) {
-        write_bool_field(this, 0xC4, false);
+// 8.1.1+：carModifier$$get_PlayerUsesABS(carModifier* this, MethodInfo*)
+// 全游戏玩家 ABS 开关单一真相源（IRDSWheel.RoadForce / get_usesABS / carModifier.Update 共用）。
+// - 非玩家车：原样透传；
+// - 玩家车：始终调用 orig 记录游戏原生开关（供围场「不修改」模式判断 开→最高 / 关→关）；
+//   若模块为「不修改」(abs_custom==false) 返回原值，若「自定义」(abs_custom==true) 则按
+//   enable_abs 强覆盖返回 0 或 1。
+static uint8_t proxy_get_player_uses_abs(void *this, void *method_info) {
+    typedef uint8_t (*orig_t)(void *, void *);
+    uint8_t orig_val = (g_get_player_uses_abs_orig != NULL)
+            ? (((orig_t) g_get_player_uses_abs_orig)(this, method_info) ? 1 : 0)
+            : 1;
+    if (this == NULL || *(uint8_t *)((uintptr_t) this + 0x9C) == 0) {
+        return orig_val;
+    }
+    g_native_abs_enabled = orig_val;
+    if (!g_config.abs_custom) {
+        g_effective_abs_enabled = orig_val;
+        return orig_val;
+    }
+    uint8_t forced = g_config.enable_abs ? 1 : 0;
+    g_effective_abs_enabled = forced;
+    return forced;
+}
 
-        // per-wheel: 写 usesABS=false (0x3CE)，直接禁用每个轮子的 ABS。
-        // absEnable=false 不足以阻止内联的 ABS 逻辑，需要在轮子级也禁用。
-        // wheels 数组在偏移 0x28 (IRDSWheel[])，IL2CPP 数组数据从 0x20 开始。
-        void *wheels_arr = *(void **)((uintptr_t)this + 0x28);
-        if (wheels_arr != NULL) {
-            for (int i = 0; i < 4; i++) {
-                void *wheel = *(void **)((uintptr_t)wheels_arr + 0x20 + i * 8);
-                if (wheel != NULL) {
-                    write_bool_field(wheel, 0x3CE, false);
-                }
-            }
-        }
+static void proxy_car_controller(void *this) {
+    if (g_config.abs_custom && is_target_player_car(this)) {
+        write_bool_field(this, 0xC4, g_config.enable_abs);
     }
     typedef void (*orig_t)(void *);
     if (g_car_controller_orig != NULL) {
@@ -1100,14 +1065,12 @@ bool pedal_install_hooks(const pedal_hook_config_t *config) {
     // TC 档位兜底：g_config={0} 零初始化会把 tc_mix 置 0.0（语义是"关闭"
     // 而非"游戏默认"）——必须在 install 时显式兜底为游戏默认，真实档位随后
     // 经 pedal_set_tc_params 从 Java 下发。tc_eps/tc_minspd=0 = 不覆写字段。
+    g_config.tc_custom = false;
+    g_config.abs_custom = false;
     g_config.tc_mix = 1.0f;
     g_config.tc_eps = 0.0f;
     g_config.tc_minspd = 0.0f;
 
-    // ABS 档位兜底：同 TC 教训。abs_b_override 零初始化为 0.0（语义是
-    // "覆写为 0"=游戏原厂泄压，而非"不覆写"）；brake_scale 零初始化语义
-    // 歧义——显式兜底为不覆写/不缩放（1.0），真实档位随后经
-    // pedal_set_abs_params 从 Java 下发。
     g_config.abs_mix = 1.0f;
     g_config.abs_b_override = -1.0f;
     g_config.brake_scale = 1.0f;
@@ -1413,6 +1376,11 @@ void pedal_uninstall_hooks(void) {
         g_player_controls_update_stub = NULL;
         g_player_controls_update_orig = NULL;
     }
+    if (g_get_player_uses_abs_stub != NULL) {
+        shadowhook_unhook(g_get_player_uses_abs_stub);
+        g_get_player_uses_abs_stub = NULL;
+        g_get_player_uses_abs_orig = NULL;
+    }
 
     g_last_controller = NULL;
     g_player_controller = NULL;  // 清白名单，防残留旧实例指针误命中新场景的车
@@ -1476,59 +1444,68 @@ void pedal_set_tc_abs(int enable_tc, int enable_abs) {
     LOGI("pedal_set_tc_abs: enable_tc=%d enable_abs=%d", enable_tc, enable_abs);
 }
 
+bool pedal_install_player_uses_abs_hook(uintptr_t get_player_uses_abs_offset) {
+    if (get_player_uses_abs_offset == 0) return false;
+    if (g_get_player_uses_abs_stub != NULL) return true;
+    uintptr_t base = get_module_base("libil2cpp.so");
+    if (base == 0) return false;
+    uintptr_t target = base + get_player_uses_abs_offset;
+    g_get_player_uses_abs_stub = shadowhook_hook_sym_addr(
+            (void *) target,
+            (void *) proxy_get_player_uses_abs,
+            (void **) &g_get_player_uses_abs_orig);
+    if (g_get_player_uses_abs_stub == NULL) {
+        int err = shadowhook_get_errno();
+        LOGE("shadowhook_hook_sym_addr(PlayerUsesABS) failed: %d (%s)",
+             err, shadowhook_to_errmsg(err));
+        return false;
+    }
+    LOGI("Hooked carModifier.get_PlayerUsesABS at 0x%" PRIxPTR, target);
+    crash_hook_register("PlayerUsesABS", (void *) target);
+    return true;
+}
+
 // TC 档位 setter。低频（仅配置变更/启动时），LOGI 允许；透传路径内严禁日志。
-void pedal_set_tc_params(float mix, float eps, float minspd) {
+void pedal_set_tc_params(int custom, float mix, float eps, float minspd) {
+    g_config.tc_custom = custom ? true : false;
     if (mix < 0.0f) mix = 0.0f;
     if (mix > 1.0f) mix = 1.0f;
     g_config.tc_mix = mix;
     if (eps <= 0.0f || minspd <= 0.0f) {
-        // "游戏默认"档：不覆写（置 0 = 不写标志）；残留由 proxy 的
-        // once-restore 基线回写清理。两参数视为一体：任一 <=0 都整对禁写。
         g_config.tc_eps = 0.0f;
         g_config.tc_minspd = 0.0f;
     } else {
-        // 防御性 clamp：ε=0 会直接踩门控②（TCLSlip≠0）导致 TC 失效；
-        // ε≥1 数学上等于永久关闭。minSPD 抬高会让门控①更难穿透，clamp
-        // 防止误配成"永不介入"。
         if (eps < 0.01f) eps = 0.01f;
         if (eps > 0.9f) eps = 0.9f;
         if (minspd > 30.0f) minspd = 30.0f;
         g_config.tc_eps = eps;
         g_config.tc_minspd = minspd;
     }
-    LOGI("pedal_set_tc_params: mix=%.2f eps=%.3f minspd=%.2f",
-         g_config.tc_mix, g_config.tc_eps, g_config.tc_minspd);
+    LOGI("pedal_set_tc_params: custom=%d mix=%.2f eps=%.3f minspd=%.2f",
+         custom ? 1 : 0, g_config.tc_mix, g_config.tc_eps, g_config.tc_minspd);
 }
 
 // ABS 档位 setter。低频（仅配置变更/启动时），LOGI 允许；覆写路径内严禁日志。
-// 第三参 v5 起语义为 brake_scale（刹车输入等比缩放，原 T_b 缩放通道退役）。
-void pedal_set_abs_params(float mix, float b_override, float brake_scale) {
+void pedal_set_abs_params(int custom, float mix, float b_override, float brake_scale) {
+    g_config.abs_custom = custom ? true : false;
     if (mix < 0.0f) mix = 0.0f;
     if (mix > 1.0f) mix = 1.0f;
     g_config.abs_mix = mix;
     if (b_override < 0.0f) {
-        // "游戏默认"（最高档）/关闭档：不覆写 b；残留由 abs_apply_gear 的
-        // once-restore 基线回写清理。
         g_config.abs_b_override = -1.0f;
     } else {
-        // 防御性 clamp：上限 0.9（不到 1.0——恒保留泄压相位兜底，不允许
-        // "完全锁死自由"，那是关闭档的领域；行业同款：ACC ABS 1 / iRacing
-        // Position 1 也不放任持续锁死）。
         if (b_override > 0.9f) b_override = 0.9f;
         g_config.abs_b_override = b_override;
     }
     if (brake_scale < 0.0f) {
-        // 负值无效 → 不缩放。
         g_config.brake_scale = 1.0f;
     } else if (brake_scale > 1.0f) {
         g_config.brake_scale = 1.0f;
     } else {
-        // 0-1.0 接受（Java 侧已收窄 0.5-1.0：0 表示请求清零，无刹车，不作为
-        // 运行域；1.0 = 原生）。输入端缩放，无字段状态、无恢复需求。
         g_config.brake_scale = brake_scale;
     }
-    LOGI("pedal_set_abs_params: mix=%.2f bOverride=%.3f brakeScale=%.2f",
-         g_config.abs_mix, g_config.abs_b_override, g_config.brake_scale);
+    LOGI("pedal_set_abs_params: custom=%d mix=%.2f bOverride=%.3f brakeScale=%.2f",
+         custom ? 1 : 0, g_config.abs_mix, g_config.abs_b_override, g_config.brake_scale);
 }
 
 void pedal_set_throttle_value(float value) {

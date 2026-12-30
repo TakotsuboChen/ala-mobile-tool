@@ -1686,7 +1686,7 @@ private fun curveName(curve: ModConfig.PedalCurve): String = when (curve) {
 }
 
 private fun tcModeName(mode: ModConfig.TcMode): String = when (mode) {
-    ModConfig.TcMode.DEFAULT -> "默认"
+    ModConfig.TcMode.DEFAULT -> "不修改"
     ModConfig.TcMode.CUSTOM -> "自定义"
 }
 
@@ -1695,7 +1695,7 @@ private fun tcStrengthName(strength: ModConfig.TcStrength): String = when (stren
     ModConfig.TcStrength.LOW -> "低"
     ModConfig.TcStrength.MEDIUM -> "中"
     ModConfig.TcStrength.HIGH -> "高"
-    ModConfig.TcStrength.MAX -> "最高（默认）"
+    ModConfig.TcStrength.MAX -> "最高"
 }
 
 private fun tcTimingName(timing: ModConfig.TcTiming): String = when (timing) {
@@ -1706,7 +1706,7 @@ private fun tcTimingName(timing: ModConfig.TcTiming): String = when (timing) {
 }
 
 private fun absModeName(mode: ModConfig.AbsMode): String = when (mode) {
-    ModConfig.AbsMode.DEFAULT -> "默认"
+    ModConfig.AbsMode.DEFAULT -> "不修改"
     ModConfig.AbsMode.CUSTOM -> "自定义"
 }
 
@@ -1715,7 +1715,7 @@ private fun absStrengthName(strength: ModConfig.AbsStrength): String = when (str
     ModConfig.AbsStrength.LOW -> "低"
     ModConfig.AbsStrength.MEDIUM -> "中"
     ModConfig.AbsStrength.HIGH -> "高"
-    ModConfig.AbsStrength.MAX -> "最高（默认）"
+    ModConfig.AbsStrength.MAX -> "最高"
 }
 
 private fun slipFeedbackModeName(mode: ModConfig.SlipFeedbackMode): String = when (mode) {

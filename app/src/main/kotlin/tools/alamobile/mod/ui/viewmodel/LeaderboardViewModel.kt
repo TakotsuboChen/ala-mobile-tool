@@ -218,7 +218,7 @@ class LeaderboardViewModel : ViewModel() {
          * 纯版本码映射表（下标 = spinner 序号 - 1）；哨兵「所有版本」由 `versionIndex == 0` 判断，
          * 勿把 0 混进数组——曾致选最新版发 `version=0`（服务端空榜）后方错位的 bug。
          */
-        val VERSION_CODES = arrayOf(OffsetTable.PADDOCK_VERSION_CODE, 200150, 200146)
+        val VERSION_CODES = arrayOf(OffsetTable.PADDOCK_VERSION_CODE, 200151, 200150, 200146)
 
         fun versionCodeAt(versionIndex: Int): Int? =
             if (versionIndex == 0) null else VERSION_CODES.getOrNull(versionIndex - 1)

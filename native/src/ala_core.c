@@ -589,26 +589,35 @@ Java_tools_alamobile_mod_NativeBridge_setTcAbs(JNIEnv *env, jclass clazz,
     pedal_set_tc_abs((int) enable_tc, (int) enable_abs);
 }
 
-// TC 档位（强度插值 + 时机 ε/minSPD 配对覆写）。低频调用（仅配置变更时），
-// LOGI 只在此处与安装期，TractionFilter 每帧透传路径内严禁日志。
+JNIEXPORT jboolean JNICALL
+Java_tools_alamobile_mod_NativeBridge_initPlayerUsesAbsHook(JNIEnv *env, jclass clazz,
+                                                            jlong get_player_uses_abs_offset) {
+    (void) env;
+    (void) clazz;
+    return pedal_install_player_uses_abs_hook((uintptr_t) get_player_uses_abs_offset)
+            ? JNI_TRUE : JNI_FALSE;
+}
+
+// TC 档位（custom 模式 + 强度插值 + 时机 ε/minSPD 配对覆写）。
 JNIEXPORT void JNICALL
 Java_tools_alamobile_mod_NativeBridge_setTcParams(JNIEnv *env, jclass clazz,
+                                                   jboolean custom,
                                                    jfloat mix, jfloat eps,
                                                    jfloat minspd) {
     (void) env;
     (void) clazz;
-    pedal_set_tc_params(mix, eps, minspd);
+    pedal_set_tc_params((int) custom, mix, eps, minspd);
 }
 
-// ABS 档位（干预强度 b 覆写 + 制动压力 T_b 等比缩放）。低频调用（仅配置
-// 变更时），LOGI 只在此处与安装期，RoadForce/卡控 hook 每帧路径内严禁日志。
+// ABS 档位（custom 模式 + 干预强度 b 覆写 + 制动压力等比缩放）。
 JNIEXPORT void JNICALL
 Java_tools_alamobile_mod_NativeBridge_setAbsParams(JNIEnv *env, jclass clazz,
+                                                   jboolean custom,
                                                    jfloat mix, jfloat b_override,
                                                    jfloat tb_scale) {
     (void) env;
     (void) clazz;
-    pedal_set_abs_params(mix, b_override, tb_scale);
+    pedal_set_abs_params((int) custom, mix, b_override, tb_scale);
 }
 
 // 主动触发一次强制解锁（不依赖 hook 触发时机）。

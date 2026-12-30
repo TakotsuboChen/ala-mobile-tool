@@ -21,7 +21,7 @@
 #define OFF_IL2CPP_ARRAY_DATA    0x20   // IL2CPP 数组元素起始偏移
 #define OFF_IL2CPP_ARRAY_LEN     0x18   // IL2CPP 数组长度
 
-#define OFF_WHEEL_MATERIAL_INDEX 0x2E8  // IRDSWheel.materialIndex（**-5 = 路肩**）
+#define OFF_WHEEL_MATERIAL_INDEX 0x2F0  // IRDSWheel.materialIndex（**-5 = 路肩**；8.1.1 +0x8）
 #define OFF_WHEEL_NORMAL_FORCE   0x138  // IRDSWheel.normalForce（离地时被显式清零）
 
 

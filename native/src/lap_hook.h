@@ -107,11 +107,14 @@ void lap_mark_upload_consumed(int32_t lap_seq);
 void lap_set_assist_config(int pedal_mode, int tc_mode, int tc_strength,
                            int abs_mode, int abs_strength);
 
-// ── 本圈模块踏板使用采样（2026-10-25）──
+// ── 本圈踏板与游戏原生辅助采样（2026-10-25 / 2026-12-30 8.1.1 扩展）──
 // 每物理帧由 pedal_hook.c 的 proxy_fixed_update 在**玩家车白名单分支内**调用。
-// pedal_active = 本帧模块是否正在向游戏写油门/刹车值（pedal_hook 的
-// g_throttle_active / g_brake_active）。圈完成时按活跃帧占比决定 pedal_mode
-// 是否从设置值降级为 off（原生按键），见 lap_hook.c 的 PEDAL_USAGE_MIN_PCT。
+// - mod_pedal_active: 模块是否正在向游戏写油门/刹车值
+// - native_slider_active: 8.1.1 官版油门与刹车线性滑条是否均处于开启态
+// - native_tc_on: 游戏原生 TC 当前是否开启（tcsEnable +0xC6）
+// - native_abs_on: 游戏原生 ABS 当前是否开启（carModifier.get_PlayerUsesABS orig）
+void lap_note_frame_signals(int mod_pedal_active, int native_slider_active,
+                            int native_tc_on, int native_abs_on);
 void lap_note_pedal_frame(int pedal_active);
 
 #ifdef __cplusplus

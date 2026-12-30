@@ -211,8 +211,9 @@ class ConfigReceiver : BroadcastReceiver() {
                 ModConfig.TcTiming.from(incoming.optString("tc_timing", "default"))
             )
             if (tools.alamobile.mod.NativeBridge.isAvailable) {
-                tools.alamobile.mod.NativeBridge.setTcParams(tcMix, tcEps, tcMinspd)
-                Logger.i(TAG, "ConfigReceiver: setTcParams mix=$tcMix eps=$tcEps minspd=$tcMinspd")
+                val tcCustom = tcMode == ModConfig.TcMode.CUSTOM
+                tools.alamobile.mod.NativeBridge.setTcParams(tcCustom, tcMix, tcEps, tcMinspd)
+                Logger.i(TAG, "ConfigReceiver: setTcParams custom=$tcCustom mix=$tcMix eps=$tcEps minspd=$tcMinspd")
             }
 
             // 实时同步 ABS 档位（干预强度 b 覆写 + 制动压力输入端缩放）——
@@ -228,8 +229,9 @@ class ConfigReceiver : BroadcastReceiver() {
                 incoming.optDouble("abs_pressure", 1.0).toFloat().coerceIn(0.5f, 1f)
             )
             if (tools.alamobile.mod.NativeBridge.isAvailable) {
-                tools.alamobile.mod.NativeBridge.setAbsParams(absMix, absBOverride, brakeScale)
-                Logger.i(TAG, "ConfigReceiver: setAbsParams mix=$absMix bOverride=$absBOverride brakeScale=$brakeScale")
+                val absCustom = absMode == ModConfig.AbsMode.CUSTOM
+                tools.alamobile.mod.NativeBridge.setAbsParams(absCustom, absMix, absBOverride, brakeScale)
+                Logger.i(TAG, "ConfigReceiver: setAbsParams custom=$absCustom mix=$absMix bOverride=$absBOverride brakeScale=$brakeScale")
             }
 
             // 实时同步滑移率反馈（振感/视觉）——native 侧每物理帧采样 4 轮的

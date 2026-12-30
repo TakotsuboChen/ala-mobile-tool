@@ -975,6 +975,8 @@ class AlaMobileModule : XposedModule() {
         BillingHook.unlockEnabled = liveEnableUnlock
         val enableTc = liveSettings?.enableTc ?: true
         val enableAbs = liveSettings?.enableAbs ?: true
+        val tcCustom = liveSettings?.tcMode == ModConfig.TcMode.CUSTOM
+        val absCustom = liveSettings?.absMode == ModConfig.AbsMode.CUSTOM
         val (tcMix, tcEps, tcMinspd) = if (liveSettings != null) {
             ModConfig.tcEffectiveParams(liveSettings.tcMode, liveSettings.tcStrength, liveSettings.tcTiming)
         } else Triple(1.0f, 0f, 0f)
@@ -1019,8 +1021,8 @@ class AlaMobileModule : XposedModule() {
                     // TC 档位下发：init 兜底为游戏默认（mix=1/eps=minspd=0 不覆写），
                     // 这里把用户档位补上。独立 setter，不动 init() 44 参数签名。
                     try {
-                        NativeBridge.setTcParams(tcMix, tcEps, tcMinspd)
-                        logX(Log.INFO, TAG, "setTcParams mix=$tcMix eps=$tcEps minspd=$tcMinspd")
+                        NativeBridge.setTcParams(tcCustom, tcMix, tcEps, tcMinspd)
+                        logX(Log.INFO, TAG, "setTcParams custom=$tcCustom mix=$tcMix eps=$tcEps minspd=$tcMinspd")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setTcParams failed: ${e.message}")
                     }
@@ -1100,8 +1102,8 @@ class AlaMobileModule : XposedModule() {
                     }
                     // ABS 档位下发：同 TC 模式（init 兜底为不覆写/不缩放，这里补用户档位）。
                     try {
-                        NativeBridge.setAbsParams(absMix, absBOverride, brakeScale)
-                        logX(Log.INFO, TAG, "setAbsParams mix=$absMix bOverride=$absBOverride brakeScale=$brakeScale")
+                        NativeBridge.setAbsParams(absCustom, absMix, absBOverride, brakeScale)
+                        logX(Log.INFO, TAG, "setAbsParams custom=$absCustom mix=$absMix bOverride=$absBOverride brakeScale=$brakeScale")
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setAbsParams failed: ${e.message}")
                     }

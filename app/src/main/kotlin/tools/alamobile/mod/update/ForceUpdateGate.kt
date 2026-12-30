@@ -312,7 +312,7 @@ object ForceUpdateGate {
                 gameVersionVerified.set(true)
                 AlaMobileModule.logX(
                     android.util.Log.INFO, TAG,
-                    "game version verified ok (8.1.0/200155), installed=${installedVersionDescription(context)}"
+                    "game version verified ok (8.1.1/200156), installed=${installedVersionDescription(context)}"
                 )
             } else {
                 gameMismatch.set(true)
@@ -679,8 +679,8 @@ object ForceUpdateGate {
                 try { tools.alamobile.mod.NativeBridge.setUnlockSteerAngleSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setForce120FpsSafe(false) } catch (_: Throwable) {}
                 try { tools.alamobile.mod.NativeBridge.setTcAbs(true, true) } catch (_: Throwable) {}
-                try { tools.alamobile.mod.NativeBridge.setTcParams(1.0f, 0f, 0f) } catch (_: Throwable) {}
-                try { tools.alamobile.mod.NativeBridge.setAbsParams(1.0f, -1.0f, 1.0f) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setTcParams(false, 1.0f, 0f, 0f) } catch (_: Throwable) {}
+                try { tools.alamobile.mod.NativeBridge.setAbsParams(false, 1.0f, -1.0f, 1.0f) } catch (_: Throwable) {}
                 try {
                     tools.alamobile.mod.NativeBridge.setSlipFeedbackParams(
                         false,

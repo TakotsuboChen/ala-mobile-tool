@@ -83,7 +83,7 @@
 #define OFF_STATS_ABS_FASTEST_LAP     0xC0    // IRDSStatistics.absoluteFastestLap (float)
 #define OFF_STATS_FASTEST_AUTHOR      0xC4    // IRDSStatistics.fastestTimeAuthor (int)
 #define OFF_CAR_INPUTS_NAVIGATE_WP    0xF0    // IRDSCarControllInput.navigateTWp (IRDSNavigateTWaypoints)
-#define OFF_NAV_BEST_LAP_TIME_INFO    0x240   // IRDSNavigateTWaypoints.bestLapTimeInfo (LapTimeInfo*)
+#define OFF_NAV_BEST_LAP_TIME_INFO    0x248   // IRDSNavigateTWaypoints.bestLapTimeInfo (LapTimeInfo*，8.1.1 +0x8)
 #define OFF_LAP_INFO_SECTOR_ONE       0x10    // LapTimeInfo.sectorOne (float)
 #define OFF_LAP_INFO_SECTOR_TWO       0x14    // LapTimeInfo.sectorTwo (float)
 #define OFF_LAP_INFO_SECTOR_THREE     0x18    // LapTimeInfo.sectorThree (float)
@@ -213,9 +213,16 @@ static volatile int32_t g_assist_boundary_epoch[ASSIST_DIM_COUNT] = {0, 0, 0};
 // 总帧数天然只统计真正在跑圈的时段——物理帧在暂停/结算/读盘时停推，故
 // 无需额外做暂停门控（与 slip_feedback 的停滞看门狗同理）。
 #define PEDAL_USAGE_MIN_PCT 50
+#define NATIVE_ASSIST_HIGH_PCT 95
+#define NATIVE_ASSIST_LOW_PCT  5
 
-static volatile int32_t g_pedal_active_frames = 0;  // 本圈模块控踏板的帧数
-static volatile int32_t g_pedal_total_frames = 0;   // 本圈物理帧总数
+static volatile int32_t g_pedal_active_frames = 0;   // 本圈模块控踏板的帧数
+static volatile int32_t g_native_slider_frames = 0;  // 本圈官版双线性滑条启用的帧数（8.1.1+）
+static volatile int32_t g_native_tc_on_frames = 0;   // 本圈游戏原生 TC 开启帧数（8.1.1+）
+static volatile int32_t g_native_abs_on_frames = 0;  // 本圈游戏原生 ABS 开启帧数（8.1.1+）
+static volatile int32_t g_pedal_total_frames = 0;    // 本圈物理帧总数
+static volatile int32_t g_last_native_tc_on = 1;     // 最近观测的游戏原生 TC 开关
+static volatile int32_t g_last_native_abs_on = 1;    // 最近观测的游戏原生 ABS 开关
 
 static void *g_llv_awake_stub = NULL;
 static void *g_llv_awake_orig = NULL;
@@ -912,8 +919,11 @@ static void proxy_llv_awake(void *this, void *method_info) {
     for (int k = 0; k < ASSIST_DIM_COUNT; k++) {
         g_assist_boundary_epoch[k] = g_assist_epoch[k];
     }
-    // 踏板使用计数同样归零（新会话 = 第一圈起点）。
+    // 踏板与原生辅助采样计数同样归零（新会话 = 第一圈起点）。
     g_pedal_active_frames = 0;
+    g_native_slider_frames = 0;
+    g_native_tc_on_frames = 0;
+    g_native_abs_on_frames = 0;
     g_pedal_total_frames = 0;
     char track[64];
     il2cpp_string_read_ascii(*(void **) ((uintptr_t) this + OFF_LLV_TRACK_TO_RACE),
@@ -1024,11 +1034,17 @@ static void proxy_odometer_handle_sectors_times(void *this, int sector_order,
             lap_start_epoch[k] = g_assist_boundary_epoch[k];
             g_assist_boundary_epoch[k] = g_assist_epoch[k];
         }
-        // 踏板使用帧数：本圈快照取到局部变量（供下面判定 + 日志用），
+        // 踏板与原生辅助帧数：本圈快照取到局部变量（供下面判定 + 日志用），
         // 然后立即归零开始计下一圈。**无效圈也必须归零**——本圈统计到此为止。
         int32_t lap_pedal_active = g_pedal_active_frames;
+        int32_t lap_native_slider = g_native_slider_frames;
+        int32_t lap_native_tc_on = g_native_tc_on_frames;
+        int32_t lap_native_abs_on = g_native_abs_on_frames;
         int32_t lap_pedal_total = g_pedal_total_frames;
         g_pedal_active_frames = 0;
+        g_native_slider_frames = 0;
+        g_native_tc_on_frames = 0;
+        g_native_abs_on_frames = 0;
         g_pedal_total_frames = 0;
         if (valid_lap) {
             float cur_best = g_best_valid_lap;
@@ -1087,47 +1103,99 @@ static void proxy_odometer_handle_sectors_times(void *this, int sector_order,
                 } else {
                     int32_t cfg_pedal = g_assist_cfg[0];
                     g_upload_assist[0] = cfg_pedal;
-                    // ── 踏板维按**实际使用**修正（2026-10-25）──
-                    // 设置值是 single/dual（= 2/3）但本圈模块踏板的活跃帧
-                    // 不足一半 ⇒ 这一圈实际是拿游戏原生按键跑的，必须报
-                    // off（= 1），否则白吃服务端 +10% 线性踏板加成。
-                    // 设置本来就是 off 时无需修正（本来就是 1）。
+                    int native_slider_pct = (lap_pedal_total > 0)
+                            ? (int) ((int64_t) lap_native_slider * 100 / lap_pedal_total)
+                            : 0;
+                    // ── 踏板维按**实际使用**修正（2026-10-25 / 2026-12-30 8.1.1 官版滑条）──
+                    // 1) 模块设为 single/dual（2/3）且模块活跃帧 >= 50% → 按模块模式上报；
+                    // 2) 模块活跃帧 < 50% 或模块设为 off（1）：若 8.1.1 官版双线性滑条
+                    //    启用帧占比 >= 50% → 记为 dual（3，双踏板），否则记为 off（1，原生按键）。
                     if (cfg_pedal == 2 || cfg_pedal == 3) {
                         int used_pct = (lap_pedal_total > 0)
                                 ? (int) ((int64_t) lap_pedal_active * 100 / lap_pedal_total)
                                 : 0;
                         if (lap_pedal_total <= 0) {
-                            // 一帧都没采到（圈完成瞬间被取消/重开等）⇒ 无证据。
-                            // 旧行为是降级成 off，那等于"没证据就断言用了原生
-                            // 按键"；标 INVALID 才是诚实表达（用户 2026-10-30 定案）。
                             g_upload_assist[0] = LAP_ASSIST_CODE_INVALID;
                             LOGI("LAPcfg: pedal frames=0 → INVALID (cfg=%d, lap %s)",
                                  cfg_pedal, now_buf);
-                        } else if (used_pct < PEDAL_USAGE_MIN_PCT) {
-                            g_upload_assist[0] = 1;  // off（原生按键）
-                            LOGI("LAPcfg: pedal usage %d/%d frames (%d%%) < %d%% → report off "
-                                 "(cfg=%d, lap %s)",
+                        } else if (used_pct >= PEDAL_USAGE_MIN_PCT) {
+                            LOGI("LAPcfg: pedal usage mod=%d/%d (%d%%) >= %d%% → report %d (lap %s)",
                                  lap_pedal_active, lap_pedal_total, used_pct,
+                                 PEDAL_USAGE_MIN_PCT, cfg_pedal, now_buf);
+                        } else if (native_slider_pct >= PEDAL_USAGE_MIN_PCT) {
+                            g_upload_assist[0] = 3;  // dual（官版线性双踏板）
+                            LOGI("LAPcfg: mod=%d%% < %d%%, nativeSlider=%d/%d (%d%%) >= %d%% → report dual(3) (cfg=%d, lap %s)",
+                                 used_pct, PEDAL_USAGE_MIN_PCT,
+                                 lap_native_slider, lap_pedal_total, native_slider_pct,
                                  PEDAL_USAGE_MIN_PCT, cfg_pedal, now_buf);
                         } else {
-                            LOGI("LAPcfg: pedal usage %d/%d frames (%d%%) >= %d%% → report %d "
-                                 "(lap %s)",
-                                 lap_pedal_active, lap_pedal_total, used_pct,
+                            g_upload_assist[0] = 1;  // off（原生按键）
+                            LOGI("LAPcfg: pedal usage mod=%d/%d (%d%%) nativeSlider=%d%% < %d%% → report off (cfg=%d, lap %s)",
+                                 lap_pedal_active, lap_pedal_total, used_pct, native_slider_pct,
                                  PEDAL_USAGE_MIN_PCT, cfg_pedal, now_buf);
                         }
+                    } else if (cfg_pedal == 1 && lap_pedal_total > 0 && native_slider_pct >= PEDAL_USAGE_MIN_PCT) {
+                        g_upload_assist[0] = 3;  // dual（官版线性双踏板）
+                        LOGI("LAPcfg: nativeSlider=%d/%d (%d%%) >= %d%% → report dual(3) (cfg=off, lap %s)",
+                             lap_native_slider, lap_pedal_total, native_slider_pct,
+                             PEDAL_USAGE_MIN_PCT, now_buf);
                     } else {
-                        LOGI("LAPcfg: pedal usage %d/%d frames (cfg=%d = native keys, no correction)",
-                             lap_pedal_active, lap_pedal_total, cfg_pedal);
+                        LOGI("LAPcfg: pedal usage mod=%d/%d nativeSlider=%d%% (cfg=%d, no correction)",
+                             lap_pedal_active, lap_pedal_total, native_slider_pct, cfg_pedal);
                     }
                 }
 
                 // TC / ABS：两列成对上报或成对标无效。
+                // 当模块选「不修改」(mode==1) 时，按本圈游戏原生 TC/ABS 开关状态决定：
+                //   >=95% 开 → default/stock（最高）；<=5% 关 → custom/off（关）；中间 → invalid（中途切换）。
+                // 当模块选「自定义」(mode==2) 时，模块强覆盖游戏设置，直接按模块档位上报。
                 const int tc_ok  = !(changed_dims & (1 << ASSIST_DIM_TC));
                 const int abs_ok = !(changed_dims & (1 << ASSIST_DIM_ABS));
-                g_upload_assist[1] = tc_ok  ? g_assist_cfg[1] : LAP_ASSIST_CODE_INVALID;
-                g_upload_assist[2] = tc_ok  ? g_assist_cfg[2] : LAP_ASSIST_CODE_INVALID;
-                g_upload_assist[3] = abs_ok ? g_assist_cfg[3] : LAP_ASSIST_CODE_INVALID;
-                g_upload_assist[4] = abs_ok ? g_assist_cfg[4] : LAP_ASSIST_CODE_INVALID;
+                if (!tc_ok) {
+                    g_upload_assist[1] = LAP_ASSIST_CODE_INVALID;
+                    g_upload_assist[2] = LAP_ASSIST_CODE_INVALID;
+                } else if (g_assist_cfg[1] == 1 && lap_pedal_total > 0) {
+                    int tc_pct = (int) ((int64_t) lap_native_tc_on * 100 / lap_pedal_total);
+                    if (tc_pct >= NATIVE_ASSIST_HIGH_PCT) {
+                        g_upload_assist[1] = 1;  // default → 最高
+                        g_upload_assist[2] = 5;  // stock
+                    } else if (tc_pct <= NATIVE_ASSIST_LOW_PCT) {
+                        g_upload_assist[1] = 2;  // custom
+                        g_upload_assist[2] = 1;  // off（关）
+                    } else {
+                        g_upload_assist[1] = LAP_ASSIST_CODE_INVALID;
+                        g_upload_assist[2] = LAP_ASSIST_CODE_INVALID;
+                    }
+                    LOGI("LAPcfg: TC pass-through nativeOn=%d/%d (%d%%) → report (%d,%d) (lap %s)",
+                         lap_native_tc_on, lap_pedal_total, tc_pct,
+                         g_upload_assist[1], g_upload_assist[2], now_buf);
+                } else {
+                    g_upload_assist[1] = g_assist_cfg[1];
+                    g_upload_assist[2] = g_assist_cfg[2];
+                }
+
+                if (!abs_ok) {
+                    g_upload_assist[3] = LAP_ASSIST_CODE_INVALID;
+                    g_upload_assist[4] = LAP_ASSIST_CODE_INVALID;
+                } else if (g_assist_cfg[3] == 1 && lap_pedal_total > 0) {
+                    int abs_pct = (int) ((int64_t) lap_native_abs_on * 100 / lap_pedal_total);
+                    if (abs_pct >= NATIVE_ASSIST_HIGH_PCT) {
+                        g_upload_assist[3] = 1;  // default → 最高
+                        g_upload_assist[4] = 5;  // stock
+                    } else if (abs_pct <= NATIVE_ASSIST_LOW_PCT) {
+                        g_upload_assist[3] = 2;  // custom
+                        g_upload_assist[4] = 1;  // off（关）
+                    } else {
+                        g_upload_assist[3] = LAP_ASSIST_CODE_INVALID;
+                        g_upload_assist[4] = LAP_ASSIST_CODE_INVALID;
+                    }
+                    LOGI("LAPcfg: ABS pass-through nativeOn=%d/%d (%d%%) → report (%d,%d) (lap %s)",
+                         lap_native_abs_on, lap_pedal_total, abs_pct,
+                         g_upload_assist[3], g_upload_assist[4], now_buf);
+                } else {
+                    g_upload_assist[3] = g_assist_cfg[3];
+                    g_upload_assist[4] = g_assist_cfg[4];
+                }
 
                 if (changed_dims) {
                     LOGI("LAPcfg: config changed mid-lap → %s%s%s marked INVALID "
@@ -1307,28 +1375,27 @@ void lap_mark_upload_consumed(int32_t lap_seq) {
 // 若不加白名单，AI 帧会把分母刷大、把真实占比稀释掉）。
 //
 // 开销：一次自增 + 一次条件自增，50Hz × 1 辆车，可忽略。
-void lap_note_pedal_frame(int pedal_active) {
+void lap_note_frame_signals(int mod_pedal_active, int native_slider_active,
+                            int native_tc_on, int native_abs_on) {
     g_pedal_total_frames++;
-    if (pedal_active) g_pedal_active_frames++;
+    if (mod_pedal_active) g_pedal_active_frames++;
+    if (native_slider_active) g_native_slider_frames++;
+    if (native_tc_on) g_native_tc_on_frames++;
+    if (native_abs_on) g_native_abs_on_frames++;
+    g_last_native_tc_on = native_tc_on ? 1 : 0;
+    g_last_native_abs_on = native_abs_on ? 1 : 0;
 }
 
-// TC/ABS 的 (mode, strength) 折叠成单一"生效档位"码，用于**变更检测**。
-//
-// 为什么必须折叠：展示层早已把 `default` 与 `custom/stock` 视为同一档
-// （服务端 `collapse_mode`：default → "stock"，即"默认就是最高"）。若按原始
-// 两列比对，用户把 TC 从「自定义/最高」切成「默认」（计分上完全等价、展示上
-// 也完全一样）会被判成"圈中改过配置" → 该维误标无效。
-//
-// ⚠️ 本函数的折叠规则必须与服务端 `laps.rs::collapse_mode` 逐字一致：
-//    mode=0（缺失）        → 0（缺失）
-//    mode=1（default）     → 4（= stock，强度码 ordinal+1）
-//    mode=2（custom）      → strength 原样
-// 强度码表 = TcStrength.ordinal+1：off=1 weak=2 medium=3 strong=4 stock=5。
+void lap_note_pedal_frame(int pedal_active) {
+    lap_note_frame_signals(pedal_active, 0, 1, 1);
+}
+
+#define ASSIST_STRENGTH_OFF_CODE   1
 #define ASSIST_STRENGTH_STOCK_CODE 5
 
-static inline int32_t collapse_mode(int32_t mode, int32_t strength) {
+static inline int32_t collapse_mode(int32_t mode, int32_t strength, int32_t native_on) {
     if (mode <= 0) return 0;              // 缺失
-    if (mode == 1) return ASSIST_STRENGTH_STOCK_CODE;  // default ≡ stock
+    if (mode == 1) return native_on ? ASSIST_STRENGTH_STOCK_CODE : ASSIST_STRENGTH_OFF_CODE;
     return strength;                      // custom → 用真实档位
 }
 
@@ -1342,8 +1409,8 @@ void lap_set_assist_config(int pedal_mode, int tc_mode, int tc_strength,
     // 逐维比对**折叠后的生效档位**（不是原始列），只有真正变过的维度才 +1。
     int32_t eff[ASSIST_DIM_COUNT] = {
         pedal_mode,
-        collapse_mode(tc_mode, tc_strength),
-        collapse_mode(abs_mode, abs_strength),
+        collapse_mode(tc_mode, tc_strength, g_last_native_tc_on),
+        collapse_mode(abs_mode, abs_strength, g_last_native_abs_on),
     };
     int changed_dims = 0;
     for (int k = 0; k < ASSIST_DIM_COUNT; k++) {

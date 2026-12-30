@@ -32,8 +32,8 @@ private val SUPPORTED_PACKAGES = setOf(COEXISTENCE_PKG)
 fun isSupportedPackage(packageName: String?): Boolean =
     packageName != null && packageName in SUPPORTED_PACKAGES
 
-const val SUPPORTED_VERSION_NAME = "8.1.0"
-const val SUPPORTED_VERSION_CODE = 200155
+const val SUPPORTED_VERSION_NAME = "8.1.1"
+const val SUPPORTED_VERSION_CODE = 200156
 
 /**
  * 适配的**打包修订号**（2026-10-18 从「最低值」改为「精确相等」）。
@@ -74,10 +74,11 @@ const val SUPPORTED_VERSION_CODE = 200155
  *   （基于 8.1.0 正式版重建，同步离线内置最新 CDN DLC、极速纯白冷启与零清单直载 NPatch 875）。
  * - **精确相等 = 6**（2026-12-23）：`Ala Mobile Pro 8.1.0 Fix 6`（8.1.0 正式版 `200155`）
  *   （修复内置 NPatch 875 启动早期 `NPatch-LogFlusher` 与 `libc.__openat` inline hook 并发竞态 `SIGILL`）。
- * - **精确相等 = 7**（2026-12-25）：当前适配包 = `Ala Mobile Pro 8.1.0 Fix 7`（8.1.0 正式版 `200155`）
- *   （修复内置 NPatch 875 `bypass_sig.cpp` 调用 `__NR_statx` 在 Android 10 (API 29) 触发 SECCOMP `SIGSYS` 必闪退，改为全版本放行的 `__NR_newfstatat`）。
+ * - **精确相等 = 7**（2026-12-25）：`Ala Mobile Pro 8.1.0 Fix 7`（8.1.0 正式版 `200155`）
+ *   （Lv0 `--injectdex` 零 `origin.apk` 直启，消除 Android 9/10 `__NR_statx` SECCOMP `SIGSYS`）。
+ * - **精确相等 = 0**（2026-12-30）：当前适配包 = `Ala Mobile Pro 8.1.1`（8.1.1 `200156`，新引擎版本从 Fix 0 重算，沿用 Lv0 `--injectdex` 内置 NPatch 875 + 离线全量最新 DLC + 极速纯白冷启）。
  */
-const val SUPPORTED_COEX_FIX = 7
+const val SUPPORTED_COEX_FIX = 0
 
 /** 当前适配的完整游戏版本展示名（如 `"8.1.0 Fix 7"`），供门控 Toast 与概览页卡片共用。 */
 val SUPPORTED_GAME_DISPLAY_VERSION: String =

@@ -741,6 +741,7 @@ private fun VersionSpinner(selected: Int, onPick: (Int) -> Unit) {
     val items = remember {
         listOf(
             DropdownItem(text = "全部"),
+            DropdownItem(text = "8.1.1"),
             DropdownItem(text = "8.1.0"),
             DropdownItem(text = "8.0.6"),
             DropdownItem(text = "8.0.4"),

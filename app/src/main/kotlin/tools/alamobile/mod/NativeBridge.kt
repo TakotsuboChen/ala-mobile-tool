@@ -527,20 +527,18 @@ object NativeBridge {
     @JvmStatic
     external fun setTcAbs(enableTc: Boolean, enableAbs: Boolean)
 
-    // TC 档位（强度插值 mix ∈ [0,1]，0=关闭 1=游戏默认；时机 (eps, minspd)
-    // 成对覆写 TCLSlip/TCLminSPD 字段，二者任一 ≤0 = 整对不写=游戏默认）。
-    // 独立 setter——不动 init() 的参数签名，运行中改档经此即时生效。
     @JvmStatic
-    external fun setTcParams(mix: Float, eps: Float, minspd: Float)
+    external fun initPlayerUsesAbsHook(getPlayerUsesAbsOffset: Long): Boolean
 
-    // ABS 档位（干预强度 bOverride = pulse 释放深度 b 绝对值，<0 = 不覆写
-    // =恢复捕获基线；制动压力 brakeScale = 刹车输入请求等比缩放（v5——
-    // 同样行程的制动力 ×scale，tempBrakeF/F_base 内部曲线不碰），1.0 =
-    // 原生（Java 侧已 clamp [0.5,1.0]）——与 ABS 模式/档位完全无关）。
-    // mix ≤ 0 时忽略 b 覆写（关闭语义走 setTcAbs 的 enableAbs 通道）。
-    // 独立 setter——不动 init() 的参数签名，运行中改档经此即时生效。
+    // TC 档位（custom=false 不修改透传；custom=true 强覆盖游戏原生开关，
+    // 强度插值 mix ∈ [0,1]，时机 (eps, minspd) 成对覆写 TCLSlip/TCLminSPD）。
     @JvmStatic
-    external fun setAbsParams(mix: Float, bOverride: Float, brakeScale: Float)
+    external fun setTcParams(custom: Boolean, mix: Float, eps: Float, minspd: Float)
+
+    // ABS 档位（custom=false 不修改透传；custom=true 强覆盖游戏原生开关，
+    // bOverride = pulse 释放深度 b 绝对值，brakeScale = 刹车输入等比缩放）。
+    @JvmStatic
+    external fun setAbsParams(custom: Boolean, mix: Float, bOverride: Float, brakeScale: Float)
 
     @JvmStatic
     external fun setMusicReplace(enabled: Boolean)
@@ -1365,6 +1363,12 @@ object NativeBridge {
             introLogoManagerStart,
             audioSourceSetVolumeReal
         )
+        try {
+            val ok = initPlayerUsesAbsHook(OffsetTable.CAR_MODIFIER_GET_PLAYER_USES_ABS)
+            Logger.i(TAG, "initPlayerUsesAbsHook ok=$ok")
+        } catch (e: Throwable) {
+            Logger.w(TAG, "initPlayerUsesAbsHook failed: ${e.message}")
+        }
     }
 
     /** 渲染分辨率覆盖（50%..200%，0=不修改）+ 照相模式输出分辨率对齐与去 Logo。 */
