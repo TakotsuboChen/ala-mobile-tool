@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2026-12-28
+> 状态：**活跃** · 最后编纂：2026-12-30
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -173,11 +173,11 @@
 
 | 文档 | 状态 | 内容 |
 |---|---|---|
-| [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别 |
+| [`notes/LAP_HOOK_NOTES.md`](notes/LAP_HOOK_NOTES.md) | 活跃 | 计时赛圈速监听：hook 层次、HandleSectorsTimes 语义、会话门禁、20 赛道识别、8.1.1 `bestLapTimeInfo` `0x248` 与原生线性踏板/TC/ABS 逐帧采样上报 |
 | [`notes/DLC_GUARD_NOTES.md`](notes/DLC_GUARD_NOTES.md) | 已归档 | **DLC 护栏机制（已退役）**：8.0.6–8.1.0 Fix 3 启动卡加载与重开竞态的逆向档案；8.1.0 Fix 4 已离线全量内置 DLC，模块 `dlc_guard_hook` 已于 `1.0.6 Beta 4` 彻底删除 |
 | [`notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md`](notes/INTRO_FAST_BOOT_AND_OFFLINE_DLC.md) | 活跃 | **8.1.0 Fix 4/5 离线全量 DLC 与极速零卡顿开屏转场**：自动化 DLC 烘焙与 7 处 `libil2cpp.so` 原地修补、`boot.config` `-2.23s` 冷启根因、纯白遮罩、硬件 `SurfaceView` Z 序/单层淡黑/`150ms` 缓冲刷新、全内存 V10 与 Flyme Cirrus `51ms` 哑音实证、`ForceUpdateGate` 本地秒放行+后台异步+`isIl2CppLoaded` 轮询与 `fps_unlock` 早期禁调 Unity ICall 闪退实证（11 条已否决死路） |
 | [`notes/LIVERY_FAST_LOAD.md`](notes/LIVERY_FAST_LOAD.md) | 活跃 | **自定义涂装零延迟加载与热路径零卡顿架构（v3.4）**：原版 5 处主线程瓶颈反汇编、128 槽常驻 GPU `Texture2D` 池（≥9 GiB 双年代常驻 / 低内存 Grand Festival `nice(0)` 并行预解）、非池不可读纹理 `Apply` 防护、`IRDS.UI.sharedMaterialsManager` 命名空间与 GPU 池精准按需解绑（根治赛道变黑并打通赛道热换装）、开屏 3 低优核预解码 + 帧节流上传与 `aliv_secure_zero` `memset` 屏障优化，以及 **v3.4 消除 `GetResolvedTeam`/`PlayerPrefs` 热路径同步 FUSE `stat()`/`open()`（独立代次可读性缓存，根治中端机第 2 圈过弯单帧冻结 160–344ms）** |
-| [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：四层控制机制、可调参数、升级验证清单 |
+| [`notes/MODULE_ABS_NOTES.md`](notes/MODULE_ABS_NOTES.md) | 活跃 | ABS/TC 模块实现：控制机制、8.1.1 `usesABS` 移除改 hook `carModifier.get_PlayerUsesABS` 与 `IRDSWheel +0x8` 偏移变化、可调参数、升级验证清单 |
 | [`notes/NPATCH_CACHE_CRASH_NOTES.md`](notes/NPATCH_CACHE_CRASH_NOTES.md) | 活跃 | NPatch Bug A–E、§16 `:npatch_splash` 双解压、§17 Bug F 零清单直载、§18 Bug G（`Fix 6`：`NPatch-LogFlusher` `__openat` 竞态 `SIGILL` → `FLUSHER_ALLOWED` 门闩）与 **§19 Bug H（`Fix 7`：Android 9/10 `__NR_statx` `SIGSYS` 修复 `#179` + 切至 Lv0 `--injectdex` 零 `origin.apk` 直启，缓存 `780 MB → 863 KB`）** |
 | [`notes/CROSS_PROCESS_CHANNELS.md`](notes/CROSS_PROCESS_CHANNELS.md) | 活跃 | 模块进程 → 游戏进程的全部跨进程通道审计与裁决 |
 | [`notes/CAR_IDENTIFICATION.md`](notes/CAR_IDENTIFICATION.md) | 活跃 | **玩家车身份识别**：carId 运行时读取路径、42 台车映射表、真实型号名不存在的证据 |
@@ -191,7 +191,7 @@
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
 | [`notes/RACE_LENGTH_ONE_LAP.md`](notes/RACE_LENGTH_ONE_LAP.md) | 活跃 | **游戏内比赛长度新增「1 laps」选项（`race_length_hook`）**：31 处 `GetRaceLengthSetting` 调用方审计、UI 索引 `0` ↔ 存储哨兵 `8` ↔ 全局投影 `0` 映射、`StandingsLogic.Awake` `lapsCount[0]=1` 与 `prerunHandler` 标签/变动检测协同 |
 | [`notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md`](notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md) | 活跃 | **新安装默认设置覆写、默认国家中国、去首次 Sign in 弹窗（`settings_defaults_hook`）与游戏外部数据镜像恢复（`GameMirror`）**：`initializeSettingValuesForOpenGl/Vulkan` 原后覆写 `GlobalVariables.sV` 22 字段（含 `_graphicsShadow=0`）并在 `!PlayerPrefs.HasKey("SelFlag")` 时经 `il2cpp_runtime_invoke` 写默认国家 `"cn"` + `Save()`（零新增 RVA）+ `MenuUIAnimator.ProcessAuthentication` 调原生 `firstConnNo` 消除首次 Sign in 提示；清数据会删 `Android/media`/`Android/data` 与游戏私有数据，模块镜像 + 跨包信箱自动恢复涂装密文/位置/待传队列、孤儿索引清理与 3 s 同步节流 |
-| [`notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`](notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md) | 活跃 | **渲染分辨率覆盖、照相模式超清对齐与去 Logo（`res_hook`）及抗锯齿覆盖（`DirectTAA v1r2`）逆向实测**：Unity 2022.3.62f3 Vulkan 车库/赛道管线真相、50%–200% 覆盖与车手叠加相机防黑屏、照相模式快门开/关 >100% 直取 `taaRT`/`superResRT`（含 `Hidden/MotionBlur/Apply` Y-flip 抵消与 GPU sRGB 加速）与 `SafePanelReplay/Watermark` 显隐/合成，以及已合入 `main` 的 `res_hook`/`aa_hook` 解耦架构、`DirectTAA v1r2`（禁用 `glslc -O`/零 `OpSwitch`/`OpIsNan`/`CullDistance` + `Graphics.Blit` 回写修复 Adreno 650 黑屏）、Adreno 740 Scene 功耗边界与 13 条已否决死路 |
+| [`notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`](notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md) | 活跃 | **渲染分辨率覆盖、照相模式超清对齐与去 Logo（`res_hook`）及抗锯齿覆盖（`DirectTAA v1r2`）逆向实测**：Unity 2022.3.62f3 Vulkan 管线真相、50%–200% 覆盖与叠加相机统一绑入 `superResRT`（含 `standaloneTAA` 下 `overlay_via_sceneRT` 条件回写取代已否决的 `e63835f` 解绑方案）、照相模式快门开/关 >100% 直取 `taaRT`/`superResRT` 与去 Logo、以及 `DirectTAA v1r2`（Adreno 650 兼容门禁）、Adreno 740 功耗边界与 14 条已否决死路 |
 | [`notes/UNITY_LOG_HOOK.md`](notes/UNITY_LOG_HOOK.md) | 活跃 | **Unity C# 异常/错误只读捕手（`unity_log_hook`）**：Unity 2022.3 `libunity.so` 走 `Application.HasLogCallback`/`CallLogCallback` 派发机制实证、无委托判空安全反汇编依据、非阻塞 5s 去重 + 60 条上限异步落盘 `ala_tool_native.log` 实现与已否决的 `DebugLogHandler` 方案 |
 | [`notes/UPDATE_AND_DOWNLOAD.md`](notes/UPDATE_AND_DOWNLOAD.md) | 活跃 | **更新检查、跨进程强更缓存与多源测速下载（`1.0.7 Fix 3`）**：`Fix 1` 漏检 `Fix 2` 根因、`CrossPkgMailbox/update_latest.json` 跨进程 0ms 秒判缓存、API/APK 镜像分池实测与假 404 防护、以及并发 256KB `Range` 真字节测速 + `PK\x03\x04` 验真 + 低速自动切源下载器 |
 | [`notes/TRACK_LIMITS_OVERLAY.md`](notes/TRACK_LIMITS_OVERLAY.md) | 活跃 | **显示实际赛道边界（`track_limits_hook`）**：全 `libil2cpp.so` 唯一删成绩碰撞链路（`trackColliderIds` 4 轮 OR 合并）、PhysX 4.1 `Gu::TriangleMesh` CPU 直读绕过 `m_IsReadable=False`、主赛道连通分量过滤 + 路肩漏面毛刺清理 + 开放端点自动桥接、以及伊莫拉三重原版地图坑与红牛环漏面实证 |

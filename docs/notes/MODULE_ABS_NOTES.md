@@ -1,7 +1,7 @@
 # ABS 模块控制笔记（工程向）
 
-> 状态：**活跃** · 最后编纂：2026-10-26
-> 一句话结论：ABS/TC 模块实现的四层控制机制、可调参数路径与升级验证清单；引擎机制的科学结论见 `TECHNICAL_ANALYSIS.md` §2/§3。
+> 状态：**活跃** · 最后编纂：2026-12-30
+> 一句话结论：ABS/TC 模块实现的控制机制、可调参数路径与升级验证清单（含 8.1.1 `IRDSWheel.usesABS` 移除改 hook `carModifier.get_PlayerUsesABS` 及 `IRDSWheel` 字段 `+0x8` 偏移变化）；引擎机制的科学结论见 `TECHNICAL_ANALYSIS.md` §2/§3。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 
@@ -14,7 +14,20 @@
 
 ---
 
-## 1. 模块当前的 ABS 控制方式
+### 8.1.1（`200156`）ABS / TC 结构重构适配（2026-12-30 `[V]`）
+
+8.1.1 测试版在游戏原生「高级」设置中开放了官方线性踏板与 TC/ABS 开关，同时重构了 `IRDSWheel` 物理层：
+
+- **`IRDSWheel` 新增 `HybridComponent hybrid @ 0x1C0`**：所有原 `>= 0x1C0` 字段整体后移 **`+0x8`**（影响 `pedal_hook.c`、`kerb_haptic.c` 与 `slip_feedback.c`）。
+- **`IRDSWheel.usesABS (0x3CE)` 已被彻底删除**：改为在 `IRDSWheel.RoadForce` 内部调用 `carModifier.get_PlayerUsesABS`（8.1.1 RVA `0x17C91F0`）判定玩家车是否启用 ABS；ABS 滑移修正拆入独立方法 `IRDSWheel.ApplyBrakeSlipCorrection`，指令级指示灯拦截点迁至 `0x179A75C`（`OffsetTable.IRDS_WHEEL_ROADFORCE_ABS_WRITE`）。
+- **模块控制与「不修改」语义升级**：
+  - 模块内 TC 与 ABS 档位默认项由旧版「默认」更名为「**不修改**」，「最高（默认）」去掉括号改为「**最高**」；
+  - `pedal_hook.c` 新增 `proxy_get_player_uses_abs` 拦截 `carModifier.get_PlayerUsesABS`：当 `abs_custom=0`（不修改）时透传游戏返回值并采样原生状态 `g_native_abs_enabled` 供围场上报；当 `abs_custom=1`（自定义档位含关闭）时强制按模块设置覆写；
+  - 原生 TC 开关由游戏 `carModifier.TractionControlDynamicAssist`（`0x17C92AC`）直接写 `icinp->tcsEnable (+0xC6)`；模块 `tc_custom=0` 时在 `TractionFilter` 中不再强行覆盖原生关态，并逐帧采样 `tcsEnable` 供围场上报。
+
+---
+
+## 1. 模块当前的 ABS 控制方式（历史 8.0.4–8.1.0 档案）
 
 native 层四层机制（`native/src/pedal_hook.c`），全部经 logcat 与实测验证：
 

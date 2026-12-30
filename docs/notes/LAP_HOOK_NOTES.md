@@ -1,7 +1,7 @@
 # LAP_HOOK_NOTES — 计时赛有效圈速监听工程笔记
 
-> 状态：**活跃** · 最后编纂：2026-11-29（8.1.0 适配至 20 条赛道 + 新版偏移）
-> 一句话结论：计时赛有效圈速监听：hook `odometerHandler.HandleSectorsTimes` 取游戏自己的 `validLap` 位，圈完成在 `order==2` 事件上判定（不是 2→0 回绕），赛道身份统一走 `SceneManagerHelper.get_ActiveSceneName()` 精确查表（0..19）；辅助配置按**逐维 epoch** 判「无效」，只有本圈中途变过的维度标无效（§7）。
+> 状态：**活跃** · 最后编纂：2026-12-30（8.1.1 适配：`bestLapTimeInfo` 迁至 `0x248` + 原生线性踏板/TC/ABS 逐帧采样上报）
+> 一句话结论：计时赛有效圈速监听：hook `odometerHandler.HandleSectorsTimes` 取游戏自己的 `validLap` 位，圈完成在 `order==2` 事件上判定（不是 2→0 回绕），赛道身份统一走 `SceneManagerHelper.get_ActiveSceneName()` 精确查表（0..19）；辅助配置按**逐维 epoch** 判「无效」，8.1.1 起支持原生线性踏板记为双踏板、模块「不修改」透传游戏原生 TC/ABS 状态（§7）。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 
@@ -146,7 +146,7 @@ metadata 字面量 L2 + 实机 LAPscene L3 交叉，4/16 已实测全部吻合�
 - ⚠️ **TC/ABS 必须按折叠后的生效档位比对**：`default` ≡ `custom/stock`（展示层
   `collapse_mode` 早已合并）。按原始两列比对会把"切到默认又切回自定义最高"这种
   **计分完全等价**的操作误标无效。
-- ⚠️ **`bestLapTimeInfo` (0x240) 是当前圈实时分段**，999.0=段未开始哨兵，
+- ⚠️ **`bestLapTimeInfo`（8.1.0 为 `0x240`，8.1.1 因 `IRDSNavigateTWaypoints` 新增 `lastNavigationTime @ 0x180` 迁至 `0x248` `[V]`）是当前圈实时分段**，999.0=段未开始哨兵，
   **不是历史最佳**（pCur 命名即为此）；历史最佳在 `IRDSStatistics.bestLapTimesInfoByCar`
   字典（未读，Dictionary 布局成本高，当前无需求）。
 - ⚠️ `absoluteFastestLap` 更新滞后于过圈（游戏 SubmitForFastestTime 时机），
@@ -226,6 +226,13 @@ LAPcfg: config changed mid-lap → abs marked INVALID (epochs 1/1/5 vs lap-start
 - [X] **事后清标志**（圈完成后把某维改回有效值）：改不回——原始配置已经丢了，
   无法知道这一圈该用哪档。
 - [X] **只按原始两列比对**：会把计分等价的 `default ↔ custom/stock` 误判成变更。
+
+### 7.8 8.1.1 原生线性踏板与原生 TC/ABS 采样上报（2026-12-30 `[V]`）
+
+8.1.1 官版在「高级」设置新增了原生线性踏板（`IRDSPlayerControls.mobileThrottleSlider (+0x160)` / `mobileBrakeSlider (+0x168)`）及原生 TC/ABS 开关。`pedal_hook.c` 在 `proxy_fixed_update` 玩家车白名单分支内每帧调用 `lap_note_frame_signals(mod_pedal_active, native_slider_active, native_tc_on, native_abs_on)`，圈结束时按以下口径汇总：
+
+- **踏板维**：若模块踏板未占优但游戏原生双线性踏板活跃帧占比达标，围场上报为 `dual (3)`（与模块双线性踏板等价计入线性踏板加成）；
+- **TC / ABS 维**：当模块档位设为「不修改」（`mode=1`）时，不再写死「最高」，而是依据本圈游戏原生开关帧占比判定——开（`>=95%`）上报最高（`1, 5`），关（`<=5%`）上报关（`2, 1`），若本圈中途在游戏设置里切换则判无效（`-1, -1`）；当模块开启自定义档位时，仍由模块自定义覆盖游戏设置。
 
 ## 8. 验证清单（下次游戏升级时）
 
