@@ -2393,12 +2393,15 @@ void aa_on_unity_main_tick(void) {
     int res_pct = res_get_override_pct();
     unsigned int gen = atomic_load_explicit(&g_aa_gen, memory_order_acquire);
 
-    // 1) 判断主相机是否有活跃 Beautify；赛道禁用 Beautify 时自动启用独立 DirectTAA 管线（复用 res_hook 的 sceneRT + PresentCamera）
-    bool beautify_active = is_beautify_active_on_camera(cam);
-    bool want_standalone_taa = mode_uses_taa(mode) && !beautify_active &&
+    // 1) 判断主相机是否有活跃 Beautify；仅在开启 TAA 或切相机首帧（保诊断指纹）时查询
+    //    GameObject.GetComponent(typeof(Beautify))，避免 UNCHANGED/OFF 模式每渲染帧 120Hz 线性扫描组件。
+    bool taa_enabled = mode_uses_taa(mode);
+    bool cam_changed = (cam != managed_ref_get_alive(&g_beautify_check_logged_cam_ref));
+    bool beautify_active = (taa_enabled || cam_changed) ? is_beautify_active_on_camera(cam) : false;
+    bool want_standalone_taa = taa_enabled && !beautify_active &&
                                (g_cam_fire_precull_stub != NULL) &&
                                (ensure_direct_taa_material_on_unity_main() != NULL);
-    if (cam != managed_ref_get_alive(&g_beautify_check_logged_cam_ref)) {
+    if (cam_changed) {
         managed_ref_set(&g_beautify_check_logged_cam_ref, cam);
         LOGI("aa_hook: main cam=%p beautifyActive=%d standaloneTAA=%d (mode=%d resPct=%d)",
              cam, beautify_active ? 1 : 0, want_standalone_taa ? 1 : 0, mode, res_pct);

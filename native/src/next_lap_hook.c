@@ -50,6 +50,7 @@
 #include <inttypes.h>
 #include <link.h>
 #include <string.h>
+#include <time.h>
 
 #define LOG_TAG "AlaMobileTool"
 #define LOGI(...) NLOGI(__VA_ARGS__)
@@ -99,22 +100,52 @@ static inline int protect_enabled(void) {
     return g_protect_active;
 }
 
+// 日志节流：玩家在赛道后段出界期间 carModifier.Update 每渲染帧（最高 120Hz）都会重复调用
+// InvalidateLap；每帧同步打 __android_log_print 既占 UnityMain 预算又会在几分钟内冲爆
+// 2MB native 日志窗口（2026-12-30 实机日志实证 2.5 分钟 1930 条）。只对真正会删除下一圈的
+// trackPercentage > 0.8f 拦截，且同实例 2000ms 内最多落盘一条，其余静默计数。
+#define PROTECT_NEXT_LAP_THRESHOLD 0.8f
+#define PROTECT_LOG_INTERVAL_MS    2000LL
+
+static int64_t g_last_protect_log_ms = 0;
+static void *g_last_protect_this = NULL;
+static uint32_t g_protect_suppressed_logs = 0;
+
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t) ts.tv_sec * 1000LL + (int64_t) (ts.tv_nsec / 1000000L);
+}
+
 // odometerHandler::InvalidateLap(float trackPercentage, bool isInPit)
 //   x0=this, s0=trackPercentage, w1=isInPit, x2=method_info
 static void proxy_invalidate_lap(void *this, float track_percentage, int is_in_pit,
                                  void *method_info) {
     typedef void (*t)(void *, float, int, void *);
 
-    // 开关开启时把 trackPercentage 压到 0 —— 让游戏走 `<= 0.8` 分支，
-    // 只作废本圈、保住下一圈，提示文案同步变为 "Lap time deleted"。
-    // ⚠️ 此处打日志是**可观测性刚需**：本 hook 改变游戏原生判定，必须能从
-    //    日志确认它真的拦下了"连带删除下一圈"（原始 trackPercentage > 0.8
-    //    就是铁证）。非高频路径（每圈至多几次、且只作用于玩家车），
-    //    不违反"透传 hook 保持静默"红线。
-    if (protect_enabled() && track_percentage > 0.0f) {
-        LOGI("protect_next_lap: InvalidateLap trackPercentage=%.4f (was >0.8 → next lap "
-             "would be deleted) → clamped to 0 (this lap only, isInPit=%d)",
-             track_percentage, is_in_pit);
+    // 仅当 trackPercentage > 0.8f 时游戏才会连带删除下一圈（见文件头反汇编实证）；
+    // <= 0.8f 原生即只作废本圈，直接透传不干预、不打日志。
+    if (protect_enabled() && track_percentage > PROTECT_NEXT_LAP_THRESHOLD) {
+        int64_t now_ms = monotonic_ms();
+        if (this != g_last_protect_this ||
+            g_last_protect_log_ms == 0 ||
+            (now_ms - g_last_protect_log_ms) >= PROTECT_LOG_INTERVAL_MS) {
+            uint32_t suppressed = g_protect_suppressed_logs;
+            g_protect_suppressed_logs = 0;
+            g_last_protect_log_ms = now_ms;
+            g_last_protect_this = this;
+            if (suppressed > 0) {
+                LOGI("protect_next_lap: InvalidateLap trackPercentage=%.4f (>0.8) → clamped to 0 "
+                     "(this lap only, isInPit=%d, suppressed=%u)",
+                     track_percentage, is_in_pit, suppressed);
+            } else {
+                LOGI("protect_next_lap: InvalidateLap trackPercentage=%.4f (>0.8) → clamped to 0 "
+                     "(this lap only, isInPit=%d)",
+                     track_percentage, is_in_pit);
+            }
+        } else {
+            g_protect_suppressed_logs++;
+        }
         ((t) g_invalidate_orig)(this, 0.0f, is_in_pit, method_info);
         return;
     }
@@ -173,6 +204,9 @@ void next_lap_uninstall_hooks(void) {
     }
     g_protect_active = 0;
     g_hooks_installed = 0;
+    g_last_protect_log_ms = 0;
+    g_last_protect_this = NULL;
+    g_protect_suppressed_logs = 0;
     g_config.enable_protect_next_lap = false;
 }
 

@@ -125,7 +125,8 @@ import tools.alamobile.mod.util.Logger
  * |---|---|---|
  * | [Envelope] | 有 VIBRATE **且** `hasAmplitudeControl()` | 逐段取大的混合波形 |
  * | [Duty] | 有 VIBRATE 但**无**振幅控制 | 无振幅维度：路肩出纯颗粒、抓地力出占空比 |
- * | [Fallback] | **无** VIBRATE | `performHapticFeedback` + 按颗粒率叩击 |
+ * | [Fallback] | **无** VIBRATE 权限 | `performHapticFeedback` + 按颗粒率叩击 |
+ * | [NoOp] | 设备硬件无震动马达（`!hasVibrator()`） | 零开销静默跳过，避免主线程 100Hz 无效 Binder IPC |
  *
  * 原版游戏 APK 自身没有 VIBRATE（`aapt2 dump permissions` 实测），所以
  * **未补权限的包**永远走 [Fallback]；共存版由 `coex-apk-builder` skill
@@ -178,7 +179,7 @@ abstract class HapticMixer internal constructor() {
      * @param kerbRateHz 路肩目标颗粒率（Hz），未压路肩时 0
      * @param nowMs     `SystemClock.uptimeMillis()`，由调用方传入以复用时钟
      */
-    fun tick(slip: Float, kerb: Float, kerbRateHz: Float, nowMs: Long) {
+    open fun tick(slip: Float, kerb: Float, kerbRateHz: Float, nowMs: Long) {
         val s = slip.coerceIn(0f, 1f)
         val k = kerb.coerceIn(0f, 1f)
         val rate = if (kerbRateHz.isFinite() && kerbRateHz > 0f) kerbRateHz else 0f
@@ -543,7 +544,7 @@ abstract class HapticMixer internal constructor() {
                 Logger.i(TAG, "HapticMixer: 无 VIBRATE 权限 → 走免权限 HapticFeedbackConstants 路")
                 return Fallback()
             }
-            val v = runCatching {
+            val probeResult = runCatching {
                 val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= 31) {
                     (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
                         ?.defaultVibrator
@@ -552,10 +553,20 @@ abstract class HapticMixer internal constructor() {
                     context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
                 }
                 if (vibrator != null && vibrator.hasVibrator()) vibrator else null
-            }.getOrNull()
-            if (v == null) {
-                Logger.i(TAG, "HapticMixer: 无可用 Vibrator → 走免权限 HapticFeedbackConstants 路")
+            }
+            val probeErr = probeResult.exceptionOrNull()
+            if (probeErr != null) {
+                Logger.w(TAG, "HapticMixer: 获取 Vibrator 失败 → 降级 HapticFeedbackConstants 路", probeErr)
                 return Fallback()
+            }
+            val v = probeResult.getOrNull()
+            if (v == null) {
+                // 硬件明确无震动马达（如部分平板）：直接走零开销 NoOp。
+                // ⚠️ 严禁降级到 Fallback（hfc）：Fallback 会以 10ms 周期在 Android UI
+                // 主线程反复调 performHapticFeedback 发同步 Binder IPC（2026-12-30 小米平板
+                // 5 Pro 日志实证：将 lamobileFormula 主线程拉高至单核 71% 并引发跳帧）。
+                Logger.i(TAG, "HapticMixer: 设备无硬件震动马达（hasVibrator=false）→ 静默跳过（NoOp）")
+                return NoOp()
             }
             val hasAmplitude = runCatching { v.hasAmplitudeControl() }.getOrDefault(false)
             Logger.i(TAG, "HapticMixer: 真振幅路 hasAmplitudeControl=$hasAmplitude")
@@ -1522,5 +1533,15 @@ abstract class HapticMixer internal constructor() {
             gripLevel = 0f
             lastKerbTapMs = 0L
         }
+    }
+
+    /**
+     * 无硬件马达设备的零开销空实现：不注册任何定时器、不发 Binder IPC、不打高频日志。
+     */
+    class NoOp : HapticMixer() {
+        override val pathTag = "noop"
+        override fun tick(slip: Float, kerb: Float, kerbRateHz: Float, nowMs: Long) = Unit
+        override fun fire(slip: Float, kerb: Float, rateHz: Float, grainOn: Boolean) = Unit
+        override fun release() = Unit
     }
 }
