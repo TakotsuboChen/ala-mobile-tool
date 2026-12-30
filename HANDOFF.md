@@ -1,74 +1,61 @@
 # HANDOFF — 读全文再开始干活
 
-生成时间: 2026-12-30T22:24:13+08:00 · Git HEAD: `c3f58eb`
+生成时间: 2026-12-30T23:50:00+08:00 · Git HEAD: `b84e164`
 信任规则: [V] = 交接时已用命令验证；[?] = 继承/仅记忆未复核，当线索对待；[X] = 已证伪，别用。
 
 ## 0. 复核（下一会话先做）
-- 锚点（`ala-mobile-tool`）: `main` @ `c3f58eb`（当前版本号 `1.0.8 Alpha 1` / `108110`，最近正式版 Tag `v1.0.7-Fix-3` @ `a4949a5`，2026-12-30T22:24:13+08:00）
-- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `c3f58eb`——HEAD 必是本次 handoff 提交，其 parent 才是本文记录的 SHA；同时跑 `git status --porcelain`、`git log --oneline -5` 与 `git -C ../ala-mobile-paddock status --short`
-- 姊妹仓 `../ala-mobile-paddock`: `main` @ `25e6c99` `[V]`，**工作区干净**，与 `origin/main` 同步；VPS（`8.134.50.222:4142`）线上已部署 `paddock-api:2.0.0-v811`（回滚镜像 `paddock-api:2.0.0-trial-cdn1`，部署前 Postgres 备份 `~/paddock/backups/paddock-pre-v811-20261230-214433.dump`）`[V]`
-- 本地忽略子仓 `references/NPatch`: 分支 `builtin-alamobile` @ `691a3b8b` `[?]`（继承）
-- 待重探的 `[?]`: 8.1.1 实机计时赛跑圈验证官版线性踏板（记 `dual`）与原生 TC/ABS 开关（模块「不修改」记 `最高`/`关`）上传围场；8.1.1 离线 DLC 与其余赛道「显示赛道边界」实机抽测；远端 `vivo V2312A`（第 2 圈弯道顿挫）与 `vivo V1981A`（Adreno 650 `DirectTAA v1r2` 黑屏）复测；`UpdateDownloader` 真实测速与 `mailbox` 强更日志；审核员实测 `trial-cdn1` 与 `cdn-smooth1` 夜间静默窗口日志；`MEIZU_20` 目视复核主动空力 T 架双行标题；`unity_log_hook` 真实 C# 异常落盘；上游 `7723mod/NPatch#179`；`OPD2413` 平板装机；老存档升级不触碰默认设置与国家确认
-- 先读: `CLAUDE.md`（按索引）、`docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`、`docs/notes/MODULE_ABS_NOTES.md`、`docs/notes/LAP_HOOK_NOTES.md`
+- 锚点（`ala-mobile-tool`）: `main` @ `b84e164`（当前版本号 `1.0.8 Alpha 1` / `108110`，最近正式版 Tag `v1.0.7-Fix-3` @ `a4949a5`，2026-12-30T23:50:00+08:00）
+- 漂移检查: `git rev-parse HEAD~1` 是否仍 = `b84e164`——HEAD 必是本次 handoff 提交，其 parent 才是本文记录的 SHA；同时跑 `git status --porcelain`、`git log --oneline -5` 与 `git -C ../ala-mobile-paddock status --short`
+- 姊妹仓 `../ala-mobile-paddock`: `main` @ `25e6c99` `[V]`，**工作区干净**，与 `origin/main` 同步；VPS（`8.134.50.222:4142`）线上运行 `paddock-api:2.0.0-v811` `[?]`（继承）
+- 本地忽略子仓 `references/NPatch`: 分支 `builtin-alamobile` @ `691a3b8b` `[V]`（含内置定制本地修改）
+- 待重探的 `[?]`: 远端小米平板 5 Pro（`elish`）内测用户复测本版 APK（确认 `HapticMixer NoOp`、主线程 CPU 回落、`protect_next_lap` 零刷屏及完整赛道加载日志，并 A/B 排查「显示赛道边界」/100% 分辨率与 8.1.1 本体负载）；`MEIZU_20` 复测 `1.0.8 Alpha 1`（`caead642...`）真振幅振感与 `protect_next_lap >0.8` 行为，以及 8.1.1 实机计时赛跑圈验证官版线性踏板（记 `dual`）与原生 TC/ABS 开关（模块「不修改」记 `最高`/`关`）上传围场；8.1.1 离线 DLC 与其余赛道「显示赛道边界」实机抽测；远端 `vivo V2312A`（第 2 圈弯道顿挫）与 `vivo V1981A`（Adreno 650 `DirectTAA v1r2` 黑屏）复测；`UpdateDownloader` 真实测速与 `mailbox` 强更日志；审核员实测 `trial-cdn1` 与 `cdn-smooth1` 夜间静默窗口日志；`MEIZU_20` 目视复核主动空力 T 架双行标题；`unity_log_hook` 真实 C# 异常落盘；上游 `7723mod/NPatch#179`；`OPD2413` 平板装机；老存档升级不触碰默认设置与国家确认
+- 先读: `CLAUDE.md`（按索引）、`app/src/main/kotlin/tools/alamobile/mod/overlay/HapticMixer.kt`、`native/src/next_lap_hook.c`、`native/src/aa_hook.c`
 
 ## 1. 当前目标
-完成 **Ala Mobile 8.1.1 测试版（`versionCode = 200156`）** 三端完整适配（模块 `1.0.8 Alpha 1`、共存版 `Ala Mobile Pro 8.1.1.apk`、围场服务端 `paddock-api:2.0.0-v811`），接入 8.1.1 原生线性踏板与原生 TC/ABS 开关围场上报，核对赛道边界外缘对齐，修复实机测试暴露的 `DirectTAA v1` 选车手界面 Backbuffer 冻结/旧 UI 残影，并更新内测公告。全部目标已完成并验收。
+分析内测用户（小米平板 5 Pro `M2105K81AC` / `elish`，无震动马达）反馈 `8.1.1` 较上版更卡顿/跳帧变多的完整日志（`ala_tool_log_20261230_231732.txt`），排除共存包打包退化，定位并修复 3 处实锤模块性能热点，完成 Release 构建、产物实证、同步顶层安装包并装机至 `MEIZU_20`。全部目标已完成。
 
 ## 2. 已验证状态 — 工作实际停在哪
-- **双仓工作与固化提交均已推送至 `origin/main`（提交 HANDOFF 前工作区仅剩 `.handoffs/20261230222413-handoff.md` 与 `HANDOFF.md` 自身，姊妹仓工作区干净）** `[V]`：
-  - `ala-mobile-tool` 工作切片 1 `3db1757`：`feat(v8.1.1): 适配 Ala Mobile 8.1.1 测试版与原生线性踏板/TC/ABS 围场记录`（236 项 RVA 迁移与 0/236 签名校验、`VersionGate` 升至 `8.1.1/200156/Fix 0`、`IRDSWheel +0x8` 字段平移、`usesABS` 迁移至 `carModifier.get_PlayerUsesABS`、`bestLapTimeInfo 0x240->0x248`、原生线性踏板/TC/ABS 逐帧采样上报、UI「不修改」/「最高」调整、围场 8.1.1 选项）
-  - `ala-mobile-tool` 工作切片 2 `2177007`：`fix(aa): 修复 DirectTAA 独立路径叠加相机直绘 Backbuffer 致选车手界面卡帧`（`native/src/{aa_hook.c,res_hook.h,res_hook.c}`）
-  - `ala-mobile-tool` 固化切片 `c3f58eb`：`docs: 固化 8.1.1 适配结论与 DirectTAA 叠加相机统一合成架构`（`CLAUDE.md`、`docs/README.md`、`docs/notes/{RENDER_RESOLUTION_AND_AA_RESEARCH,MODULE_ABS_NOTES,LAP_HOOK_NOTES}.md`、`docs/design/PADDOCK_PLAN.md`）
-  - `../ala-mobile-paddock` 工作切片 `25e6c99`：`feat(paddock): 新增 Ala Mobile 8.1.1（200156）赛季版本支持`（`constant/paddock.go`、`controller/integration_sql_test.go`、`web/src/features/laps/index.tsx`）
-- **构建、产物实证、VPS 部署与实机验收全绿** `[V]`：
-  - 串行运行 `./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease` 全绿（热态 3s，0 errors）；APK 内 `lib/arm64-v8a/libala-core.so` 实证含 `overlay_via_sceneRT` / `direct_hist_write` 指纹，已同步顶层 `安装包/Ala Mobile Tool 1.0.8 Alpha 1.apk`（SHA-256 `c4e498e5...`）并安装至 `MEIZU_20`（`192.168.50.124:5555`）；
-  - 共存版 `Ala Mobile Pro 8.1.1.apk`（784 MB，SHA-256 `8507b738...`，Fix 0 + 离线全量 DLC + Lv0 `--injectdex` NPatch 875 + `Takotsubo.jks` 直签）已归档 `安装包/游戏/`、同步顶层 `安装包/` 并安装至 `MEIZU_20`；
-  - 姊妹仓 `go test -p 1 -count=1 ./...` 全绿，VPS 已上线 `paddock-api:2.0.0-v811`（`/v1/health`、`/api/status`、`/v1/leaderboard/points?version=200156` 均 200）；
-  - `track_limits_hook.c` 已源码核实蓝带外缘（`q0/q1`）直接对齐碰撞边界并严格向内挤出 `0.22m`；`DirectTAA v1` 选车队、选车手装备、选赛道退回三条路径经用户在 `MEIZU_20` 实机复测确认正常（`可以了，正常了`）；gitignored `docs/BETA_ANNOUNCEMENT.md` 已同步更新为 `2026/12/30`（全部「滑动」改为「线性」）。
-- **复盘固化结果** `[V]`：更新项目记忆 `render-resolution-and-aa-findings`、`game-version-upgrade-playbook`、`user-facing-ala-mobile-pro-naming`（同步 `MEMORY.md` 147 行 / 22.7 KB），更新 `CLAUDE.md` 与 `docs/` 四篇文档及索引。
+- **工作切片与固化切片均已推送至 `origin/main`（提交 HANDOFF 前工作区仅剩 `.handoffs/20261230234823-handoff.md` 与 `HANDOFF.md`，姊妹仓干净同步）** `[V]`：
+  - 工作切片 `2b7b89d`：`perf(overlay,native): 修复无马达平板 100Hz 触感空转 IPC 与 120Hz 日志/组件扫描热点`（`HapticMixer.kt` 新增零开销 `NoOp` 与 `!hasVibrator()` 分流、`next_lap_hook.c` 门控收紧为 `> 0.8f` 并加 `2000ms` 日志限流与 `suppressed` 计数、`aa_hook.c` 非 TAA 模式跳过 120Hz `is_beautify_active_on_camera` 扫描）
+  - 固化切片 `b84e164`：`docs: 固化无马达平板 NoOp 与 120Hz 日志/组件扫描热点教训`（`CLAUDE.md`、`docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`）
+- **APK 对比、构建、产物实证与装机全绿** `[V]`：
+  - 对比 `Ala Mobile Pro 8.1.0 Fix 7.apk` vs `8.1.1.apk`：`boot.config`、ZIP 压缩方式（0 差异）、NPatch 875 `config.json`、`TimeManager`（50Hz）、`PhysicsManager`、`QualitySettings` 8 档全部一致；8.1.1 本体新增 `HybridComponent.ApplyBrakeRegen` / `IRDSWheel.ApplyBrakeSlipCorrection` / `IRDSWheel.get_usesABS`（`RoadForce +228B`）、`IRDSNavigateTWaypoints.EnsureNavigationForPhysicsStep` 与 `libunity.so +12.8KB`；
+  - 串行运行 `./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease` 全绿（冷态 5m 13s，exit 0）；DEX 实证含 `hasVibrator=false`/`NoOp`/`noop`，`lib/arm64-v8a/libala-core.so` 实证含 `suppressed=%u` / `overlay_via_sceneRT`；
+  - 已同步顶层 `安装包/Ala Mobile Tool 1.0.8 Alpha 1.apk`（5.1 MB，SHA-256 `caead6423c2d41fb...`），并覆盖安装至 `MEIZU_20`（`192.168.50.124:5555`，`Performing Push Install → Success`，未操作游戏进程）。
+- **复盘固化结果** `[V]`：更新项目记忆 `protect-next-lap-hook-design`、新增 `haptics-no-vibrator-noop`（`MEMORY.md` 148 行 / 22.8 KB），更新 `CLAUDE.md` 与 `docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`。
 
-### 测试/build 输出（本次交接前最新完整运行，含退出码）
+### 测试/build 输出（本次交接前完整运行，含退出码）
 ```
-# ala-mobile-tool: ./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease (exit 0, warm 3s)
-BUILD SUCCESSFUL in 3s (87 actionable tasks: 4 executed, 83 up-to-date)
-APK: 安装包/Ala Mobile Tool 1.0.8 Alpha 1.apk (sha256=c4e498e5...) | .so: overlay_via_sceneRT, direct_hist_write
-
-# ../ala-mobile-paddock: go test -p 1 -count=1 ./... (exit 0)
-ok  github.com/TakotsuboChen/ala-mobile-paddock            0.008s
-ok  github.com/TakotsuboChen/ala-mobile-paddock/common     0.154s
-ok  github.com/TakotsuboChen/ala-mobile-paddock/controller 0.337s
-ok  github.com/TakotsuboChen/ala-mobile-paddock/model      0.005s
-ok  github.com/TakotsuboChen/ala-mobile-paddock/service    11.583s
+# ./gradlew :app:testDebugUnitTest :app:lint :app:assembleRelease (exit 0, cold 5m 13s)
+BUILD SUCCESSFUL in 5m 13s (87 actionable tasks: 34 executed, 53 up-to-date)
+Lint found 57 warnings, 5 hints (2 errors & 14 warnings in baseline; 0 new errors)
+APK: 安装包/Ala Mobile Tool 1.0.8 Alpha 1.apk (sha256=caead6423c2d41fb...)
+adb -s 192.168.50.124:5555 install --no-streaming -r app-release.apk -> Success (0.233s)
 ```
 
 ## 3. 决策与理由
-- **统一普通超分与 `standaloneTAA` 的叠加相机合成架构（取代 2026-12-28 `e63835f`）** `[V]`——所有活跃叠加相机始终绑入共享 `superResRT`，`PresentCamera` 恒居 `max_depth + 0.5` 作唯一 Backbuffer 相机；`standaloneTAA` 仅在 `res_has_active_overlay_cam()` 为真时于 `BeforeImageEffects` 末追加 `Blit(hist_write -> superResRT)`（`hist_write` 零污染），无叠加相机时零额外 Blit（详见 `docs/notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md` 与 memory `render-resolution-and-aa-findings`）。否决方案：解绑叠加相机直绘 Backbuffer 并把 `PresentCamera` 夹在 `depth=-0.5`。
-- **8.1.1 原生线性踏板与原生 TC/ABS 围场记录口径** `[V]`——用户定案：模块 TC/ABS 默认项改名「不修改」（「最高」去括号），透传游戏原生开关并按帧占比记录（开→最高 `1,5`、关→关 `2,1`、圈中切换→无效 `-1,-1`），模块自定义档位继续覆盖游戏设置；官版原生线性踏板记为双踏板（`dual=3`）；ABS 改由 hook `carModifier.get_PlayerUsesABS (0x17C91F0)` 接管（详证见 `docs/notes/MODULE_ABS_NOTES.md`、`docs/notes/LAP_HOOK_NOTES.md` 与 `docs/design/PADDOCK_PLAN.md`）。
-- **面向用户术语红线** `[V]`——公告与界面面向用户称「线性踏板」（不称「滑动踏板」），且不把主界面背景称作「车库功能」（见 memory `user-facing-ala-mobile-pro-naming`）。
-- **前序已拍板决策（继承，详证见 `.handoffs/20261230222413-handoff.md`）** `[?]`：赛道边界 PhysX 直读单 DrawCall 静态蓝带 + 主赛道连通分量/漏面毛刺/断口桥接；存量 `1.0.7 Fix 1` 待升 `1.0.8` 自然拉起；APK 并发 256KB `Range` 测速与低速切源；涂装热路径零 FUSE；`DirectTAA v1r2` SPIR-V 门禁；审核试用原包 CDN 302；`/handoff` 双仓同步提交；`cdn-smooth1`；`Lv0 --injectdex` 直签；`ResilientHttp`；`GameMirror`。
+- **无硬件震动马达设备分流至零开销 `HapticMixer.NoOp`** `[V]`——小米平板 5 Pro 实机日志证实 `hasVibrator()=false` 误入 `Fallback(hfc)` 触发 10ms（100Hz）主线程 `performHapticFeedback` 同步 Binder IPC，将 `lamobileFormula` 主线程拉至单核 71%；仅保留「缺 `VIBRATE` 权限 / `getSystemService` 异常」走 `Fallback`（见 memory `haptics-no-vibrator-noop`）。
+- **`next_lap_hook.c` 精确对齐 `> 0.8f` 门槛并加 `2000ms` 日志限流** `[V]`——出界期间 `carModifier.Update` 120Hz 重复调 `InvalidateLap`，旧 `> 0.0f` 无节流在 2.5 分钟刷出 1,930 行冲爆 2MB native 日志（见 memory `protect-next-lap-hook-design`）。
+- **`aa_hook.c` 非 TAA 模式仅切相机首帧查 `Beautify`** `[V]`——消除 `UNCHANGED`/`OFF` 下 120Hz `GameObject.GetComponent(typeof(Beautify))` 线性扫描，同时保留切相机首帧诊断指纹，且不改动 TAA 开启路径。
+- **前序已拍板决策（继承，详证见 `.handoffs/20261230234823-handoff.md`）** `[?]`：统一普通超分与 `standaloneTAA` 叠加相机合成（`overlay_via_sceneRT`）；8.1.1 原生线性踏板记 `dual` 与原生 TC/ABS「不修改」透传采样；面向用户术语「Ala Mobile Pro / Ala Mobile Tool / 线性踏板」；赛道边界 PhysX 直读静态蓝带；`DirectTAA v1r2` SPIR-V 门禁；`Lv0 --injectdex` 直签；`ResilientHttp`；`GameMirror`。
 
 ## 4. 失败的尝试 — 不要再试
-- **在 `standaloneTAA` 下解绑车手叠加相机直绘 Backbuffer 并将 `PresentCamera` 夹在 `depth=-0.5`（2026-12-28 `e63835f`）** → 在 Unity 2022.3 Vulkan 下阻断 `PresentCamera` 更新 Swapchain，导致选车队、选车手装备、选赛道退回选车手界面时背景赛车与上一页 Screen Space Overlay UI 全部冻结在 3D 车手身后 `[X]`——已改为全路径叠加相机统一绑 `superResRT` + 条件 `hist_write -> superResRT` 回写 + 唯一顶层 `PresentCamera`。不要再试。
-- **在 `standaloneTAA` 下把车手叠加相机绑进 `superResRT` 但不回写 `hist_write -> superResRT` 且 `PresentCamera` 直取 `hist_write`** → 车手画在不被呈现的 `superResRT` 上导致车手模型彻底消失 `[X]`——必须同步配合 `overlay_via_sceneRT` 条件回写并将 `PresentCamera` 切至 `superResRT`。不要再试。
-- **用 `0.02` 大相对重心容差且不排除源三角形做外法向接缝探测，或用 `3cm` 焊接按 `<1.5m` 链长删短段清路肩毛刺，或用 `IRDSWPManager` / `Skidmarks` / `3.5cm` 悬浮蓝带** → 分别造成伊莫拉自杀 4.3km 边界、红牛环/银石误删数百段有效路肩、1.82m 物理偏差与悬浮错位 `[X]`。不要再试。
-- **前序死路（继承，详证见 `.handoffs/20261230222413-handoff.md`）** `[?]`：串行直连排第一/HEAD 测速/裸 404 判无更新；面向用户把「临时试用」写成「试穿」；涂装热路径 `stat()`/`open()`；`glslc -O`/保留 `CullDistance`/`OpSwitch`/`OpIsNan`/`beautify` `CopyTexture`；审核试用全走 VPS；仅 hook `DebugLogHandler`；单传 `-l 0` 不传 `--injectdex`。不要再试。
+- **将 `vibrator.hasVibrator() == false`（无硬件马达）与缺 `VIBRATE` 权限合并降级至 `HapticMixer.Fallback (hfc)`** → 在无马达平板触发 100Hz 主线程 `performHapticFeedback` 同步 Binder IPC，单核 UI 线程飙至 71% 并引发 120Hz 跳帧 `[X]`——已改为分流零开销 `HapticMixer.NoOp`。不要再试。
+- **`next_lap_hook.c` 以 `track_percentage > 0.0f` 拦截并无节流打 `LOGI`** → 赛道前 80% 出界也每渲染帧 120Hz 同步打 logcat，2.5 分钟刷出 1,930 行冲爆 2MB native 日志窗口并丢失启动期现场 `[X]`——已改为 `> 0.8f` + `2000ms` 同实例限流。不要再试。
+- **在 `standaloneTAA` 下解绑车手叠加相机直绘 Backbuffer 并将 `PresentCamera` 夹在 `depth=-0.5`（`e63835f`），或绑入 `superResRT` 却不回写 `hist_write -> superResRT`** → 分别导致 Unity Vulkan 选车手界面背景与旧 Overlay UI 整帧冻结、以及车手模型消失 `[X]`（继承）。不要再试。
+- **前序死路（继承，详证见 `.handoffs/20261230234823-handoff.md`）** `[?]`：`0.02` 大容差外法向探测/`3cm` 焊接删短段/`IRDSWPManager`/`Skidmarks`/`3.5cm` 悬浮蓝带；串行直连排第一/HEAD 测速/裸 404 判无更新；把「临时试用」写成「试穿」；涂装热路径 `stat()`/`open()`；`glslc -O`/`CullDistance`/`OpSwitch`/`OpIsNan`/`beautify` `CopyTexture`；审核试用全走 VPS；仅 hook `DebugLogHandler`；单传 `-l 0` 不传 `--injectdex`。不要再试。
 
 ## 5. 已知坑
-- **无线调试环境注意（本会话实测）** `[V]`：`MEIZU_20` DHCP IP 已变更至 `192.168.50.124:5555`（同网段另有 `OPD2415` 在 `192.168.50.123:38897`），所有 adb 操作务必显式 `-s 192.168.50.124:5555`、严禁误操作他机；本机 Python 3.13 正则处理大文件 `dump.cs` 易触发 segfault（改用 `str.rsplit`），无 `elftools` 包；APK 内原生库名为 `lib/arm64-v8a/libala-core.so`（连字符）。
-- **原版伊莫拉（`level5`）地图三重官方建模缺陷（游戏本体问题，非模块 bug）** `[?]`（继承）：13 处 `Kerbs_Legal` 错留 `kerbMaterial`、`Asphalt` 内缩白线 30–50cm、285 个 `Moquette` 浮高侵入。
-- **`NativeBridge.kt` L997 与 `CrossPkgMailbox.kt` L165 `runCatching { ... }` 触发 2 条 Kotlin 2.5 编译警告（Unused return value）** `[?]`（继承，不影响运行与 Lint）。
-- **存量 `1.0.7 Fix 1` 客户端因旧版 `parseVersionCode` 不认 `Fix` 后缀，需待 `1.0.8` 正式版发布后自动强更拉起** `[?]`（继承）。
-- **清数据后「密文已丢但索引还在」旧记录无法恢复；`LiveryStore.reconcileMissingBlobs` 异常与真实缺失未细分** `[?]`（继承）。
-- **`LiveryModerationScreen.kt`（L523、L1818）与 `LeaderboardScreen.kt`（L211）仍存在外层 `innerPadding.calculateTopPadding()`** `[?]`（继承）。
-- **后端 `../ala-mobile-paddock/controller/livery_feedbacks.go` L272–288 `feedback-author` 仍放行“非原创 + 单一贡献者”** `[?]`（继承）。
-- **历史镜像仓 `Xposed-Modules-Repo/tools.alamobile.mod` 旧版 `106300-1.0.6` 仍为 `Draft`；`200%` + 开特效 + `DirectTAA v1` 帧率跌至 `6.5–9.4 FPS`** `[?]`（继承）。
+- **无线调试环境注意** `[V]`：`MEIZU_20` 当前固定端口 `192.168.50.124:5555`（同网段另有他机 `OPD2415`），所有 adb 命令必带 `-s 192.168.50.124:5555`；APK 内原生库名为 `lib/arm64-v8a/libala-core.so`；Unity `globalgamemanagers` 在 `assets/bin/Data/data.unity3d` 内而非独立文件。
+- **后端 `../ala-mobile-paddock/controller/livery_feedbacks.go` L272–288 `feedback-author` 仍放行“非原创 + 单一贡献者”** `[V]`（本会话已复核确认）。
+- **Kotlin 2.5 编译警告（2 条，不影响运行与 Lint）** `[V]`：`NativeBridge.kt:995` 与 `HapticMixer.kt:1525` `Unused return value of 'runCatching'`（原 `CrossPkgMailbox.kt:165` 本次未出现）。
+- **前序未解决坑（继承）** `[?]`：原版伊莫拉（`level5`）三重官方建模缺陷；存量 `1.0.7 Fix 1` 待 `1.0.8` 正式版自然拉起；清数据后密文已丢索引犹存记录不可恢复与 `reconcileMissingBlobs` 异常细分；`LiveryModerationScreen.kt`（L523/L1818）与 `LeaderboardScreen.kt`（L211）外层 `innerPadding.calculateTopPadding()`；镜像仓 `106300-1.0.6` 旧版仍为 `Draft`；`200%` + 开特效 + `DirectTAA v1` 跌至 `6.5–9.4 FPS`。
 
 ## 6. 下一步（有序）
-1. 在 `8.1.1` 测试版实机验证计时赛跑圈：核实官版原生线性踏板上传记为 `dual`，以及模块 TC/ABS 设为「不修改」时随游戏原生开关正确记录「最高 / 关」与圈中切换判「无效」。
-2. 收集内测群对 `Ala Mobile Pro 8.1.1` + `Ala Mobile Tool 1.0.8 Alpha 1` 的反馈，并跟踪 `8.1.1` 正式版上架动态（若正式版 `versionCode` 或 RVA 有变动再做增量迁移）。
-3. 持续跟踪远端回归项：`vivo V2312A`（第 2 圈弯道顿挫）、`vivo V1981A`（Adreno 650 `DirectTAA v1r2` 黑屏）、`UpdateDownloader` 真实测速与 `mailbox` 强更日志、审核员 `trial-cdn1` 与 `cdn-smooth1` 夜间静默日志。
-4. 按用户排期推进 `1.0.8` 后续功能、§5 遗留项或 `OPD2413` 平板装机。
+1. 用户在 `MEIZU_20` 实测刚安装的 `1.0.8 Alpha 1`（`caead642...`）：复核真振幅振感正常、`protect_next_lap` 仅 `>0.8` 生效且不刷屏，并跑一圈 `8.1.1` 计时赛核实官版原生线性踏板（`dual`）与原生 TC/ABS（「不修改」→ `最高`/`关`/圈中切换判 `无效`）围场上报。
+2. 将同步好的 `安装包/Ala Mobile Tool 1.0.8 Alpha 1.apk` 发给小米平板 5 Pro（`elish`）内测用户复测，观察新日志是否出现 `HapticMixer: ... NoOp`、主线程 `lamobileFormula` CPU 是否回落，以及完整保留的 `track_limits` 构建日志；若仍有 8.1.1 跳帧，结合关闭「显示赛道边界」与切回 80% 分辨率做 A/B。
+3. 持续跟进 `8.1.1` 正式版上架动态、远端回归项（`vivo V2312A`/`vivo V1981A`/`UpdateDownloader`/`trial-cdn1`/`cdn-smooth1`）与 §5 遗留项。
 
 ## 7. 留给用户的开放问题
-- `8.1.1` 计时赛实测原生线性踏板与原生 TC/ABS 围场记录是否符合预期？
-- 待 `8.1.1` 正式版发布前，`1.0.8 Alpha 1` 是否还有其他计划纳入的功能或修复，以及 §5 遗留项是否安排在后续会话处理？
+- `MEIZU_20` 实测本版振感、`protect_next_lap` 及 `8.1.1` 计时赛围场上报是否均符合预期？
+- 小米平板 5 Pro 用户复测后，卡顿/跳帧是否明显缓解，还是需要继续深挖 `8.1.1` 赛道渲染/物理或 `track_limits` 蓝带负载？
