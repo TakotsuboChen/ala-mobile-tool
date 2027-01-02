@@ -1,6 +1,6 @@
 # docs 文档规范与索引
 
-> 状态：**活跃** · 最后编纂：2027-01-02
+> 状态：**活跃** · 最后编纂：2027-01-03
 > 一句话结论：所有研究结论必须落盘，按「研究 → 发现 → 固化」三段式写，**永不删除已否决的方案**。
 
 ---
@@ -190,7 +190,7 @@
 | [`notes/MIUIX_095_UPGRADE.md`](notes/MIUIX_095_UPGRADE.md) | 活跃 | **MIUIX 0.9.5-rc06 / miuix-nav 升级笔记**：工具链全量对齐（Gradle 9.9.3/AGP 9.5.3/Kotlin 2.5.0/compileSdk 37.2/JVM 21）、`GlassTopAppBar` + 标准 `GlassNavigationBar` 定案、`Route` `@Serializable` 崩溃、顶栏穿透修复与已否决的 iOS 液态玻璃方案 |
 | [`notes/PAUSE_MENU_AND_MUSIC_FIX.md`](notes/PAUSE_MENU_AND_MUSIC_FIX.md) | 活跃 | **赛道内全模式暂停返回主菜单与主菜单音乐静音类型混淆修复**：`UI/PauseCanvas` 与 `GlobalVariables.raceMode` 0–4 实证、三钩恢复计时赛 `ToMainMenu` 并保存圈速直返 `Garage_Baked`、以及根治 `music_hook.c` 误调 `TweenVolume.set_volume` 致返回主菜单 `SIGSEGV` |
 | [`notes/RACE_LENGTH_ONE_LAP.md`](notes/RACE_LENGTH_ONE_LAP.md) | 活跃 | **游戏内比赛长度新增「1 laps」选项（`race_length_hook`）**：31 处 `GetRaceLengthSetting` 调用方审计、UI 索引 `0` ↔ 存储哨兵 `8` ↔ 全局投影 `0` 映射、`StandingsLogic.Awake` `lapsCount[0]=1` 与 `prerunHandler` 标签/变动检测协同 |
-| [`notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md`](notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md) | 活跃 | **新安装默认设置覆写、默认国家中国、去首次 Sign in 弹窗（`settings_defaults_hook`）与游戏外部数据镜像恢复（`GameMirror`）**：`initializeSettingValuesForOpenGl/Vulkan` 原后覆写 `GlobalVariables.sV` 22 字段（含 `_graphicsShadow=0`）并在 `!PlayerPrefs.HasKey("SelFlag")` 时经 `il2cpp_runtime_invoke` 写默认国家 `"cn"` + `Save()`（零新增 RVA）+ `MenuUIAnimator.ProcessAuthentication` 调原生 `firstConnNo` 消除首次 Sign in 提示；清数据会删 `Android/media`/`Android/data` 与游戏私有数据，模块镜像 + 跨包信箱自动恢复涂装密文/位置/待传队列、孤儿索引清理与 3 s 同步节流 |
+| [`notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md`](notes/SETTINGS_DEFAULTS_AND_GAME_MIRROR.md) | 活跃 | **新安装默认设置覆写、无陀螺仪设备隐藏 UI 与重力感应自愈、默认国家中国、去首次 Sign in 弹窗（`settings_defaults_hook`）与游戏外部数据镜像恢复（`GameMirror`）**：`initializeSettingValuesForOpenGl/Vulkan` 原后覆写 `GlobalVariables.sV` 22 字段（含 `_graphicsShadow=0`）+ `!PlayerPrefs.HasKey("SelFlag")` 写 `"cn"` + `ProcessAuthentication` 去首次 Sign in；Android `SensorManager(TYPE_GYROSCOPE+TYPE_GRAVITY)` 与 `SystemInfo.supportsGyroscope` 双检，无陀螺仪设备经 `SaveLoadManager.loadPlayerSettings` 冷启动自愈 `_androidUsesGiro=0`（不碰非 Tilt 模式）并在 `controlAdjustHandler.Start/AndroidUsesGyro` 彻底隐藏勾选框；清数据镜像恢复 `GameMirror` |
 | [`notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md`](notes/RENDER_RESOLUTION_AND_AA_RESEARCH.md) | 活跃 | **渲染分辨率覆盖、照相模式超清对齐与去 Logo（`res_hook`）及抗锯齿覆盖（`DirectTAA v1r2`）逆向实测**：Unity 2022.3.62f3 Vulkan 管线真相、50%–200% 覆盖与叠加相机统一绑入 `superResRT`（含 `standaloneTAA` 下 `overlay_via_sceneRT` 条件回写取代已否决的 `e63835f` 解绑方案）、照相模式快门开/关 >100% 直取 `taaRT`/`superResRT` 与去 Logo、以及 `DirectTAA v1r2`（Adreno 650 兼容门禁）、Adreno 740 功耗边界与 14 条已否决死路 |
 | [`notes/UNITY_LOG_HOOK.md`](notes/UNITY_LOG_HOOK.md) | 活跃 | **Unity C# 异常/错误只读捕手（`unity_log_hook`）**：Unity 2022.3 `libunity.so` 走 `Application.HasLogCallback`/`CallLogCallback` 派发机制实证、无委托判空安全反汇编依据、非阻塞 5s 去重 + 60 条上限异步落盘 `ala_tool_native.log` 实现与已否决的 `DebugLogHandler` 方案 |
 | [`notes/UPDATE_AND_DOWNLOAD.md`](notes/UPDATE_AND_DOWNLOAD.md) | 活跃 | **更新检查、跨进程强更缓存与多源测速下载（`1.0.7 Fix 3`）**：`Fix 1` 漏检 `Fix 2` 根因、`CrossPkgMailbox/update_latest.json` 跨进程 0ms 秒判缓存、API/APK 镜像分池实测与假 404 防护、以及并发 256KB `Range` 真字节测速 + `PK\x03\x04` 验真 + 低速自动切源下载器 |
