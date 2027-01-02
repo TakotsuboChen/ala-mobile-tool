@@ -215,13 +215,35 @@ fun LeaderboardScreen() {
                     modifier = Modifier.padding(vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // ── 页签 + 筛选（onSelect 先启动两阶段时序：旧行淡出→换源→新行淡入）──
+                    // ── 页签 + 筛选（同一张筛选卡内：第 1 行「榜单类型 | 版本」，赛道榜第 2 行「车型 | 辅助」，第 3 行「赛道」）──
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        TabRowLite(uiState.tabIndex, onTab = viewModel::selectTab)
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            TabRowLite(
+                                tab = uiState.tabIndex,
+                                onTab = viewModel::selectTab,
+                                modifier = Modifier.weight(1f),
+                            )
+                            VersionSpinner(
+                                selected = uiState.selectedVersion,
+                                onPick = viewModel::selectVersion,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         if (uiState.tabIndex == 1) {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                CarEraSpinner(
+                                    selected = uiState.trackCarEraIndex,
+                                    onPick = viewModel::selectTrackCarEra,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                AssistSpinner(
+                                    selected = uiState.trackAssistMode,
+                                    onPick = viewModel::selectTrackAssist,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                             TrackSpinner(uiState.selectedTrack, onPick = viewModel::selectTrack)
                         }
-                        VersionSpinner(uiState.selectedVersion, onPick = viewModel::selectVersion)
                     }
                 }
             }
@@ -256,7 +278,7 @@ fun LeaderboardScreen() {
                 // 渲染数据 = visibleBoard（淡出完成后才切换），不是当前筛选条件——
                 // 这保证"旧内容淡出完成 → 新内容才淡入"的两阶段观感。
                 // 行出现/消失用 Modifier.animateItem()（框架在首帧前定初始 alpha，无抢先帧闪现）。
-                val (visTab, visTrack, visVersion) = uiState.visibleBoard
+                val (visTab, visTrack, visVersion, visAssist, visCarEraIndex) = uiState.visibleBoard
                 val showRows = uiState.everLoaded && uiState.enterSettled
                 if (!showRows) {
                     item(key = "loading") {
@@ -346,16 +368,18 @@ fun LeaderboardScreen() {
                                     // 版本参数：0=全部版本 → null；否则映射成 versionCode。
                                     // 与榜单请求同源，保证查到的是"这一行"那圈。
                                     val ver = LeaderboardViewModel.versionCodeAt(visVersion)
+                                    val era = LeaderboardViewModel.carEraAt(visCarEraIndex)
                                     detailScope.launch {
                                         val page = withContext(Dispatchers.IO) {
                                             PaddockClient.fetchDriverPage(
                                                 userId = uid,
                                                 gpIndex = visTrack,
                                                 version = ver,
-                                                // best=1 + lap_asc：该车手在该赛道该版本的最快圈，
-                                                // 与赛道榜 `DISTINCT ON (user_id) ORDER BY lap_ms ASC`
-                                                // 是同一条（服务端 driver.rs 的 best 分支按 lap_ms 相等判）。
+                                                zeroAssistOnly = visAssist == 1,
+                                                // best=1 + lap_asc：全部榜匹配 best_laps，零辅助榜（assist=zero）
+                                                // 由服务端匹配 best_zero_laps；指定车型（car_era）时按该车型最快圈命中。
                                                 bestOnly = true,
+                                                carEra = era,
                                                 sort = "lap_asc",
                                                 limit = 1,
                                             )
@@ -703,20 +727,25 @@ internal fun goldShimmerStyle(base: TextStyle): TextStyle {
 }
 
 @Composable
-private fun TabRowLite(tab: Int, onTab: (Int) -> Unit) {
+private fun TabRowLite(
+    tab: Int,
+    onTab: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val items = remember { listOf(DropdownItem(text = "积分榜"), DropdownItem(text = "赛道榜")) }
     OverlaySpinnerPreference(
         items = items,
         selectedIndex = tab,
         title = "榜单类型",
+        modifier = modifier,
+        insideMargin = PaddingValues(start = 16.dp, end = 10.dp, top = 16.dp, bottom = 16.dp),
         onSelectedIndexChange = onTab,
     )
 }
 
-/** 16 赛道中文名（契约：PADDOCK_PLAN §5 全称，与服务端 track_display_name 一致）。
+/** 20 赛道中文名（契约：PADDOCK_PLAN §5 全称，与服务端 track_display_name 一致）。
  *  ⚠️ `internal` 供 DriverScreen 的筛选下拉复用——**不要复制第二份**，
  *  服务端改名时两处会静默漂移。 */
-/** 20 赛道中文名（契约：PADDOCK_PLAN §5 全称，与服务端 track_display_name 一致）。 */
 internal val TRACK_NAMES = listOf(
     "🇦🇺 阿尔伯特公园赛道（旧）", "🇨🇳 上海国际赛车场", "🇧🇭 巴林国际赛车场", "🇮🇹 伊莫拉赛道",
     "🇪🇸 加泰罗尼亚赛道（旧）", "🇲🇨 摩纳哥赛道", "🇨🇦 吉尔·维伦纽夫赛道", "🇦🇹 红牛环赛道",
@@ -737,7 +766,51 @@ private fun TrackSpinner(selected: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-private fun VersionSpinner(selected: Int, onPick: (Int) -> Unit) {
+private fun CarEraSpinner(
+    selected: Int,
+    onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val items = remember {
+        listOf(
+            DropdownItem(text = "全部"),
+            DropdownItem(text = "主动空力"),
+            DropdownItem(text = "地面效应"),
+        )
+    }
+    OverlaySpinnerPreference(
+        items = items,
+        selectedIndex = selected,
+        title = "车型",
+        modifier = modifier,
+        insideMargin = PaddingValues(start = 16.dp, end = 10.dp, top = 16.dp, bottom = 16.dp),
+        onSelectedIndexChange = onPick,
+    )
+}
+
+@Composable
+private fun AssistSpinner(
+    selected: Int,
+    onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val items = remember { listOf(DropdownItem(text = "全部"), DropdownItem(text = "零辅助")) }
+    OverlaySpinnerPreference(
+        items = items,
+        selectedIndex = selected,
+        title = "辅助",
+        modifier = modifier,
+        insideMargin = PaddingValues(start = 10.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
+        onSelectedIndexChange = onPick,
+    )
+}
+
+@Composable
+private fun VersionSpinner(
+    selected: Int,
+    onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val items = remember {
         listOf(
             DropdownItem(text = "全部"),
@@ -751,6 +824,8 @@ private fun VersionSpinner(selected: Int, onPick: (Int) -> Unit) {
         items = items,
         selectedIndex = selected,
         title = "版本",
+        modifier = modifier,
+        insideMargin = PaddingValues(start = 10.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
         onSelectedIndexChange = onPick,
     )
 }

@@ -875,8 +875,8 @@ object PaddockClient {
 
     /**
      * 服务端 Toast 文案组装。level 映射（服务端字段 toast.level）。
-     * 四条件（去重后单条），模板按用户定案（2026-09-04：不带赛道名）：
-     * "您已刷新…的个人/全服最佳成绩"
+     * 双轨八条件（去重后单条，优先级：全服总榜 > 全服零辅助 > 个人总榜 > 个人零辅助），
+     * 模板按用户定案（不带赛道名）："您已刷新…最佳成绩！"
      */
     private fun parseToast(resp: String): String? {
         return try {
@@ -884,8 +884,12 @@ object PaddockClient {
             when (toast.optString("level")) {
                 "alltime_server" -> "您已刷新全服历史最佳成绩！"
                 "version_server" -> "您已刷新全服版本最佳成绩！"
+                "zero_alltime_server" -> "您已刷新零辅助全服历史最佳成绩！"
+                "zero_version_server" -> "您已刷新零辅助全服版本最佳成绩！"
                 "alltime_personal" -> "您已刷新个人历史最佳成绩！"
                 "version_personal" -> "您已刷新个人版本最佳成绩！"
+                "zero_alltime_personal" -> "您已刷新零辅助个人历史最佳成绩！"
+                "zero_version_personal" -> "您已刷新零辅助个人版本最佳成绩！"
                 else -> null
             }
         } catch (e: Throwable) {
@@ -1190,16 +1194,27 @@ object PaddockClient {
     }
 
     /**
-     * GET /v1/leaderboard/track/{gp}（version=null → 该赛道总榜）。阻塞 IO。
+     * GET /v1/leaderboard/track/{gp}（version=null → 该赛道总榜；zeroAssistOnly=true → 零辅助赛道榜；carEra=0|1 → 按车型时代筛选，与积分无关）。阻塞 IO。
      *
+     * @param zeroAssistOnly true 时追加 `assist=zero`，仅查询独立零辅助赛道榜
+     * @param carEra null=全部，1=主动空力，0=地面效应
      * @param limit 本页条数（默认 [PAGE_SIZE]；服务端上限 100）
      * @param offset 跳过条数
      */
-    fun fetchTrackBoard(gpIndex: Int, version: Int?, limit: Int = PAGE_SIZE, offset: Int = 0): TrackBoard? {
+    fun fetchTrackBoard(
+        gpIndex: Int,
+        version: Int?,
+        zeroAssistOnly: Boolean = false,
+        carEra: Int? = null,
+        limit: Int = PAGE_SIZE,
+        offset: Int = 0,
+    ): TrackBoard? {
         return try {
             val q = buildString {
                 append("?limit=").append(limit).append("&offset=").append(offset)
                 if (version != null) append("&version=").append(version)
+                if (zeroAssistOnly) append("&assist=zero")
+                if (carEra != null) append("&car_era=").append(carEra)
             }
             Logger.log(Log.INFO, TAG, "fetchTrackBoard: GET track/$gpIndex$q")
             val (code, resp) = getJson("$serverBase/v1/leaderboard/track/$gpIndex$q")
@@ -1297,6 +1312,9 @@ object PaddockClient {
         /** 该用户在全版本下持有的赛道纪录数（按 版本 × 赛道 组合统计，各版本累加） */
         val recordCount: Long = 0,
         val recordRank: Long? = null,
+        /** 该用户在全版本下持有的零辅助赛道纪录数（按 版本 × 赛道 组合统计，各版本累加） */
+        val zeroRecordCount: Long = 0,
+        val zeroRecordRank: Long? = null,
     )
 
     data class DriverPage(
@@ -1364,6 +1382,7 @@ object PaddockClient {
         version: Int? = null,
         zeroAssistOnly: Boolean = false,
         bestOnly: Boolean = false,
+        carEra: Int? = null,
         sort: String? = null,
         limit: Int = PAGE_SIZE,
         offset: Int = 0,
@@ -1375,6 +1394,7 @@ object PaddockClient {
                 if (version != null) append("&version=").append(version)
                 if (zeroAssistOnly) append("&assist=zero")
                 if (bestOnly) append("&best=1")
+                if (carEra != null) append("&car_era=").append(carEra)
                 // 缺省不传 = 服务端默认 time_desc，与改动前行为逐字一致。
                 if (!sort.isNullOrEmpty()) append("&sort=").append(sort)
             }
@@ -1407,6 +1427,8 @@ object PaddockClient {
                     versionName = it.optString("version_name"),
                     recordCount = it.optLong("record_count"),
                     recordRank = nullableLong("record_rank"),
+                    zeroRecordCount = it.optLong("zero_record_count"),
+                    zeroRecordRank = nullableLong("zero_record_rank"),
                 )
             }
             val arr = j.optJSONArray("entries") ?: org.json.JSONArray()

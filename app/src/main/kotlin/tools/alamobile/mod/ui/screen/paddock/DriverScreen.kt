@@ -611,6 +611,12 @@ private fun StatsCard(p: PaddockClient.DriverProfile) {
                 rightTitle = "最快圈数量排名",
                 rightRank = p.recordRank,
             )
+            StatPair(
+                leftTitle = "零辅助最快圈数量",
+                leftValue = countText(p.zeroRecordCount),
+                rightTitle = "零辅助最快圈排名",
+                rightRank = p.zeroRecordRank,
+            )
         }
     }
 }

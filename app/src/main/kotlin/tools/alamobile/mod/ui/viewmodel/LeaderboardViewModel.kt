@@ -31,12 +31,26 @@ import tools.alamobile.mod.util.Logger
  */
 class LeaderboardViewModel : ViewModel() {
 
+    data class VisibleBoard(
+        val tabIndex: Int = 0,
+        val track: Int = 0,
+        val version: Int = 0,
+        /** 赛道榜辅助筛选：0=全部 1=零辅助（仅赛道榜生效） */
+        val assistMode: Int = 0,
+        /** 赛道榜车型筛选：0=全部 1=主动空力(car_era=1) 2=地面效应(car_era=0)（仅筛选，与积分无关） */
+        val carEraIndex: Int = 0,
+    )
+
     data class UiState(
         /** 0=积分榜 1=赛道榜 */
         val tabIndex: Int = 0,
         /** 赛道榜参数（gp_index 0..19，与 `TRACK_NAMES` 索引一致；默认 0 = 阿尔伯特公园（旧）） */
         val selectedTrack: Int = 0,
-        /** 积分榜版本选择（0=全部 1=当前最新 2=8.0.6 3=8.0.4），默认「全部」。 */
+        /** 赛道榜车型筛选（0=全部 1=主动空力 2=地面效应），默认「全部」（与积分无关）。 */
+        val trackCarEraIndex: Int = 0,
+        /** 赛道榜辅助筛选（0=全部 1=零辅助），默认「全部」。 */
+        val trackAssistMode: Int = 0,
+        /** 积分榜版本选择（0=全部 1=当前最新 2=8.1.0 3=8.0.6 4=8.0.4），默认「全部」。 */
         val pointsVersion: Int = 0,
         /** 赛道榜版本选择（同上映射），默认当前最新。 */
         val trackVersion: Int = 1,
@@ -52,8 +66,8 @@ class LeaderboardViewModel : ViewModel() {
          * 首次入场 500ms 后置 true；从车手主页返回时保持 true，首帧直接渲染已有榜单行。
          */
         val enterSettled: Boolean = false,
-        /** 实际渲染的榜单三元组 `(tabIndex, track, version)`，配合两阶段切换在淡出后提交。 */
-        val visibleBoard: Triple<Int, Int, Int> = Triple(0, 0, 0),
+        /** 实际渲染的榜单四元组 `(tabIndex, track, version, assistMode)`，配合两阶段切换在淡出后提交。 */
+        val visibleBoard: VisibleBoard = VisibleBoard(),
         /** 切换序号：仅在切筛选或下拉刷新时递增，配合 UI `rememberSaveable` 消费序号防返回时重放闪烁。 */
         val switchSeq: Int = 0,
         /** 滚动归位序号：仅在切筛选或下拉刷新完成时递增，配合 UI `rememberSaveable` 消费序号防返回时回顶。 */
@@ -93,6 +107,18 @@ class LeaderboardViewModel : ViewModel() {
         reloadBoard(incrementSwitch = true, resetScroll = true)
     }
 
+    fun selectTrackAssist(newAssistMode: Int) {
+        if (newAssistMode == _uiState.value.trackAssistMode) return
+        _uiState.update { it.copy(trackAssistMode = newAssistMode) }
+        reloadBoard(incrementSwitch = true, resetScroll = true)
+    }
+
+    fun selectTrackCarEra(newCarEraIndex: Int) {
+        if (newCarEraIndex == _uiState.value.trackCarEraIndex) return
+        _uiState.update { it.copy(trackCarEraIndex = newCarEraIndex) }
+        reloadBoard(incrementSwitch = true, resetScroll = true)
+    }
+
     fun selectVersion(newVersion: Int) {
         val cur = _uiState.value
         if (newVersion == cur.selectedVersion) return
@@ -111,7 +137,7 @@ class LeaderboardViewModel : ViewModel() {
     /** 切换淡出结束（或中途离页兜底）时将 `visibleBoard` 对齐到当前最新筛选条件。 */
     fun commitVisibleBoard() {
         _uiState.update { s ->
-            val target = Triple(s.tabIndex, s.selectedTrack, s.selectedVersion)
+            val target = VisibleBoard(s.tabIndex, s.selectedTrack, s.selectedVersion, s.trackAssistMode, s.trackCarEraIndex)
             if (s.visibleBoard == target) s else s.copy(visibleBoard = target)
         }
     }
@@ -124,6 +150,8 @@ class LeaderboardViewModel : ViewModel() {
         val tab = snap.tabIndex
         val track = snap.selectedTrack
         val verIdx = snap.selectedVersion
+        val assistMode = snap.trackAssistMode
+        val carEraIdx = snap.trackCarEraIndex
         val offset = snap.currentSize
         val total = snap.currentTotal
 
@@ -143,7 +171,13 @@ class LeaderboardViewModel : ViewModel() {
                     }
                 } else {
                     val page = withContext(Dispatchers.IO) {
-                        PaddockClient.fetchTrackBoard(track, v, offset = offset)
+                        PaddockClient.fetchTrackBoard(
+                            gpIndex = track,
+                            version = v,
+                            zeroAssistOnly = assistMode == 1,
+                            carEra = carEraAt(carEraIdx),
+                            offset = offset,
+                        )
                     }
                     _uiState.update { s ->
                         if (s.filterEpoch != epoch || page == null) s
@@ -182,7 +216,15 @@ class LeaderboardViewModel : ViewModel() {
                     withContext(Dispatchers.IO) { PaddockClient.fetchPointsBoard(v, offset = 0) }
                 } else null
                 val trackPage = if (next.tabIndex != 0) {
-                    withContext(Dispatchers.IO) { PaddockClient.fetchTrackBoard(next.selectedTrack, v, offset = 0) }
+                    withContext(Dispatchers.IO) {
+                        PaddockClient.fetchTrackBoard(
+                            gpIndex = next.selectedTrack,
+                            version = v,
+                            zeroAssistOnly = next.trackAssistMode == 1,
+                            carEra = carEraAt(next.trackCarEraIndex),
+                            offset = 0,
+                        )
+                    }
                 } else null
 
                 _uiState.update { s ->
@@ -194,7 +236,7 @@ class LeaderboardViewModel : ViewModel() {
                         everLoaded = true,
                         isRefreshing = false,
                         visibleBoard = if (!incrementSwitch) {
-                            Triple(next.tabIndex, next.selectedTrack, next.selectedVersion)
+                            VisibleBoard(next.tabIndex, next.selectedTrack, next.selectedVersion, next.trackAssistMode, next.trackCarEraIndex)
                         } else {
                             s.visibleBoard
                         },
@@ -222,5 +264,12 @@ class LeaderboardViewModel : ViewModel() {
 
         fun versionCodeAt(versionIndex: Int): Int? =
             if (versionIndex == 0) null else VERSION_CODES.getOrNull(versionIndex - 1)
+
+        /** 赛道榜车型下标 → 服务端 car_era 枚举（0=全部→null, 1=主动空力→1, 2=地面效应→0）。 */
+        fun carEraAt(carEraIndex: Int): Int? = when (carEraIndex) {
+            1 -> 1
+            2 -> 0
+            else -> null
+        }
     }
 }
