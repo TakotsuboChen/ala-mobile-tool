@@ -1,7 +1,7 @@
 # PADDOCK_PLAN — 围场私服第 1 期：圈速排行榜执行计划
 
-> 状态：**活跃** · 最后编纂：2026-12-30
-> 一句话结论：围场私服第 1 期契约源：API 形状、积分公式（v40 线性递减）、赛道显示名、8.1.1（`200156`）赛季版本与原生辅助上报口径——模块与 `ala-mobile-paddock` 服务端必须同会话双改。
+> 状态：**活跃** · 最后编纂：2027-01-02
+> 一句话结论：围场私服第 1 期契约源：API 形状、有辅助+零辅助双轨积分公式（单赛道上限 150）、独立零辅助赛道榜与四类破纪录播报、赛道显示名、8.1.1（`200156`）赛季版本与原生辅助上报口径——模块与 `ala-mobile-paddock` 服务端必须同会话双改。
 
 > 文档规范见 [`docs/README.md`](../README.md)。
 
@@ -27,10 +27,10 @@
 | 数据契约 | 圈时(ms) + gpIndex + versionCode（最小契约）[D] | 未来扩展再加字段 |
 | 版本键 | 游戏 6 位 versionCode（如 200146=8.0.4、200151=8.1.0、200156=8.1.1）[D] | 版本榜即该游戏版本榜 |
 | 登录态 | 90 天滑动 token [D] | 改密即失效兜底 |
-| 积分公式 | `total = base + bonus`。**基础分** `base = round((N+1−rank)×100/N)`：第一 100，每名次递减 100/N，第 N 名 100/N，虚位第 N+1 名 0；N=1 自然得 100 无需特判（v40 修正定案。例：2 人 → 100/50/虚位0）。⚠️ v39 曾写成 `(N−rank)×100/N`，与例句 100/50/虚位0 矛盾（off-by-one，SQL 实现抄了错的那半，致 2 人榜 50/0），v40 起以本行为准 [D]。**辅助加成**（v41，2026-09-18）：线性踏板 +10% / 关 TC +10% / 低档 ABS +10% / 关 ABS +30%（最大 50%），`bonus = base>0 && pct>0 ? max(1, round(base×pct)) : 0` [D] | 每赛道×每版本独立；总榜=各版本独立计分后累加（版本=独立赛季：两版本全赛道第一=3200）。⚠️ 加成只加在**基础分**上（不是总分复利） |
+| 积分公式 | **v42 双轨定案（2027-01-02）**：有辅助 + 零辅助双轨，每赛道 × 每版本上限 **150 分**。**基础分** `base(r,N) = round((N+1−r)×100/N)`（N=1 → 100）；**单次加成** `bonus(b,pct) = b>0 && pct>0 ? max(1, round(b×pct/100)) : 0`（线性踏板 +10% / 关 TC +10% / 低 ABS +10% / 关 ABS +30%，最大 +50%）。① 无有辅助成绩，或零辅助圈速快于/等于有辅助（同毫秒优先零辅助）：直接按总榜 `base_all + bonus(base_all, 50)`（与单轨一致）；② 零辅助圈速慢于有辅助：主最快圈照常拿 `base_all + bonus(base_all, pct_best)`，再按**独立零辅助赛道榜**基础分 `base_zero` 补齐剩余比例 `50 − pct_best`（`bonus(base_zero, 50 − pct_best)`），总分 `min(150, main + zero_extra)` [D] | 每赛道×每版本独立；总榜=各版本独立计分后累加。例：总榜最快圈线性+关TC+低ABS（+30%），另刷零辅助则按零辅助榜排名补 20%×base_zero。单一事实源：`model/score.go` (`ScoredBestLapsCTE` / `ComputeDualTrackPoints`) |
 | 辅助配置上报 | `POST /v1/laps` 附带 5 个**原始枚举**（pedal_mode / tc_mode / tc_strength / abs_mode / abs_strength），服务端派生布尔位；缺失 = 不发字段 = 不加分 [D]。**三态（2026-10-30）**：`0`/不发 = 缺失（没读到）、字面量 `"invalid"` = 无效（本圈中途变过配置）、其余 = 有效 [D]。**8.1.1 原生辅助适配（2026-12-30）**：游戏原生线性踏板上报为 `dual`；模块 TC/ABS 选「不修改」时按游戏内原生状态上报（开→`default/stock`，关→`custom/off`，圈中切换→`invalid`），模块自定义档位继续覆盖游戏原生设置 [D] | 客户端只报事实、规则留在服务端（调规则不必发模块版本）。⚠️ **invalid 不算缺失**（不算屏蔽依据，圈照常上榜），但**不加分、不给金标**——两条判据方向相反，改动时勿合并 |
-| 零辅助金标 | 赛道榜：该车手**个人最快圈**为零辅助（线性踏板 + TC 关 + ABS 关）→ 整行金字；积分榜：该用户零辅助最快圈占比 ≥50%（版本榜 `2×零辅助 ≥ 总数`；总榜另需 ≥1 条）→ 金字 [D] | 2026-11-29 起双端同步修正判据为 **`pedal_linear && tc_off && abs_off`**（原曾只看 TC/ABS，因与指南及线性踏板要求存在歧义而废止）[D]。金标由服务端判定（响应带 `gold` 字段），客户端不重算 |
-| Toast | 四条件全启用，同帧取最高一条：全服历史 > 全服版本 > 个人历史 > 个人版本 [D] | 服务端响应决定 |
+| 零辅助金标 | 赛道榜（全部）：该车手**总最快圈**为零辅助（`pedal_linear && tc_off && abs_off`）→ 整行金字；赛道榜（零辅助）：全行保持金色流光；积分榜：**双轨口径（2027-01-02）**：只要某（版本 × 赛道）存在零辅助成绩（`best_zero_laps` 有记录或 `best_laps` 本身零辅助）即计入分子，占比 ≥50%（`2×zero_count ≥ best_count`）→ 金字 [D] | 2026-11-29 起双端同步修正判据为 **`pedal_linear && tc_off && abs_off`**[D]。金标由服务端判定（响应带 `gold` 字段），客户端不重算 |
+| Toast | **八条件双轨定案（2027-01-02）**，同帧取最高一条：`alltime_server` > `version_server` > `zero_alltime_server` > `zero_version_server` > `alltime_personal` > `version_personal` > `zero_alltime_personal` > `zero_version_personal` [D] | 服务端响应决定；Bot 破纪录播报同源去重（同圈已破总榜只发 `record_alltime`/`record_version` 金标模板；仅破零辅助发 `record_zero_alltime`/`record_zero_version`） |
 | 弱网 | 本地待传队列自动重传 + 去重 [D] | 未登录圈缓存（时效 30 天）登录后补传 |
 | 密码找回 | bot 一次性码（群内 @bot "重置密码 用户名"）[D] | 管理端同时留人工重置入口为宜（计划内含） |
 | 用户名 | 1–16 字符：中文/字母/数字 + 相邻单空格（两侧禁），不可改 [D] | |
@@ -81,10 +81,13 @@ sessions     (user_id, token_hash, expires_at)         -- 90 天滑动
 pending_regs (reg_code, expires_at 30min, member_openid NULL, status)
 laps         (id, user_id, gp_index, version_code, lap_ms, s1,s2,s3 NULL,
               created_at)                              -- 全量留档（全放行配套）
-best_laps    (user_id, gp_index, version_code, lap_ms, updated_at,
-              UNIQUE(user_id, gp_index, version_code)) -- 榜单数据源
-records      (gp_index, kind: alltime|version, version_code NULL,
-              lap_ms, user_id, updated_at)             -- 全服历史/版本最佳（Toast 判定）
+best_laps      (user_id, gp_index, version_code, lap_ms, updated_at,
+                pedal_linear, tc_off, abs_off, abs_low,
+                PRIMARY KEY(user_id, gp_index, version_code)) -- 全部赛道榜数据源（同毫秒零辅助优先）
+best_zero_laps (user_id, gp_index, version_code, lap_ms, updated_at,
+                PRIMARY KEY(user_id, gp_index, version_code)) -- 2027-01-02：独立零辅助赛道榜与双轨补差数据源
+records        (gp_index, kind: alltime|version|zero_alltime|zero_version, version_code,
+                lap_ms, user_id, updated_at)                  -- 全服总榜/零辅助历史与版本纪录（Toast/Bot/车手主页）
 hidden_missing_laps (user_id, lap_id, hidden_at,
               PRIMARY KEY(user_id, lap_id))            -- 2026-10-20：屏蔽缺失配置记录
               -- ⚠️ **纯审计记录**（2026-10-20 二次定案起）：记「谁在哪一刻屏蔽了
@@ -195,30 +198,24 @@ POST /v1/laps                   {gp_index, lap_ms, version_code,
 GET  /v1/leaderboard/points?version=&limit=&offset=   → 积分总榜/版本榜（分页）
      条目含 points / best_count / zero_count / gold（金标由服务端判定）
      响应含 total（该榜总条数，客户端据此判断是否还有下一页）
-GET  /v1/leaderboard/track/{gp_index}?version=&limit=&offset= → 赛道榜（分页）
-     条目含 gold（该车手个人最快圈是否零辅助 → 整行金色流光）+ rank（**全局名次**，非页内序号）
-     响应含 total
-     **圈速详情的取数路径（2026-10-28 定案：服务端零改动）**：
-     赛道榜行只有榜单摘要，完整记录（created / pedal / tc / abs / car_id / setup）
-     在 `laps` 全量表里，`best_laps` 读模型没有 ⇒ 客户端点击时**二次请求**
-     `GET /v1/driver/{uid}?gp_index={visTrack}&version={visVersion}&best=1&sort=lap_asc&limit=1`
-     取那一条。两处同源：赛道榜是 `DISTINCT ON (b.user_id) ORDER BY lap_ms ASC`，
-     driver 的 `best=1` 分支按 `best_laps.lap_ms` 相等判，取到的必然是同一圈。
-     ⚠️ **筛选条件必须用 `visibleBoard` 的 (track, version)，不能用 `selectedTrack/selectedVersion`**：
-     榜单切换有 150ms 显式淡出窗口，这期间点到的仍是旧行，现读筛选条件会拿新条件
-     去查旧行 ⇒ 版本/赛道对不上的圈速，且**不报错**。
-     ⚠️ 否决「服务端扩展榜单端点 JOIN laps 一并下发」：响应体约 ×3（30 行 × 15 字段）、
-     要同步本契约并重新部署 VPS，换来的只是省一次 200~500ms 往返。
-     见 memory `lap-detail-via-driver-endpoint`。
+GET  /v1/leaderboard/track/{gp_index}?version=&assist=&car_era=&limit=&offset= → 赛道榜（分页）
+     可选 `assist=zero` 查询独立零辅助赛道榜（读 `best_zero_laps`，全行 `gold=true`）；
+     可选 `car_era=0|1`（`0`=地面效应 / `1`=主动空力，缺省=全部）按车型时代筛选（仅筛选，与积分和纪录无关）；
+     条目含 gold（零辅助金色流光）+ rank（**全局名次**，非页内序号）；响应含 total
+     **圈速详情的取数路径**：
+     赛道榜行只有榜单摘要，完整记录在 `laps` 全量表里 ⇒ 客户端点击时二次请求
+     `GET /v1/driver/{uid}?gp_index={visTrack}&version={visVersion}[&assist=zero][&car_era=0|1]&best=1&sort=lap_asc&limit=1`
+     取那一条（`assist=zero&best=1` 由服务端匹配 `best_zero_laps`；带 `car_era` 时按该车型最快非屏蔽圈命中，与赛道榜严格同源）。
+     ⚠️ **筛选条件必须用 `visibleBoard` 的 (track, version, assistMode, carEraIndex)，不能用当前选中态**。
 GET  /v1/me                      (Bearer) → {user_id, username, reg_seq, has_avatar, avatar_url, total_points}
     （2026-09-01 实现：模块重进后恢复登录态展示；total_points=计时赛总积分，与积分总榜同口径
      （v39 起=各版本独立计分累加，无成绩=0）；401=token 失效→模块自动登出；
      2026-09-06 加 avatar_url=版本化头像 URL（无头像=缺省））
 GET  /v1/driver/{user_id}?gp_index=&version=&assist=zero&best=1&sort=&limit=&offset=
                                  → {profile, entries, total}（车手主页，公开端点）
-    （2026-10-18 新增。profile = {user_id, username, reg_seq, avatar_url, total_points,
+    （2026-10-18 新增，2027-01-02 扩展双轨。profile = {user_id, username, reg_seq, avatar_url, total_points,
      total_rank, best_count, zero_count, gold, version_points, version_rank,
-     version_code, version_name, record_count, record_rank}；entries = laps 全量表的分页
+     version_code, version_name, record_count, record_rank, zero_record_count, zero_record_rank}；entries = laps 全量表的分页
      （不是 best_laps），每条含 lap_id / gp_index / track_name / version_code /
      version_name / lap_ms / lap_display / personal_best / pedal / tc / abs /
      zero_assist / created（北京时间）/ **hidden**。
@@ -247,9 +244,8 @@ GET  /v1/driver/{user_id}?gp_index=&version=&assist=zero&best=1&sort=&limit=&off
      - **`version_*` 的"最新版本"由服务端现取 `max(best_laps.version_code)`**，不硬编码：
        游戏升版后新圈入库即自动切换，无需发版。`version_code`/`version_name` 一并下发
        供客户端展示（如「8.0.6」）。
-     - **`record_count` 口径 = 全版本下（版本 × 赛道）**（`records` 表 `kind='version'`，
-       主键 `(gp_index, kind, version_code)` ⇒ 每赛道每版本恰好一条）。
-       同一条赛道在 8.0.4 / 8.0.6 / 8.1.0 各算一条，跨全版本累加（用户 2026-10-19 定案；Go 2.0.0 重写曾误限 `version_code = latestVer`，2026-11-29 修复回归全版本累加）。
+     - **`record_count` / `zero_record_count` 口径 = 全版本下（版本 × 赛道）**（`records` 表 `kind='version'` 与 `kind='zero_version'` 分别统计，跨全版本累加；车手主页成绩卡独立展示「全服最快圈数量/排名」与「零辅助最快圈数量/排名」两组）。
+     - `assist=zero&best=1` 组合筛选匹配 `best_zero_laps`（而非总 `best_laps`），确保零辅助榜点击弹窗与车手主页组合筛选精准命中零辅助最佳圈。
      - 积分聚合已收口到 `score::user_points_and_rank`（单一实现点），
        榜单 / `/v1/me` / 车手主页三处共用 `score::scored_cte` 生成的窗口定义。）
 ```
