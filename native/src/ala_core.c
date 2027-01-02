@@ -982,20 +982,30 @@ Java_tools_alamobile_mod_NativeBridge_initRaceLength(JNIEnv *env, jclass clazz,
     return race_length_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }
 
-// 游戏「新安装默认设置」覆写 + 去除首次 Sign in 弹窗
+// 游戏「新安装默认设置」覆写 + 无陀螺仪设备隐藏 UI/强制重力感应 + 去除首次 Sign in 弹窗
 JNIEXPORT jboolean JNICALL
 Java_tools_alamobile_mod_NativeBridge_initSettingsDefaults(JNIEnv *env, jclass clazz,
                                                            jlong init_gl_offset,
                                                            jlong init_vk_offset,
+                                                           jlong load_player_settings_offset,
+                                                           jlong control_adjust_start_offset,
+                                                           jlong control_adjust_android_uses_gyro_offset,
+                                                           jint control_adjust_gyro_option_field,
                                                            jlong process_auth_offset,
-                                                           jlong first_conn_no_offset) {
+                                                           jlong first_conn_no_offset,
+                                                           jint android_hw_gyro) {
     (void) env;
     (void) clazz;
     settings_defaults_config_t cfg = {
         .initialize_settings_opengl_offset = (uintptr_t) init_gl_offset,
         .initialize_settings_vulkan_offset = (uintptr_t) init_vk_offset,
+        .load_player_settings_offset = (uintptr_t) load_player_settings_offset,
+        .control_adjust_start_offset = (uintptr_t) control_adjust_start_offset,
+        .control_adjust_android_uses_gyro_offset = (uintptr_t) control_adjust_android_uses_gyro_offset,
+        .control_adjust_gyro_option_field = (uint32_t) control_adjust_gyro_option_field,
         .menu_process_auth_offset = (uintptr_t) process_auth_offset,
         .menu_first_conn_no_offset = (uintptr_t) first_conn_no_offset,
+        .android_hw_gyro = (int) android_hw_gyro,
     };
     return settings_defaults_install_hooks(&cfg) ? JNI_TRUE : JNI_FALSE;
 }

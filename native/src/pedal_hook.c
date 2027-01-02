@@ -277,6 +277,7 @@ static void clear_brake_field(void *controller) {
 // writer 轮询。
 static void *input_writer_thread(void *arg) {
     (void) arg;
+    pthread_setname_np(pthread_self(), "ala-input");
 
     while (g_writer_running) {
         // 用户完全没操作时不写字段——让游戏自带油门/刹车/方向键输入
@@ -558,6 +559,7 @@ static void proxy_player_controls_update(void *this) {
 // maxAngle 与 W、削减比值。标定完成后可整段移除。
 static void tc_diag_log(void *this, float filtered_out, float accel_in,
                         float slip_pre, float minspd_pre) {
+#if 0 // 标定模式按需开启（生产构建关闭 0.5s 高频日志刷屏）
     static int diag_counter = 0;
     if (++diag_counter < 25) {
         return;
@@ -604,6 +606,13 @@ static void tc_diag_log(void *this, float filtered_out, float accel_in,
          slip_pre,
          minspd_pre,
          w, sig, s_max, ang, a_max, sigma_bar, accel_in, filtered_out);
+#else
+    (void) this;
+    (void) filtered_out;
+    (void) accel_in;
+    (void) slip_pre;
+    (void) minspd_pre;
+#endif
 }
 
 // 签名: float TractionFilter(void *this, float accel)
@@ -692,6 +701,7 @@ static float proxy_traction_filter(void *this, float accel) {
 // bias、车速——标定档位数值（b/T_b/bias 运行时真值）+ 观测方波行为。
 // 标定完成后可整段移除。
 static void abs_diag_log(void *this) {
+#if 0 // 标定模式按需开启（生产构建关闭 0.5s 高频日志刷屏）
     static int diag_counter = 0;
     if (++diag_counter < 25) {
         return;
@@ -737,6 +747,9 @@ static void abs_diag_log(void *this) {
              *(float *)((uintptr_t)wheel2 + 0x3F0),
              *(volatile float *)((uintptr_t)wheel2 + 0xF0));
     }
+#else
+    (void) this;
+#endif
 }
 
 // ABS 档位每帧覆写（proxy_fixed_update 白名单分支调用，玩家车 50Hz）。

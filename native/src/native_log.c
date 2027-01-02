@@ -197,6 +197,7 @@ static void truncate_log_file(const char *path) {
  */
 static void *logq_writer(void *arg) {
     (void) arg;
+    pthread_setname_np(pthread_self(), "ala-nlog");
     static char batch_buf[16384];
     static unsigned warned = 0;
     for (;;) {

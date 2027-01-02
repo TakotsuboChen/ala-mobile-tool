@@ -611,7 +611,7 @@ fun LiveryModerationScreen() {
                             } else {
                                 items(vm.subHistory, key = { "h_${it.id}" }) { sub ->
                                     val (stBadge, stBg, stFg) = resolveModHistorySubPill(sub.status)
-                                    val isUpdate = !sub.targetPackId.isNullOrBlank()
+                                    val isUpdate = sub.actionType != "create_pack"
                                     val penaltyDesc = formatModPenaltySummary(sub.penaltyKind, sub.penaltyDays)
                                     Card(
                                         modifier = Modifier
@@ -780,7 +780,7 @@ fun LiveryModerationScreen() {
 
                                 items(vm.queue, key = { it.id }) { sub ->
                                     val (claimBadge, claimBg, claimFg) = resolveModClaimPill(sub.status, sub.claimedByMe)
-                                    val isUpdate = !sub.targetPackId.isNullOrBlank()
+                                    val isUpdate = sub.actionType != "create_pack"
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1789,7 +1789,7 @@ fun LiveryModerationDetailScreen(submissionId: String) {
                         .padding(innerPadding),
                 )
             } else {
-                val isUpdate = !s.targetPackId.isNullOrBlank()
+                val isUpdate = s.actionType != "create_pack"
                 val slotByKey = remember(s.slots) { s.slots.associateBy { it.slotKey } }
                 val deletedByKey = remember(s.deletedSlots) { s.deletedSlots.associateBy { it.slotKey } }
                 val presentEras = remember(s.slots, s.deletedSlots) {

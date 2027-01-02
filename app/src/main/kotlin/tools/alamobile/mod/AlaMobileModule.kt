@@ -795,7 +795,7 @@ class AlaMobileModule : XposedModule() {
                 logX(Log.INFO, TAG, "Early livery hooks installed (ready=$liveryReady, dir=$mediaDir)")
                 val raceLenReady = NativeBridge.initRaceLengthSafe()
                 logX(Log.INFO, TAG, "Early race-length 1-lap hooks installed (ready=$raceLenReady)")
-                val settingsDefaultsReady = NativeBridge.initSettingsDefaultsSafe()
+                val settingsDefaultsReady = NativeBridge.initSettingsDefaultsSafe(ctxEarly)
                 logX(Log.INFO, TAG, "Early settings-defaults hooks installed (ready=$settingsDefaultsReady)")
             } else {
                 logX(Log.ERROR, TAG, "Early livery hooks: NativeBridge not available after forceLoad")
@@ -1152,7 +1152,9 @@ class AlaMobileModule : XposedModule() {
                         // 常量 true 常开：既符合"随时可抓数据"的原意，也让接线不再有
                         // 第二个真相源（详见 native_log.c 的异步落盘说明——常开的代价
                         // 已由异步写盘消除）。
-                        NativeBridge.setSlipFeedbackProbe(true)
+                        // 2027-01-02：标定已完成，生产构建默认关闭 0.5s 高频 SLIPprobe（原每 0.5s 落 18 行，
+                        // 4 分钟即冲刷完 2MB native 日志环并频繁触发 FUSE 截断重写）。需标定时再临时改 true。
+                        NativeBridge.setSlipFeedbackProbe(false)
                     } catch (e: Throwable) {
                         logX(Log.ERROR, TAG, "setSlipFeedbackParams failed: ${e.message}")
                     }
@@ -1239,7 +1241,7 @@ class AlaMobileModule : XposedModule() {
                             NativeBridge.initLiveriesSafe(mediaDir)
                             NativeBridge.refreshLiveriesSafe(mediaDir)
                             NativeBridge.initRaceLengthSafe()
-                            NativeBridge.initSettingsDefaultsSafe()
+                            NativeBridge.initSettingsDefaultsSafe(ctx)
                             logX(Log.INFO, TAG, "Livery mediaDir synced: $mediaDir")
                         } catch (e: Throwable) {
                             logX(Log.WARN, TAG, "Livery mediaDir sync failed: ${e.message}")

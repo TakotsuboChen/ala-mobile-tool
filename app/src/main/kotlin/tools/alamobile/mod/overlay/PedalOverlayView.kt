@@ -178,10 +178,12 @@ class PedalOverlayView(
     // 上该路径成为主线程热点。raw/mapped 与上次完全一致 → 绘制结果与
     // native 状态均不变，跳过两者。rebuild 重建 view 后新实例 sentinel=NaN
     // 首帧必发，与 native 现状对齐。
+    // 2027-01-02：按整数像素填充高度做绘制去重（raw/mapped 全精度仍即时送 JNI），
+    // 消除手指微颤 <1px 触发的 120Hz 无效重绘；无边框或完全不透明时跳过 saveLayer
+    // 离屏 FBO，显著降低弯道持续调油/刹车时 UI/RenderThread 开销。
     private var lastSentThrottle = Float.NaN
     private var lastSentBrake = Float.NaN
-    private var lastDrawnThrottle = Float.NaN
-    private var lastDrawnBrake = Float.NaN
+    private var lastDrawnFillKey = Int.MIN_VALUE
 
     // invalidate 合并到 vsync 帧边界（2026-09-09 卡顿排查·锁30fps 定案）：
     // 旧实现 invalidate 跟随触摸事件率（电竞屏 360Hz 逐事件派发），每个显示
@@ -206,15 +208,17 @@ class PedalOverlayView(
     // 防止其他手指的触摸事件干扰踏板值。详见 onTouchEvent。
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
 
-    // ── 触摸诊断日志（多指漂移排查，无条件写入导出日志）──
-    // MOVE 节流状态（实例级，DUAL 两 view 各自节流）：最近一次 MOVE 日志的
-    // 归一 t 与时间戳。滑动按行程采样（>2%），静止时 500ms 心跳——心跳能
-    // 揭示"手指没动值在变"的竞态。
-    private var diagLastT = -1f
-    private var diagLastLogMs = 0L
     // 双源分叉观测：累计污染帧数（进日志统计总量）与上次日志时间（节流）。
     private var mismatchCount = 0L
     private var mismatchLastLogMs = 0L
+    private var locationValid = false
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (changed) {
+            locationValid = false
+        }
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -252,7 +256,14 @@ class PedalOverlayView(
         val fillInset = if (hasBorder) (sw - 1.5f).coerceAtLeast(0f) else 0f
         val fc = (corner - fillInset).coerceAtLeast(0f)
 
-        val sc = canvas.saveLayer(0f, 0f, w, h, layerPaint)
+        val alpha = layerPaint.alpha
+        // 仅在「既有半透明又有边框」时才需 saveLayer 离屏合成（防填充 1.5px 溢出与半透明边框叠加）；
+        // 完全不透明或无边框时直接直绘，免除 120Hz 离屏 FBO 分配与切目标开销。
+        val needsLayer = alpha < 255 && hasBorder
+        val sc = if (needsLayer) canvas.saveLayer(0f, 0f, w, h, layerPaint) else -1
+        val paintAlpha = if (needsLayer) 255 else alpha
+        throttlePaint.alpha = paintAlpha
+        brakePaint.alpha = paintAlpha
 
         // 行程带裁剪后画完整控件圆角矩形（溢出藏在边框下）——手指摸到
         // 哪，填充到哪，视觉跟手。mapped 值只送 native，不影响视觉。
@@ -322,7 +333,9 @@ class PedalOverlayView(
         // 会连透明度设置一起承担（用户要求标识始终不透明）。layerPaint 的
         // alpha 是整层合成参数（见类注释），restoreToCount 之前画的任何东西
         // 都受它影响，包括文字。
-        canvas.restoreToCount(sc)
+        if (needsLayer) {
+            canvas.restoreToCount(sc)
+        }
 
         // 双踏板模式（THROTTLE/BRAKE）：**仅编辑模式**下在控件居中位置竖排
         // 标注角色名，帮助用户在编辑时分辨哪个是油门哪个是刹车。平时游玩
@@ -349,15 +362,17 @@ class PedalOverlayView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = event.getPointerId(0)
-                // 新触摸流重新校验坐标源：sticky 污染状态清零，DOWN 帧必走
-                // 一次完整双源校验（含 getLocationOnScreen），既刷新 loc 缓存
-                // 又给"污染消失"的设备解除 sticky 的机会。
+                // 新触摸流重新校验坐标源：sticky 污染状态清零，DOWN 帧刷一次
+                // getLocationOnScreen 存入 cachedLocation，后续 120–240Hz MOVE
+                // 直接复用（仅在检测到双源分叉时才重读），避免每帧遍历视图树/IPC。
                 stickyRawPolluted = false
-                // DOWN 打布局对比：view 实际屏幕位置 vs 配置换算位置。共存版
-                // pairip 壳可能反复 relayout 移动 view——若两者不一致，
-                // rawY−配置topPx 的换算基准失真，踏板值随 relayout 漂移。
-                // 该日志直接证实/证伪布局漂移假设。
-                logEvent(event, "DOWN", layoutDiag())
+                getLocationOnScreen(cachedLocation)
+                locationValid = true
+                logEvent(
+                    event,
+                    "DOWN",
+                    "onScreen=(${cachedLocation[0]},${cachedLocation[1]}) size=${width}x$height basis=live"
+                )
                 updateValuesFromPointer(event)
                 return true
             }
@@ -401,16 +416,6 @@ class PedalOverlayView(
     //（DOWN/POINTER_*/UP/CANCEL）全打。
     private fun logEvent(event: MotionEvent, action: String, extra: String) {
         Logger.i("pedal[$role] $action activeId=$activePointerId ptrCount=${event.pointerCount} $extra")
-    }
-
-    // 布局诊断：view 实际屏幕位置/尺寸。编辑模式拖拽/缩放后构造时快照
-    // [position] 会过期，**运行时布局才是触摸值换算的基准**（见
-    // updateValuesFromPointer），故这里只报 live 值，不再与快照对拍
-    // （对拍结果必然"不一致"，是噪声不是信号）。
-    private fun layoutDiag(): String {
-        val loc = IntArray(2)
-        getLocationOnScreen(loc)
-        return "onScreen=(${loc[0]},${loc[1]}) size=${width}x$height basis=live"
     }
 
     // 用 active pointer 的屏幕绝对坐标重建相对坐标（基准 = 运行时布局）。
@@ -465,28 +470,29 @@ class PedalOverlayView(
         // 仍保留——重取 loc 校验一次，防止缓存过期。
         val rawY = event.rawYAt(pointerIndex)
         val sticky = stickyRawPolluted
-        // 零分配热路径：loc 用实例级复用缓冲（高采样率设备 360Hz 逐事件派发，
-        // 每事件一个 IntArray 会喂 GC——GC 线程与主线程抢大核 = 偶发掉帧）。
         val loc = scratchLocation
-        if (!sticky) {
-            getLocationOnScreen(loc)
-        } else {
-            loc[0] = cachedLocation[0]; loc[1] = cachedLocation[1]
+        if (!locationValid) {
+            getLocationOnScreen(cachedLocation)
+            locationValid = true
         }
-        val yOnScreen = event.getY(pointerIndex) + loc[1]
+        loc[0] = cachedLocation[0]; loc[1] = cachedLocation[1]
+        var yOnScreen = event.getY(pointerIndex) + loc[1]
         val rawX = event.rawXAt(pointerIndex)
-        val xOnScreen = event.getX(pointerIndex) + loc[0]
-        // 运行时布局为基准（见上方注释）：布局已完成时一律信布局，仅在未布局
-        // （首帧 width==0）时回退快照 [position]，与 onDraw 的判据同源。
-        // top 用 getLocationOnScreen 的屏幕 y（与 rawY 同为屏幕绝对坐标，
-        // 父容器原点非 0 时也正确；本次已取，零额外开销）。
+        var xOnScreen = event.getX(pointerIndex) + loc[0]
         val laidOut = width > 0 && height > 0
-        val viewTop = if (laidOut) loc[1] else position.topPx(resources.displayMetrics.heightPixels)
+        var viewTop = if (laidOut) loc[1] else position.topPx(resources.displayMetrics.heightPixels)
         val viewHeight =
             (if (laidOut) height else position.heightPx(context, resources.displayMetrics.heightPixels)).toFloat()
-        // range in-check 改裸比较：`in 0f..X` 每次创建 ClosedFloatingPointRange
-        // 对象，同上属热路径隐藏分配。
-        val absDiff = abs(rawY - yOnScreen)
+        var absDiff = abs(rawY - yOnScreen)
+        // 首次出现分叉且非 sticky：现刷一次 getLocationOnScreen 排除布局缓存过期，确认是真分叉再切换。
+        if (absDiff > MISMATCH_LOG_PX && !sticky) {
+            getLocationOnScreen(cachedLocation)
+            loc[0] = cachedLocation[0]; loc[1] = cachedLocation[1]
+            yOnScreen = event.getY(pointerIndex) + loc[1]
+            xOnScreen = event.getX(pointerIndex) + loc[0]
+            viewTop = if (laidOut) loc[1] else position.topPx(resources.displayMetrics.heightPixels)
+            absDiff = abs(rawY - yOnScreen)
+        }
         var relativeYForDiag = 0f
         if (absDiff <= MISMATCH_LOG_PX) {
             // 两源一致：正常路径。若处于 sticky（污染消失），重取一次 loc
@@ -510,7 +516,6 @@ class PedalOverlayView(
             logMismatch(event, pointerIndex, rawY, rawX, xOnScreen, yOnScreen, loc, switched)
         }
         updateValues(relativeYForDiag, viewHeight)
-        diagMaybeLogMove(pointerIndex, relativeYForDiag, viewHeight)
     }
 
     // sticky 污染状态（实例级，DUAL 两 view 各自独立）：一旦某帧判定 raw
@@ -545,22 +550,6 @@ class PedalOverlayView(
                 "rawY=$rawY yT=$yOnScreen rawX=$rawX xT=$xOnScreen " +
                 "idx=$pointerIndex ptc=${event.pointerCount} loc=(${loc[0]},${loc[1]}) " +
                 "screenH=${resources.displayMetrics.heightPixels}"
-        )
-    }
-
-    // MOVE 高频（60Hz+）节流：t 变化超 2% 或距上条 ≥500ms 才打。
-    // 记录 rawY → relY → t → raw/mapped 值的完整换算链，配合 DOWN 的
-    // 布局对比日志可定位漂移发生在哪一环。
-    private fun diagMaybeLogMove(pointerIndex: Int, relativeY: Float, viewHeight: Float) {
-        val t = if (viewHeight > 0f) relativeY / viewHeight else 0f
-        val now = SystemClock.uptimeMillis()
-        if (abs(t - diagLastT) <= 0.02f && now - diagLastLogMs < 500L) return
-        diagLastT = t
-        diagLastLogMs = now
-        Logger.i(
-            "pedal[$role] MOVE idx=$pointerIndex relY=$relativeY " +
-                "thr=$rawThrottle brk=$rawBrake " +
-                "mappedT=$mappedThrottle mappedB=$mappedBrake"
         )
     }
 
@@ -601,11 +590,10 @@ class PedalOverlayView(
         // 油门恢复值会与 NaN 比较、被早退判定当成"没变"而漏发（实机定位）。
         if (role == PedalRole.THROTTLE) {
             lastSentThrottle = Float.NaN
-            lastDrawnThrottle = Float.NaN
         } else {
             lastSentBrake = Float.NaN
-            lastDrawnBrake = Float.NaN
         }
+        lastDrawnFillKey = Int.MIN_VALUE
         // ⚠️ 抬起后必须立刻用共享状态重算并送出**整对**输入，不能只送自己的清零。
         // 刹车优先屏蔽期间，油门 view 每次 MOVE 算出的 mappedThrottle 都是 0
         //（被屏蔽）；刹车松开后没有任何事件会替它把真实油门值送出去 —— 油门就
@@ -665,16 +653,24 @@ class PedalOverlayView(
             PedalRole.BRAKE -> updateDedicatedBrake(t)
         }
 
-        // 值不变早退：raw 与 mapped 均与上次相同 → 绘制与 native 状态不变，
-        // 跳过 JNI + invalidate（手指静止按住时 MOVE 高频重复，此分支消灭
-        // 全部无效开销）。精度：Float 全等即可——同一坐标源算出的重复值
-        // 逐位一致；即便偶有 1ulp 抖动也只是退化为旧路径，无正确性风险。
-        if (rawThrottle == lastDrawnThrottle && rawBrake == lastDrawnBrake &&
-            mappedThrottle == lastSentThrottle && mappedBrake == lastSentBrake
-        ) return
+        val nativeChanged = mappedThrottle != lastSentThrottle || mappedBrake != lastSentBrake
+        val fillKey = computeFillKey(viewHeight)
+        val visualChanged = fillKey != lastDrawnFillKey
+        if (!nativeChanged && !visualChanged) return
 
-        updateNativeValues()
-        scheduleDraw()
+        if (nativeChanged) {
+            updateNativeValues()
+        }
+        if (visualChanged) {
+            lastDrawnFillKey = fillKey
+            scheduleDraw()
+        }
+    }
+
+    private fun computeFillKey(viewHeight: Float): Int {
+        val tPx = (rawThrottle * viewHeight + 0.5f).toInt()
+        val bPx = (rawBrake * viewHeight + 0.5f).toInt()
+        return (tPx shl 16) or (bPx and 0xFFFF)
     }
 
     private fun updateSingle(t: Float) {
@@ -871,8 +867,6 @@ class PedalOverlayView(
                 NativeBridge.setBrake(mappedBrake)
                 lastSentThrottle = mappedThrottle
                 lastSentBrake = mappedBrake
-                lastDrawnThrottle = rawThrottle
-                lastDrawnBrake = rawBrake
             } catch (e: Throwable) {
                 Logger.w(TAG, "JNI setThrottle/setBrake failed", e)
             }

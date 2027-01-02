@@ -112,6 +112,7 @@ class SlipFeedbackView(
     private val kerbRateBuf = FloatArray(1)
 
     private var level = 0f
+    private var lastDrawnAlpha = 0
 
     private val handler = Handler(Looper.getMainLooper())
     private var running = false
@@ -143,7 +144,13 @@ class SlipFeedbackView(
         }
         if (v != level) {
             level = v
-            if (drawVisual) invalidate()
+            if (drawVisual) {
+                val alpha = if (v <= 0f) 0 else SlipBowPainter.paintAlphaFor(v, maxOpacity)
+                if (alpha != lastDrawnAlpha) {
+                    lastDrawnAlpha = alpha
+                    invalidate()
+                }
+            }
         }
         // 路肩电平 + 颗粒率：同一个 60Hz 轮询里读，两条通道的相位天然对齐。
         var kerbLevel = 0f

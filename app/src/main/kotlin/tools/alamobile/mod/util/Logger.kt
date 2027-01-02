@@ -7,9 +7,13 @@ import android.os.HandlerThread
 import android.os.Process
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 统一日志工具：logcat + 文件写入无条件开启。
@@ -48,16 +52,35 @@ object Logger {
     // 无生命周期终点，不 quit，进程退出由系统回收。
     @Volatile private var writeHandler: Handler? = null
     private val writeThreadLock = Any()
+    private val pendingLines = ConcurrentLinkedQueue<String>()
+    private val drainScheduled = AtomicBoolean(false)
 
     private val timestampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
+    private val drainRunnable = Runnable {
+        drainScheduled.set(false)
+        flushQueueToFile()
+    }
+
     private fun enqueueWrite(priority: Int, tag: String, msg: String) {
-        val handler = writeHandler ?: synchronized(writeThreadLock) {
-            writeHandler ?: HandlerThread("ala-logger").apply {
-                start()
-            }.let { Handler(it.looper) }.also { writeHandler = it }
+        val prioStr = when (priority) {
+            Log.VERBOSE -> "V"
+            Log.DEBUG -> "D"
+            Log.INFO -> "I"
+            Log.WARN -> "W"
+            Log.ERROR -> "E"
+            else -> "?"
         }
-        handler.post { writeToFile(priority, tag, msg) }
+        val ts = synchronized(timestampFormat) { timestampFormat.format(Date()) }
+        pendingLines.add("$ts pid=${Process.myPid()} tid=${Process.myTid()} [$prioStr/$tag] $msg\n")
+        if (drainScheduled.compareAndSet(false, true)) {
+            val handler = writeHandler ?: synchronized(writeThreadLock) {
+                writeHandler ?: HandlerThread("ala-logger").apply {
+                    start()
+                }.let { Handler(it.looper) }.also { writeHandler = it }
+            }
+            handler.post(drainRunnable)
+        }
     }
 
     /**
@@ -139,52 +162,72 @@ object Logger {
     fun e(tag: String, msg: String, t: Throwable) = log(Log.ERROR, tag, "$msg: ${Log.getStackTraceString(t)}")
 
     /**
-     * 写一行带时间戳 + pid + tid 的日志到文件。
-     * 超 MAX_LOG_SIZE 时截断保留后半部分（简单滚动）。
-     *
-     * 只在写线程执行；时间戳在此处取（真实落盘时刻）——若在调用线程取，
-     * 队列积压时文件内时间序仍正确（单写线程按序处理），保持现状即可。
+     * 批量排空待写日志队列：单次 open / write / close 落盘，避免每行往返一次 FUSE。
+     * 超 MAX_LOG_SIZE 时流式截断保留后半部分（固定 8KB 缓冲，避免整文件读入堆触发 ART GC）。
      */
-    private fun writeToFile(priority: Int, tag: String, msg: String) {
-        val dir = logDir ?: return
+    private fun flushQueueToFile() {
+        val dir = logDir ?: run {
+            pendingLines.clear()
+            return
+        }
+        if (pendingLines.isEmpty()) return
         val file = File(dir, LOG_FILE_NAME)
 
         synchronized(mutex) {
             try {
-                // 滚动检查：超 size 截断保留后半
                 if (file.exists() && file.length() > MAX_LOG_SIZE) {
                     truncateFile(file)
                 }
-
-                val prioStr = when (priority) {
-                    Log.VERBOSE -> "V"
-                    Log.DEBUG -> "D"
-                    Log.INFO -> "I"
-                    Log.WARN -> "W"
-                    Log.ERROR -> "E"
-                    else -> "?"
+                val sb = StringBuilder(4096)
+                while (true) {
+                    val line = pendingLines.poll() ?: break
+                    sb.append(line)
+                    if (sb.length >= 16384) break
                 }
-                val ts = timestampFormat.format(Date())
-                val line = "$ts pid=${Process.myPid()} tid=${Process.myTid()} [$prioStr/$tag] $msg\n"
-                file.appendText(line)
+                if (sb.isNotEmpty()) {
+                    FileOutputStream(file, true).use { fos ->
+                        fos.write(sb.toString().toByteArray(Charsets.UTF_8))
+                    }
+                }
             } catch (_: Throwable) {
                 // 文件写入失败不影响功能
             }
         }
+        if (pendingLines.isNotEmpty() && drainScheduled.compareAndSet(false, true)) {
+            writeHandler?.post(drainRunnable)
+        }
     }
 
     /**
-     * 截断文件保留后半部分：读全部内容，丢弃前半，写回后半。
-     * 简单但够用——日志不是高频操作，2MB 也不会太频繁触发。
+     * 截断文件保留后半部分：用 8KB 固定缓冲流式拷贝到 .tmp 再 rename，
+     * 避免将 2MB 日志整块读入 Java String 堆引发 ART GC 停顿。
      */
     private fun truncateFile(file: File) {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
         try {
-            val text = file.readText()
-            val keepFrom = text.length / 2
-            val cutPoint = text.indexOf('\n', keepFrom).let { if (it < 0) keepFrom else it + 1 }
-            file.writeText(text.substring(cutPoint))
+            val len = file.length()
+            if (len <= 0L) return
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(len / 2L)
+                // 对齐到下一行开头，避免半行截断
+                while (true) {
+                    val b = raf.read()
+                    if (b == -1 || b == '\n'.code) break
+                }
+                val buf = ByteArray(8192)
+                FileOutputStream(tmp, false).use { out ->
+                    while (true) {
+                        val n = raf.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+            }
         } catch (_: Throwable) {
-            // 截断失败就忽略，下一行继续追加
+            tmp.delete()
         }
     }
 }

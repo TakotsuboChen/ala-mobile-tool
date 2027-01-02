@@ -42,14 +42,19 @@ extern "C" {
  *   0x54 _gameDriveMode        = 1 (Simulation) 汽车动力学：模拟
  *   0x58 _gameFuelConsumption  = 1 (On)         燃料：开
  *   0x6C _gameWeather          = 1 (Sunny)      天气：晴天
- *   0x90 _androidUsesGiro      = 1              使用陀螺仪：勾选
+ *   0x90 _androidUsesGiro      = usableGyro ? 1 : 0 （仅 Android 硬件陀螺仪+重力传感器与 Unity supportsGyroscope 均可用时勾选；否则彻底隐藏控制设置中的使用陀螺仪 UI，且冷启动/读档强制 _androidUsesGiro=0 走重力感应，不改动非 Tilt 控制模式）
  *   0x94 _cameraTiltEnabled    = 0              摄像机跟随倾斜：不勾选
  */
 typedef struct {
     uintptr_t initialize_settings_opengl_offset;
     uintptr_t initialize_settings_vulkan_offset;
+    uintptr_t load_player_settings_offset;
+    uintptr_t control_adjust_start_offset;
+    uintptr_t control_adjust_android_uses_gyro_offset;
+    uint32_t  control_adjust_gyro_option_field;
     uintptr_t menu_process_auth_offset;
     uintptr_t menu_first_conn_no_offset;
+    int       android_hw_gyro; // -1=未检测(退回Unity) 0=无硬件陀螺仪/重力传感器 1=可用
 } settings_defaults_config_t;
 
 bool settings_defaults_install_hooks(const settings_defaults_config_t *cfg);

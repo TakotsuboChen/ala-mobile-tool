@@ -889,24 +889,60 @@ object NativeBridge {
         }
     }
 
-    /** 游戏「新安装默认设置」覆写 + 去除主界面首次 Sign in 弹窗。 */
+    /** 游戏「新安装默认设置」覆写 + 无陀螺仪设备隐藏 UI/强制重力感应 + 去除主界面首次 Sign in 弹窗。 */
     @JvmStatic
     external fun initSettingsDefaults(
         initGl: Long,
         initVk: Long,
+        loadPlayerSettings: Long,
+        controlAdjustStart: Long,
+        controlAdjustAndroidUsesGyro: Long,
+        controlAdjustGyroOptionField: Int,
         processAuth: Long,
-        firstConnNo: Long
+        firstConnNo: Long,
+        androidHwGyro: Int
     ): Boolean
 
+    @Volatile
+    private var gyroProbeLogged = false
+
+    private fun detectHardwareGyroscope(context: android.content.Context?): Int {
+        if (context == null) return -1
+        return try {
+            val sm = context.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
+                ?: return -1
+            val gyro = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE)
+            val gravity = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY)
+            val accel = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
+            val usable = if (gyro != null && gravity != null) 1 else 0
+            if (!gyroProbeLogged) {
+                gyroProbeLogged = true
+                Logger.i(
+                    TAG,
+                    "GyroProbe: gyro=${gyro?.name} gravity=${gravity?.name} accel=${accel?.name} hwGyro=$usable"
+                )
+            }
+            usable
+        } catch (e: Throwable) {
+            Logger.w(TAG, "GyroProbe failed", e)
+            -1
+        }
+    }
+
     @JvmStatic
-    fun initSettingsDefaultsSafe(): Boolean {
+    fun initSettingsDefaultsSafe(context: android.content.Context? = null): Boolean {
         if (!isAvailable) return false
         return try {
             initSettingsDefaults(
                 initGl = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_OPENGL,
                 initVk = OffsetTable.GLOBAL_VARIABLES_INITIALIZE_SETTINGS_VULKAN,
+                loadPlayerSettings = OffsetTable.SAVE_LOAD_MANAGER_LOAD_PLAYER_SETTINGS,
+                controlAdjustStart = OffsetTable.CONTROL_ADJUST_HANDLER_START,
+                controlAdjustAndroidUsesGyro = OffsetTable.CONTROL_ADJUST_HANDLER_ANDROID_USES_GYRO,
+                controlAdjustGyroOptionField = OffsetTable.CONTROL_ADJUST_ANDROID_GYRO_OPTION_FIELD.toInt(),
                 processAuth = OffsetTable.MENU_UI_ANIMATOR_PROCESS_AUTHENTICATION,
-                firstConnNo = OffsetTable.MENU_UI_ANIMATOR_FIRST_CONN_NO
+                firstConnNo = OffsetTable.MENU_UI_ANIMATOR_FIRST_CONN_NO,
+                androidHwGyro = detectHardwareGyroscope(context)
             )
         } catch (e: Throwable) {
             Logger.w(TAG, "initSettingsDefaults failed", e)

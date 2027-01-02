@@ -1903,6 +1903,7 @@ static bool decode_file_on_thread(const char *full_path, bool is_raw, bool is_tg
 
 static void *decode_worker_main(void *arg) {
     (void) arg;
+    pthread_setname_np(pthread_self(), "ala-livery-dec");
     // Run background image decoders at lower scheduling priority in main menu so UnityMain
     // and UnityGfxDeviceWorker retain big CPU cores for smooth 120fps; temporarily promote
     // to normal priority during race loading screens so Grand Festival dual-era decodes fly.
